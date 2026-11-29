@@ -15,6 +15,7 @@ import type { SourceCoverage, SourceState } from "@/server/collectors/native-usa
 
 const RANGE_KEYS: RangeKey[] = ["7d", "30d", "90d"];
 const UNKNOWN_MODEL_FILTER = "__unknown__";
+const NO_PROJECT_FILTER = "__none__";
 const DATA_COLORS = ["--data-coral", "--data-sage", "--data-amber", "--data-teal", "--data-plum"];
 
 const fmtTokens = (n: number, locale: string) =>
@@ -31,10 +32,11 @@ const STATE_STYLE: Record<SourceState, string> = {
   disabled: "bg-surface-3 text-muted",
 };
 
-export function usagePath(range: RangeKey, agent: string, model: string): string {
+export function usagePath(range: RangeKey, agent: string, model: string, project = ""): string {
   const params = new URLSearchParams({ range });
   if (agent) params.set("agent", agent);
   if (model) params.set("model", model);
+  if (project) params.set("project", project);
   return `usage?${params.toString()}`;
 }
 
@@ -79,12 +81,14 @@ function BreakdownPanel({
   locale,
   currency,
   unknownLabel,
+  unknownKey = UNKNOWN_MODEL_FILTER,
 }: {
   title: string;
   slices: UsageSlice[];
   locale: string;
   currency: string | null;
   unknownLabel: string;
+  unknownKey?: string;
 }) {
   const t = useTranslations("tokens.usage");
   const max = Math.max(1, ...slices.map((s) => s.tokens));
@@ -95,9 +99,9 @@ function BreakdownPanel({
       {slices.map((s, i) => {
         const color = `var(${DATA_COLORS[i % DATA_COLORS.length]})`;
         const name =
-          s.name === UNKNOWN_MODEL_FILTER
+          s.name === unknownKey
             ? unknownLabel
-            : isUnresolvedModel(s.name)
+            : unknownKey === UNKNOWN_MODEL_FILTER && isUnresolvedModel(s.name)
               ? `${s.name} ${t("unresolvedSuffix")}`
               : s.name;
         return (
@@ -156,7 +160,8 @@ export function UsageSection() {
   const [range, setRange] = useState<RangeKey>("7d");
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
-  const path = usagePath(range, agent, model);
+  const [project, setProject] = useState("");
+  const path = usagePath(range, agent, model, project);
   const { data, isError, dataUpdatedAt } = useTokensApi<NativeUsageSnapshot>(path, 60_000);
   const snapshot = data?.ok ? data.data : undefined;
   const sources = snapshot?.sources ?? [];
@@ -217,6 +222,21 @@ export function UsageSection() {
             ))}
           </select>
         </label>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
+          {t("project")}
+          <select
+            value={project}
+            onChange={(event) => setProject(event.target.value)}
+            className="h-[30px] max-w-[200px] rounded-md border border-line bg-surface px-2 text-xs text-body-ink"
+          >
+            <option value="">{t("allProjects")}</option>
+            {(snapshot?.filters.projects ?? []).map((name) => (
+              <option key={name} value={name}>
+                {name === NO_PROJECT_FILTER ? t("noProject") : name}
+              </option>
+            ))}
+          </select>
+        </label>
         {snapshot && showTotals ? (
           <div className="ml-auto flex min-w-0 flex-wrap items-baseline gap-2.5">
             <span className="text-[13px] text-muted">{t("total")}</span>
@@ -269,9 +289,10 @@ export function UsageSection() {
                   <BurnChart daily={snapshot.daily} locale={locale} />
                 )}
               </div>
-              <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+              <div className="grid min-w-0 gap-4 lg:grid-cols-3">
                 <BreakdownPanel title={t("byModel")} slices={snapshot.byModel} locale={locale} currency={snapshot.costCurrency} unknownLabel={t("unknownModel")} />
                 <BreakdownPanel title={t("byAgent")} slices={snapshot.byAgent} locale={locale} currency={snapshot.costCurrency} unknownLabel={t("unknownModel")} />
+                <BreakdownPanel title={t("byProject")} slices={snapshot.byProject} locale={locale} currency={snapshot.costCurrency} unknownKey={NO_PROJECT_FILTER} unknownLabel={t("noProject")} />
               </div>
             </>
           ) : null}

@@ -2,6 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { NativeUsageSnapshot } from "@/server/collectors/tokens-usage";
+import en from "../../../messages/en-US.json";
+import pt from "../../../messages/pt-BR.json";
 
 const harness = vi.hoisted(() => ({
   query: { data: undefined as unknown, isError: false, dataUpdatedAt: 0 },
@@ -44,14 +46,17 @@ function snapshot(over: Partial<NativeUsageSnapshot> = {}): NativeUsageSnapshot 
       { name: "Claude Code", allInput: 10, allOutput: 5, tokens: 15, cost: null, currency: null, items: 1 },
       { name: "OpenCode", allInput: 120, allOutput: 33, tokens: 153, cost: null, currency: null, items: 1 },
     ],
-    byProject: [{ name: "alpha", allInput: 120, allOutput: 33, tokens: 153, cost: null, currency: null, items: 1 }],
+    byProject: [
+      { name: "alpha", allInput: 120, allOutput: 33, tokens: 153, cost: null, currency: null, items: 1 },
+      { name: "__none__", allInput: 10, allOutput: 5, tokens: 15, cost: null, currency: null, items: 1 },
+    ],
     sessions: { lead: 2, child: 0 },
     sources: [
       { source: "claude", state: "available", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
       { source: "codex", state: "empty", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
       { source: "opencode", state: "available", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
     ],
-    filters: { agents: ["Claude Code", "OpenCode"], models: ["__unknown__"], projects: ["alpha"] },
+    filters: { agents: ["Claude Code", "OpenCode"], models: ["__unknown__"], projects: ["alpha", "__none__"] },
     mixedProjectionSessions: 0,
     excludedV1Items: 0,
     history: { cutoffDay: "2026-08-20", indexing: false, includesCurrentPartialDay: true },
@@ -216,6 +221,34 @@ describe("UsageSection", () => {
     expect(usagePath("7d", "", "")).toBe("usage?range=7d");
     expect(usagePath("30d", "Claude Code", "")).toBe("usage?range=30d&agent=Claude+Code");
     expect(usagePath("90d", "", "__unknown__")).toBe("usage?range=90d&model=__unknown__");
+    expect(usagePath("7d", "", "", "alpha")).toBe("usage?range=7d&project=alpha");
+    expect(usagePath("30d", "Claude Code", "", "")).toBe("usage?range=30d&agent=Claude+Code");
+  });
+
+  it("renders the project panel and select with a translated sentinel", () => {
+    harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+    const html = render();
+    expect(html).toContain("byProject");
+    expect(html).toContain("allProjects");
+    expect(html).toContain("alpha");
+    expect(html).toContain("noProject");
+    expect(html).not.toContain(">__none__<");
+    expect(html).toContain('value="__none__"');
+    expect(html).toContain('<option value="alpha">alpha</option>');
+    expect(html).toContain('<option value="__none__">noProject</option>');
+  });
+
+  it("renders the empty text when byProject has no slices", () => {
+    harness.query = { data: { ok: true, data: snapshot({ byProject: [] }) }, isError: false, dataUpdatedAt: 0 };
+    expect(render()).toContain("empty");
+  });
+
+  it("has every new project key in both locales", () => {
+    for (const messages of [en, pt]) {
+      for (const key of ["byProject", "project", "allProjects", "noProject"] as const) {
+        expect(messages.tokens.usage[key]).toBeTruthy();
+      }
+    }
   });
 
   it("keeps retained rows and comparisons visible when every source is unavailable", () => {
