@@ -120,7 +120,7 @@ describe("migration 15 native usage tables", () => {
     const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[])
       .map((i) => i.name);
     expect(indexes).toContain("native_usage_items_context_ref");
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
     db.close();
   });
 });
@@ -160,7 +160,7 @@ describe("migration 16 and model attribution", () => {
     }));
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
     const cols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
     expect(cols).toContain("cwd");
     expect(cols).toContain("raw_model");
@@ -396,6 +396,62 @@ describe("native item persistence", () => {
     const dump = JSON.stringify(db.prepare("SELECT * FROM native_usage_items").all());
     expect(dump).not.toContain("SENTINEL_SECRET_TEXT");
     expect(item.details).toEqual({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: null });
+    db.close();
+  });
+});
+
+describe("migration 17 project columns", () => {
+  it("adds the item project column, its index and the context cwd on a fresh db", () => {
+    const db = openDb(":memory:");
+    const itemCols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
+    expect(itemCols).toContain("project");
+    const contextCols = (db.prepare("PRAGMA table_info(native_usage_contexts)").all() as { name: string }[]).map((c) => c.name);
+    expect(contextCols).toContain("cwd");
+    const indexes = (db.prepare("PRAGMA index_list(native_usage_items)").all() as { name: string }[]).map((i) => i.name);
+    expect(indexes).toContain("native_usage_items_project");
+    db.close();
+  });
+
+  it("upgrades a version-16 db without touching existing rows beyond the new nullable columns", () => {
+    const db = new Database(":memory:");
+    db.pragma("journal_mode = WAL");
+    for (let i = 0; i < 16; i += 1) {
+      db.transaction(() => {
+        db.exec(MIGRATIONS[i]);
+        db.pragma(`user_version = ${i + 1}`);
+      })();
+    }
+    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    db.prepare(
+      `INSERT INTO native_usage_items (harness, item_id, session_id, child_id, parent_id, is_child,
+         provenance, agent, model, model_conflict, identity_conflict, ts, updated_ts, day,
+         all_input, all_output, projection, cwd, raw_model)
+       VALUES ('opencode', 'oc-1', 'ses-1', '', NULL, 0, 'test', 'OpenCode', 'provider-x/model-x', 0, 0,
+               1000, 1000, '1970-01-01', 1, 1, 'v2', '/home/user/repos/alpha', 'provider-x/model-x')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO native_usage_contexts (file_identity, turn_id, root_turn_id, model, conflict, created_at)
+       VALUES ('r.jsonl', 'turn-1', 'turn-1', 'gpt-5.6-luna', 0, 1000)`,
+    ).run();
+    const itemBefore = db.prepare(
+      "SELECT harness, item_id, session_id, agent, model, ts, day, cwd, raw_model FROM native_usage_items",
+    ).get();
+    const contextBefore = db.prepare(
+      "SELECT file_identity, turn_id, root_turn_id, model, conflict, created_at FROM native_usage_contexts",
+    ).get();
+
+    migrate(db);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.prepare(
+      "SELECT harness, item_id, session_id, agent, model, ts, day, cwd, raw_model FROM native_usage_items",
+    ).get()).toEqual(itemBefore);
+    expect(db.prepare(
+      "SELECT file_identity, turn_id, root_turn_id, model, conflict, created_at FROM native_usage_contexts",
+    ).get()).toEqual(contextBefore);
+    expect(db.prepare("SELECT project FROM native_usage_items WHERE harness = 'opencode'").get())
+      .toEqual({ project: null });
+    expect(db.prepare("SELECT cwd FROM native_usage_contexts WHERE file_identity = 'r.jsonl'").get())
+      .toEqual({ cwd: null });
     db.close();
   });
 });

@@ -23,6 +23,7 @@ export type NativeContextRow = {
   turnId: string;
   rootTurnId: string;
   model: string;
+  cwd?: string | null;
 };
 export type NativeUsageSnapshot = {
   period: UsagePeriod;
@@ -147,6 +148,8 @@ function getItemRow(db: Database.Database, harness: Harness, itemId: string): It
     .get(harness, itemId) as ItemRow | undefined;
 }
 
+// `project` is deliberately absent here: the resolver owns it, so an upsert never clears a
+// project that was already derived for the row.
 function writeItem(db: Database.Database, item: NativeUsageItem): void {
   db.prepare(
     `INSERT INTO native_usage_items (
