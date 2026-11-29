@@ -994,6 +994,55 @@ export function pruneNativeUsage(db: Database.Database, now: number): { itemsDel
 }
 
 // ---------------------------------------------------------------------------
+// Project resolution primitives. The `project` column is owned here: ingestion never
+// writes it, so a resolved value survives re-ingest, and only these helpers set it.
+
+export type UnresolvedGroup = {
+  harness: Harness;
+  sessionId: string;
+  parentId: string | null;
+  cwd: string | null;
+};
+
+export function listUnresolvedProjectGroups(db: Database.Database): UnresolvedGroup[] {
+  const rows = db
+    .prepare(
+      `SELECT harness, session_id, parent_id, cwd FROM native_usage_items
+        WHERE project IS NULL
+        GROUP BY harness, session_id, parent_id, cwd`,
+    )
+    .all() as { harness: Harness; session_id: string; parent_id: string | null; cwd: string | null }[];
+  return rows.map((row) => ({
+    harness: row.harness,
+    sessionId: row.session_id,
+    parentId: row.parent_id,
+    cwd: row.cwd,
+  }));
+}
+
+// Read-only: the hub names the project with the most events for a harness session.
+export function hubProjectForSession(db: Database.Database, sessionId: string): string | null {
+  const row = db
+    .prepare(
+      `SELECT project, COUNT(*) AS n FROM workflow_events
+        WHERE harness_session = ? AND project <> ''
+        GROUP BY project ORDER BY n DESC, project ASC LIMIT 1`,
+    )
+    .get(sessionId) as { project: string } | undefined;
+  return row?.project ?? null;
+}
+
+export function setGroupProject(db: Database.Database, g: UnresolvedGroup, project: string): number {
+  return db
+    .prepare(
+      `UPDATE native_usage_items SET project = ?
+        WHERE harness = ? AND session_id = ? AND project IS NULL
+          AND cwd IS ? AND parent_id IS ?`,
+    )
+    .run(project, g.harness, g.sessionId, g.cwd, g.parentId).changes;
+}
+
+// ---------------------------------------------------------------------------
 // Honest aggregation. Every addition is checked: an unrepresentable sum fails the
 // safe envelope instead of rounding, wrapping or silently saturating.
 

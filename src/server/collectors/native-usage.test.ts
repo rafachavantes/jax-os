@@ -413,6 +413,7 @@ import {
   type NativeFs,
   type StatLike,
 } from "./native-usage";
+import type { ProjectResolverDeps } from "./native-usage-projects";
 
 const VERIFY_HOME = process.env.JAXOS_HOME || join(process.cwd(), ".local/verify-home");
 mkdirSync(VERIFY_HOME, { recursive: true });
@@ -2860,5 +2861,56 @@ describe("Codex compressed rollouts", () => {
     };
     expect(await warns("rollout-a.jsonl.zst")).not.toContain("unsupported-layout");
     expect(await warns("other.txt")).toContain("unsupported-layout");
+  });
+});
+
+describe("project resolution wiring", () => {
+  const untilSettled = async (deps: NativeCollectorDeps, source: "claude") => {
+    let state = "";
+    for (let pass = 0; pass < 6; pass += 1) {
+      await runNativeUsagePass(deps);
+      state = getSourceStatuses(deps.db).find((s) => s.source === source)?.state ?? "";
+      if (state === "available" || state === "empty") break;
+    }
+    return state;
+  };
+
+  it("resolves a project after a pass when resolver deps are present", async () => {
+    const owner = vi.fn(async () => "alpha");
+    const deps: NativeCollectorDeps = {
+      ...makeDeps(),
+      projects: { reposRoot: "/home/user/repos", dirExists: () => true, owner, knownProjects: () => [] },
+    };
+    writeClaude(deps, "proj-a/s1.jsonl", [claudeLine("msg-1", { cwd: "/home/user/repos/alpha" })]);
+    expect(await untilSettled(deps, "claude")).toBe("available");
+    expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: "alpha" });
+    expect(owner).toHaveBeenCalled();
+    deps.db.close();
+  });
+
+  it("keeps the pass healthy and the items stored when the owner probe throws", async () => {
+    const projects: ProjectResolverDeps = {
+      reposRoot: "/home/user/repos",
+      dirExists: () => true,
+      owner: async () => { throw new Error("probe failed"); },
+      knownProjects: () => [],
+    };
+    const deps: NativeCollectorDeps = { ...makeDeps(), projects };
+    writeClaude(deps, "proj-a/s1.jsonl", [claudeLine("msg-1", { cwd: "/home/user/repos/alpha" })]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const state = await untilSettled(deps, "claude");
+    warn.mockRestore();
+    expect(["available", "empty"]).toContain(state);
+    expect(deps.db.prepare("SELECT COUNT(*) AS n FROM native_usage_items").get()).toEqual({ n: 1 });
+    expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: null });
+    deps.db.close();
+  });
+
+  it("leaves project null and does not throw when resolver deps are absent", async () => {
+    const deps = makeDeps();
+    writeClaude(deps, "proj-a/s1.jsonl", [claudeLine("msg-1", { cwd: "/home/user/repos/alpha" })]);
+    expect(await untilSettled(deps, "claude")).toBe("available");
+    expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: null });
+    deps.db.close();
   });
 });

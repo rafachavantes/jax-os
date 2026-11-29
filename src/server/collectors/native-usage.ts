@@ -38,6 +38,11 @@ import {
 import { readGeneralSettings, type SettingsResult } from "../settings";
 import { jaxosHome } from "../env";
 import { resolveOpenCodeExecutable } from "./cli-presence";
+import {
+  defaultProjectResolverDeps,
+  resolveUsageProjects,
+  type ProjectResolverDeps,
+} from "./native-usage-projects";
 
 export const HARNESSES = ["claude", "codex", "opencode"] as const;
 export type Harness = (typeof HARNESSES)[number];
@@ -552,6 +557,7 @@ export type NativeCollectorDeps = {
   fs: NativeFs;
   roots: { claude: string; codex: string; opencodeDataRoot: string; opencodeDb: string };
   configWarnings?: string[];
+  projects?: ProjectResolverDeps;
   opencode: {
     executable: string;
     cwd: string;
@@ -2300,6 +2306,13 @@ export async function runNativeUsagePass(deps: NativeCollectorDeps): Promise<voi
   } catch {
     /* never fail a collection pass over a label rewrite */
   }
+  // Independent of the attribution block: project resolution is best-effort and retried
+  // on every pass because unresolved rows keep `project IS NULL`.
+  try {
+    if (deps.projects) await resolveUsageProjects(deps.db, deps.projects);
+  } catch {
+    /* never fail a collection pass over project resolution */
+  }
 }
 
 type StartupRoots = NativeCollectorDeps["roots"];
@@ -2408,6 +2421,7 @@ export async function defaultNativeCollectorDeps(db: Database.Database): Promise
     fs,
     roots: startup.roots,
     configWarnings: startup.warnings,
+    projects: defaultProjectResolverDeps(),
     opencode: {
       executable: resolveOpenCodeExecutable(),
       cwd,
