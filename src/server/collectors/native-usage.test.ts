@@ -127,6 +127,22 @@ describe("parseClaudeLine", () => {
     }));
     expect(JSON.stringify(item)).not.toContain("SENTINEL_SECRET_TEXT");
   });
+
+  it("captures a top-level cwd and defaults it to null when absent", () => {
+    const withCwd = claudeItem(claude({ cwd: "/home/user/repos/alpha" }));
+    expect(withCwd.cwd).toBe("/home/user/repos/alpha");
+    const withoutCwd = claudeItem(claude());
+    expect(withoutCwd.cwd ?? null).toBeNull();
+  });
+
+  it("stores an invalid cwd as null without rejecting the item", () => {
+    for (const bad of [42, "", "a".repeat(513), "/home/user/a\nb"]) {
+      const out = parseClaudeLine(claude({ cwd: bad }), { child: false, now: NOW });
+      if (!("item" in out)) throw new Error(`expected item, got ${out.skip}`);
+      expect(out.item.cwd ?? null).toBeNull();
+      expect(out.item.itemId).toBe("msg-1");
+    }
+  });
 });
 
 describe("mergeNativeItem (Claude comparator)", () => {
@@ -181,6 +197,18 @@ describe("mergeNativeItem (Claude comparator)", () => {
     expect(utcDay(merged.ts)).toBe("2026-11-17");
     expect(merged.allOutput).toBe(9);
   });
+
+  it("keeps the non-null cwd or the smaller one, independent of argument order", () => {
+    const none = claudeItem(claude({ timestamp: "2026-11-17T09:00:00Z" }));
+    const alpha = claudeItem(claude({ timestamp: "2026-11-17T10:00:00Z", cwd: "/home/user/repos/alpha" }));
+    const beta = claudeItem(claude({ timestamp: "2026-11-17T10:00:00Z", cwd: "/home/user/repos/beta" }));
+    expect(mergeNativeItem(alpha, none).cwd).toBe("/home/user/repos/alpha");
+    expect(mergeNativeItem(none, alpha).cwd).toBe("/home/user/repos/alpha");
+    expect(mergeNativeItem(none, beta).cwd).toBe("/home/user/repos/beta");
+    expect(mergeNativeItem(beta, none).cwd).toBe("/home/user/repos/beta");
+    expect(mergeNativeItem(alpha, beta).cwd).toBe("/home/user/repos/alpha");
+    expect(mergeNativeItem(beta, alpha).cwd).toBe("/home/user/repos/alpha");
+  });
 });
 
 describe("parseCodexLine", () => {
@@ -229,10 +257,35 @@ describe("parseCodexLine", () => {
     expect(out.item.details.cacheWrite).toBe(9);
   });
 
-  it("parses the turn-context model join key", () => {
-    const line = JSON.stringify({ type: "turn_context", timestamp: "2026-11-17T10:00:00Z", payload: { turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna" } });
+  it("parses the turn-context model join key and cwd", () => {
+    const line = JSON.stringify({
+      type: "turn_context",
+      timestamp: "2026-11-17T10:00:00Z",
+      payload: {
+        turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna",
+        cwd: "/home/user/repos/alpha",
+      },
+    });
     const out = parseCodexLine(line, { fileIdentity: "rollout.jsonl", now: NOW });
-    expect(out).toEqual({ context: { fileIdentity: "rollout.jsonl", turnId: "turn-1", rootTurnId: "turn-1", model: "gpt-5.6-luna" } });
+    expect(out).toEqual({ context: {
+      fileIdentity: "rollout.jsonl", turnId: "turn-1", rootTurnId: "turn-1",
+      model: "gpt-5.6-luna", cwd: "/home/user/repos/alpha",
+    } });
+  });
+
+  it("keeps a missing or invalid turn-context cwd as null and still returns the context", () => {
+    for (const bad of [undefined, 42, "", "a".repeat(513), "/home/user/a\nb"]) {
+      const line = JSON.stringify({
+        type: "turn_context",
+        timestamp: "2026-11-17T10:00:00Z",
+        payload: { turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna", cwd: bad },
+      });
+      const out = parseCodexLine(line, { fileIdentity: "rollout.jsonl", now: NOW });
+      expect(out).toEqual({ context: {
+        fileIdentity: "rollout.jsonl", turnId: "turn-1", rootTurnId: "turn-1",
+        model: "gpt-5.6-luna", cwd: null,
+      } });
+    }
   });
 });
 

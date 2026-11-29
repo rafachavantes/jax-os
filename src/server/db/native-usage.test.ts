@@ -25,6 +25,7 @@ import {
   UNKNOWN_MODEL_FILTER,
   upsertNativeUsageItem,
   type FileCheckpoint,
+  type NativeContextRow,
   type NativeUsageSnapshot,
   type UsageSlice,
 } from "./native-usage";
@@ -69,6 +70,17 @@ function codex(fileIdentity: string, over: Record<string, unknown> = {}, usage: 
   const out = parseCodexLine(line, { fileIdentity, now: NOW });
   if (!("item" in out)) throw new Error("skip" in out ? out.skip : "context");
   return out.item;
+}
+
+function codexContext(over: Record<string, unknown> = {}): NativeContextRow {
+  const line = JSON.stringify({
+    type: "turn_context",
+    timestamp: "2026-11-17T10:00:00.000Z",
+    payload: { turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna", ...over },
+  });
+  const out = parseCodexLine(line, { fileIdentity: "r.jsonl", now: NOW });
+  if (!("context" in out)) throw new Error("expected a context");
+  return out.context;
 }
 
 function opencode(over: Record<string, unknown>): NativeUsageItem {
@@ -484,6 +496,67 @@ describe("Codex context joins", () => {
     pruneNativeUsage(db, NOW);
     const snap = queryNativeUsage(db, { period: 30, now: NOW });
     expect(snap.byModel.map((m) => m.name)).toEqual([UNKNOWN_MODEL_FILTER]);
+    db.close();
+  });
+
+  it("gives a stored item the turn cwd when the context arrives on a later batch", () => {
+    const db = openDb(":memory:");
+    applyFileBatch(db, { checkpoint: checkpoint({ source: "codex", identity: "r.jsonl" }), expectedPrior: null, items: [codex("r.jsonl")], now: NOW });
+    expect(db.prepare("SELECT cwd, model FROM native_usage_items").get()).toEqual({ cwd: null, model: null });
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    expect(db.prepare("SELECT cwd, model FROM native_usage_items").get())
+      .toEqual({ cwd: "/home/user/repos/alpha", model: "gpt-5.6-luna" });
+    db.close();
+  });
+
+  it("resolves the context cwd at insert when the context arrived first", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    expect(db.prepare("SELECT cwd, model FROM native_usage_items").get())
+      .toEqual({ cwd: "/home/user/repos/alpha", model: "gpt-5.6-luna" });
+    db.close();
+  });
+
+  it("keeps each turn on its own cwd", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ turn_id: "turn-1", root_turn_id: "turn-1", cwd: "/home/user/repos/alpha" }), NOW);
+    insertNativeContext(db, codexContext({ turn_id: "turn-2", root_turn_id: "turn-2", cwd: "/home/user/repos/beta" }), NOW);
+    applyFileBatch(db, {
+      checkpoint: checkpoint({ source: "codex", identity: "r.jsonl" }),
+      expectedPrior: null,
+      items: [
+        codex("r.jsonl"),
+        codex("r.jsonl", { turn_id: "turn-2", root_turn_id: "turn-2", response_id: "resp-2" }),
+      ],
+      now: NOW,
+    });
+    const rows = db.prepare("SELECT turn_id, cwd FROM native_usage_items ORDER BY turn_id").all();
+    expect(rows).toEqual([
+      { turn_id: "turn-1", cwd: "/home/user/repos/alpha" },
+      { turn_id: "turn-2", cwd: "/home/user/repos/beta" },
+    ]);
+    db.close();
+  });
+
+  it("keeps a stored cwd when the same item is re-upserted without one", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    expect(db.prepare("SELECT cwd FROM native_usage_items").get())
+      .toEqual({ cwd: "/home/user/repos/alpha" });
+    db.close();
+  });
+
+  it("persists a context cwd and never erases it with a null re-insert", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    expect(db.prepare("SELECT cwd FROM native_usage_contexts").get())
+      .toEqual({ cwd: "/home/user/repos/alpha" });
+    insertNativeContext(db, codexContext({ cwd: null }), NOW);
+    expect(db.prepare("SELECT cwd FROM native_usage_contexts").get())
+      .toEqual({ cwd: "/home/user/repos/alpha" });
     db.close();
   });
 });

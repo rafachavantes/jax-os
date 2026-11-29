@@ -224,14 +224,15 @@ function resolveCodexModel(db: Database.Database, item: NativeUsageItem): Native
   ) return item;
   const context = db
     .prepare(
-      "SELECT model, conflict FROM native_usage_contexts WHERE file_identity = ? AND turn_id = ? AND root_turn_id = ?",
+      "SELECT model, conflict, cwd FROM native_usage_contexts WHERE file_identity = ? AND turn_id = ? AND root_turn_id = ?",
     )
     .get(item.fileIdentity, item.turnId, item.rootTurnId) as
-    | { model: string | null; conflict: number }
+    | { model: string | null; conflict: number; cwd: string | null }
     | undefined;
   if (!context) return item;
-  if (context.conflict === 1) return { ...item, modelConflict: true };
-  return context.model === null ? item : { ...item, model: context.model };
+  const cwd = item.cwd ?? context.cwd;
+  if (context.conflict === 1) return { ...item, modelConflict: true, cwd };
+  return context.model === null ? { ...item, cwd } : { ...item, model: context.model, cwd };
 }
 
 export function upsertNativeUsageItem(db: Database.Database, item: NativeUsageItem): "inserted" | "updated" {
@@ -336,15 +337,24 @@ export function insertNativeContext(
     return "conflict";
   }
   db.prepare(
-    `INSERT INTO native_usage_contexts (file_identity, turn_id, root_turn_id, model, conflict, created_at)
-     VALUES (?, ?, ?, ?, 0, ?)
-     ON CONFLICT (file_identity, turn_id, root_turn_id) DO UPDATE SET model = excluded.model`,
-  ).run(context.fileIdentity, context.turnId, context.rootTurnId, context.model, now);
+    `INSERT INTO native_usage_contexts (file_identity, turn_id, root_turn_id, model, conflict, created_at, cwd)
+     VALUES (?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (file_identity, turn_id, root_turn_id) DO UPDATE SET
+       model = excluded.model,
+       cwd = COALESCE(excluded.cwd, native_usage_contexts.cwd)`,
+  ).run(context.fileIdentity, context.turnId, context.rootTurnId, context.model, now, context.cwd ?? null);
   db.prepare(
     `UPDATE native_usage_items SET model = ?
       WHERE harness = 'codex' AND model IS NULL AND model_conflict = 0
         AND file_identity = ? AND turn_id = ? AND root_turn_id = ?`,
   ).run(context.model, context.fileIdentity, context.turnId, context.rootTurnId);
+  if (context.cwd !== null && context.cwd !== undefined) {
+    db.prepare(
+      `UPDATE native_usage_items SET cwd = ?
+        WHERE harness = 'codex' AND cwd IS NULL
+          AND file_identity = ? AND turn_id = ? AND root_turn_id = ?`,
+    ).run(context.cwd, context.fileIdentity, context.turnId, context.rootTurnId);
+  }
   return "inserted";
 }
 

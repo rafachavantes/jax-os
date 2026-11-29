@@ -94,6 +94,12 @@ export type ParseOutcome<T> = { item: T } | { skip: string };
 
 export const MAX_ID_CODE_POINTS = 256;
 
+export function validCwd(v: unknown): string | null {
+  return typeof v === "string" && v.length >= 1 && v.length <= 512 && !/[\u0000-\u001f\u007f]/.test(v)
+    ? v
+    : null;
+}
+
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const count = (v: unknown): number | null =>
@@ -183,11 +189,18 @@ export function parseClaudeLine(
       fileIdentity: null,
       turnId: null,
       rootTurnId: null,
+      cwd: validCwd(raw.cwd),
     },
   };
 }
 
-type NativeContext = { fileIdentity: string; turnId: string; rootTurnId: string; model: string };
+type NativeContext = {
+  fileIdentity: string;
+  turnId: string;
+  rootTurnId: string;
+  model: string;
+  cwd: string | null;
+};
 
 export function parseCodexLine(
   line: string,
@@ -209,7 +222,9 @@ export function parseCodexLine(
     const model = payload.model;
     if (!validId(turnId) || !validId(rootTurnId) || typeof model !== "string" || model.length === 0)
       return { skip: "unsupported" };
-    return { context: { fileIdentity: opts.fileIdentity, turnId, rootTurnId, model } };
+    return {
+      context: { fileIdentity: opts.fileIdentity, turnId, rootTurnId, model, cwd: validCwd(payload.cwd) },
+    };
   }
 
   let usage: Record<string, unknown> | null = null;
@@ -310,11 +325,7 @@ export function parseOpenCodeRow(raw: unknown, opts: { now: number }): ParseOutc
   const modelId = typeof raw.model_id === "string" && raw.model_id.length > 0 ? raw.model_id : null;
   const providerId = typeof raw.provider_id === "string" && raw.provider_id.length > 0 ? raw.provider_id : null;
   const model = modelId === null ? null : providerId === null ? modelId : `${providerId}/${modelId}`;
-  const cwd =
-    typeof raw.cwd === "string" && raw.cwd.length >= 1 && raw.cwd.length <= 512 &&
-    !/[\u0000-\u001f\u007f]/.test(raw.cwd)
-      ? raw.cwd
-      : null;
+  const cwd = validCwd(raw.cwd);
   const sessionId = raw.session_id;
 
   return {
@@ -379,6 +390,16 @@ function earliestAttribution(a: NativeUsageItem, b: NativeUsageItem): NativeUsag
   return a;
 }
 
+// A stored cwd must survive a winner that lacks one; two conflicting cwds resolve to the
+// smaller string so the merge never depends on argument order.
+function mergeCwd(a: string | null | undefined, b: string | null | undefined): string | null {
+  const left = a ?? null;
+  const right = b ?? null;
+  if (left === null) return right;
+  if (right === null) return left;
+  return left <= right ? left : right;
+}
+
 // Deterministic, order-independent merge for a repeated native identity.
 export function mergeNativeItem(a: NativeUsageItem, b: NativeUsageItem): NativeUsageItem {
   if (a.harness !== b.harness || a.itemId !== b.itemId) {
@@ -404,6 +425,7 @@ export function mergeNativeItem(a: NativeUsageItem, b: NativeUsageItem): NativeU
     ts,
     day: utcDay(ts),
     model: modelConflict ? null : a.model ?? b.model,
+    cwd: mergeCwd(a.cwd, b.cwd),
     modelConflict,
     identityConflict:
       a.identityConflict || b.identityConflict ||
