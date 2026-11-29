@@ -23,6 +23,7 @@ export type NativeContextRow = {
   turnId: string;
   rootTurnId: string;
   model: string;
+  cwd?: string | null;
 };
 export type NativeUsageSnapshot = {
   period: UsagePeriod;
@@ -40,9 +41,10 @@ export type NativeUsageSnapshot = {
   daily: { date: string; input: number; output: number; tokens: number }[];
   byModel: UsageSlice[];
   byAgent: UsageSlice[];
+  byProject: UsageSlice[];
   sessions: { lead: number; child: number };
   sources: SourceCoverage[];
-  filters: { agents: string[]; models: string[] };
+  filters: { agents: string[]; models: string[]; projects: string[] };
   mixedProjectionSessions: number;
   excludedV1Items: number;
   history: { cutoffDay: string; indexing: boolean; includesCurrentPartialDay: true };
@@ -65,6 +67,7 @@ export type FileCheckpoint = {
 };
 
 export const UNKNOWN_MODEL_FILTER = "__unknown__";
+export const NO_PROJECT_FILTER = "__none__";
 
 type ItemRow = {
   harness: Harness;
@@ -147,6 +150,8 @@ function getItemRow(db: Database.Database, harness: Harness, itemId: string): It
     .get(harness, itemId) as ItemRow | undefined;
 }
 
+// `project` is deliberately absent here: the resolver owns it, so an upsert never clears a
+// project that was already derived for the row.
 function writeItem(db: Database.Database, item: NativeUsageItem): void {
   db.prepare(
     `INSERT INTO native_usage_items (
@@ -221,14 +226,15 @@ function resolveCodexModel(db: Database.Database, item: NativeUsageItem): Native
   ) return item;
   const context = db
     .prepare(
-      "SELECT model, conflict FROM native_usage_contexts WHERE file_identity = ? AND turn_id = ? AND root_turn_id = ?",
+      "SELECT model, conflict, cwd FROM native_usage_contexts WHERE file_identity = ? AND turn_id = ? AND root_turn_id = ?",
     )
     .get(item.fileIdentity, item.turnId, item.rootTurnId) as
-    | { model: string | null; conflict: number }
+    | { model: string | null; conflict: number; cwd: string | null }
     | undefined;
   if (!context) return item;
-  if (context.conflict === 1) return { ...item, modelConflict: true };
-  return context.model === null ? item : { ...item, model: context.model };
+  const cwd = item.cwd ?? context.cwd;
+  if (context.conflict === 1) return { ...item, modelConflict: true, cwd };
+  return context.model === null ? { ...item, cwd } : { ...item, model: context.model, cwd };
 }
 
 export function upsertNativeUsageItem(db: Database.Database, item: NativeUsageItem): "inserted" | "updated" {
@@ -333,15 +339,24 @@ export function insertNativeContext(
     return "conflict";
   }
   db.prepare(
-    `INSERT INTO native_usage_contexts (file_identity, turn_id, root_turn_id, model, conflict, created_at)
-     VALUES (?, ?, ?, ?, 0, ?)
-     ON CONFLICT (file_identity, turn_id, root_turn_id) DO UPDATE SET model = excluded.model`,
-  ).run(context.fileIdentity, context.turnId, context.rootTurnId, context.model, now);
+    `INSERT INTO native_usage_contexts (file_identity, turn_id, root_turn_id, model, conflict, created_at, cwd)
+     VALUES (?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (file_identity, turn_id, root_turn_id) DO UPDATE SET
+       model = excluded.model,
+       cwd = COALESCE(excluded.cwd, native_usage_contexts.cwd)`,
+  ).run(context.fileIdentity, context.turnId, context.rootTurnId, context.model, now, context.cwd ?? null);
   db.prepare(
     `UPDATE native_usage_items SET model = ?
       WHERE harness = 'codex' AND model IS NULL AND model_conflict = 0
         AND file_identity = ? AND turn_id = ? AND root_turn_id = ?`,
   ).run(context.model, context.fileIdentity, context.turnId, context.rootTurnId);
+  if (context.cwd !== null && context.cwd !== undefined) {
+    db.prepare(
+      `UPDATE native_usage_items SET cwd = ?
+        WHERE harness = 'codex' AND cwd IS NULL
+          AND file_identity = ? AND turn_id = ? AND root_turn_id = ?`,
+    ).run(context.cwd, context.fileIdentity, context.turnId, context.rootTurnId);
+  }
   return "inserted";
 }
 
@@ -981,6 +996,55 @@ export function pruneNativeUsage(db: Database.Database, now: number): { itemsDel
 }
 
 // ---------------------------------------------------------------------------
+// Project resolution primitives. The `project` column is owned here: ingestion never
+// writes it, so a resolved value survives re-ingest, and only these helpers set it.
+
+export type UnresolvedGroup = {
+  harness: Harness;
+  sessionId: string;
+  parentId: string | null;
+  cwd: string | null;
+};
+
+export function listUnresolvedProjectGroups(db: Database.Database): UnresolvedGroup[] {
+  const rows = db
+    .prepare(
+      `SELECT harness, session_id, parent_id, cwd FROM native_usage_items
+        WHERE project IS NULL
+        GROUP BY harness, session_id, parent_id, cwd`,
+    )
+    .all() as { harness: Harness; session_id: string; parent_id: string | null; cwd: string | null }[];
+  return rows.map((row) => ({
+    harness: row.harness,
+    sessionId: row.session_id,
+    parentId: row.parent_id,
+    cwd: row.cwd,
+  }));
+}
+
+// Read-only: the hub names the project with the most events for a harness session.
+export function hubProjectForSession(db: Database.Database, sessionId: string): string | null {
+  const row = db
+    .prepare(
+      `SELECT project, COUNT(*) AS n FROM workflow_events
+        WHERE harness_session = ? AND project <> ''
+        GROUP BY project ORDER BY n DESC, project ASC LIMIT 1`,
+    )
+    .get(sessionId) as { project: string } | undefined;
+  return row?.project ?? null;
+}
+
+export function setGroupProject(db: Database.Database, g: UnresolvedGroup, project: string): number {
+  return db
+    .prepare(
+      `UPDATE native_usage_items SET project = ?
+        WHERE harness = ? AND session_id = ? AND project IS NULL
+          AND cwd IS ? AND parent_id IS ?`,
+    )
+    .run(project, g.harness, g.sessionId, g.cwd, g.parentId).changes;
+}
+
+// ---------------------------------------------------------------------------
 // Honest aggregation. Every addition is checked: an unrepresentable sum fails the
 // safe envelope instead of rounding, wrapping or silently saturating.
 
@@ -1004,6 +1068,7 @@ type DailyRow = { day: string; all_input: number | null; all_output: number | nu
 type FacetRow = {
   agent: string;
   model: string | null;
+  project: string | null;
   cost_currency: string | null;
   cost_present: number;
   first_position: number;
@@ -1090,7 +1155,13 @@ function daysBetween(startDay: string, endDay: string): string[] {
 
 export function queryNativeUsage(
   db: Database.Database,
-  opts: { period: UsagePeriod; agent?: string | null; model?: string | null; now: number },
+  opts: {
+    period: UsagePeriod;
+    agent?: string | null;
+    model?: string | null;
+    project?: string | null;
+    now: number;
+  },
 ): NativeUsageSnapshot {
   const days = opts.period;
   const endDay = utcDay(opts.now);
@@ -1106,6 +1177,13 @@ export function queryNativeUsage(
     else {
       filterSql += " AND i.model = ?";
       filterParams.push(opts.model);
+    }
+  }
+  if (opts.project !== undefined && opts.project !== null) {
+    if (opts.project === NO_PROJECT_FILTER) filterSql += " AND i.project IS NULL";
+    else {
+      filterSql += " AND i.project = ?";
+      filterParams.push(opts.project);
     }
   }
   const where = `i.day >= ? AND i.day <= ? AND ${CANONICAL}${filterSql}`;
@@ -1134,17 +1212,17 @@ export function queryNativeUsage(
   // the row count follows groups, never items.
   const facetRows = db
     .prepare(
-      `SELECT i.agent AS agent, i.model AS model, i.cost_currency AS cost_currency,
+      `SELECT i.agent AS agent, i.model AS model, i.project AS project, i.cost_currency AS cost_currency,
               CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END AS cost_present,
               MIN(i.first_position) AS first_position,
               COUNT(*) AS items, SUM(i.all_input) AS all_input, SUM(i.all_output) AS all_output,
               SUM(i.cost_amount) AS cost_sum
          FROM (
-           SELECT i.agent, i.model, i.cost_currency, i.cost_amount, i.all_input, i.all_output,
+           SELECT i.agent, i.model, i.project, i.cost_currency, i.cost_amount, i.all_input, i.all_output,
                   ROW_NUMBER() OVER (ORDER BY i.day, i.rowid) AS first_position
              FROM native_usage_items i WHERE ${where}
          ) i
-        GROUP BY i.agent, i.model, i.cost_currency, CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END`,
+        GROUP BY i.agent, i.model, i.project, i.cost_currency, CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END`,
     )
     .all(...params) as FacetRow[];
 
@@ -1160,6 +1238,7 @@ export function queryNativeUsage(
 
   const agents = new Map<string, SliceAcc>();
   const models = new Map<string, SliceAcc>();
+  const projects = new Map<string, SliceAcc>();
   const totalCostByCurrency = new Map<string, number>();
   const totalCostItems = new Map<string, number>();
   let unknownUnit = 0;
@@ -1172,6 +1251,10 @@ export function queryNativeUsage(
     const modelAcc = models.get(modelName) ?? emptySlice(modelName, row.first_position);
     addToSlice(modelAcc, row);
     models.set(modelName, modelAcc);
+    const projectName = row.project ?? NO_PROJECT_FILTER;
+    const projectAcc = projects.get(projectName) ?? emptySlice(projectName, row.first_position);
+    addToSlice(projectAcc, row);
+    projects.set(projectName, projectAcc);
     if (row.cost_present !== 1) continue;
     if (row.cost_currency === null) {
       unknownUnit = checkedAdd(unknownUnit, items);
@@ -1223,18 +1306,22 @@ export function queryNativeUsage(
 
   const filterEnd = utcDay(opts.now);
   const filterStart = utcDay(opts.now - 90 * 86400);
-  const agentNames = db
+  // One scan feeds the three option lists; each list is the sorted distinct column.
+  const optionRows = db
     .prepare(
-      `SELECT DISTINCT i.agent AS name FROM native_usage_items i
-        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} ORDER BY i.agent`,
+      `SELECT DISTINCT i.agent AS agent, i.model AS model, i.project AS project
+         FROM native_usage_items i
+        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL}`,
     )
-    .all(filterStart, filterEnd) as { name: string }[];
-  const modelNames = db
-    .prepare(
-      `SELECT DISTINCT i.model AS name FROM native_usage_items i
-        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} ORDER BY i.model`,
-    )
-    .all(filterStart, filterEnd) as { name: string | null }[];
+    .all(filterStart, filterEnd) as { agent: string; model: string | null; project: string | null }[];
+  const distinctSorted = <T extends string | null>(values: T[]): T[] =>
+    [...new Set(values)].sort((x, y) => (x === y ? 0 : x === null ? -1 : y === null ? 1 : x < y ? -1 : 1));
+  const agentNames = distinctSorted(optionRows.map((r) => r.agent)).map((name) => ({ name }));
+  const modelNames = distinctSorted(optionRows.map((r) => r.model)).map((name) => ({ name }));
+  const projectNames = distinctSorted(
+    optionRows.flatMap((r) => (r.project === null ? [] : [r.project])),
+  ).map((name) => ({ name }));
+  const hasNoProject = optionRows.some((r) => r.project === null);
 
   const sourceRows = getSourceStatuses(db);
   const sources: SourceCoverage[] = (["claude", "codex", "opencode"] as const).map((source) =>
@@ -1286,11 +1373,19 @@ export function queryNativeUsage(
       .map(([name, acc]) => ({ slice: sliceFrom(name, acc), firstOrder: acc.firstOrder }))
       .sort((a, b) => b.slice.tokens - a.slice.tokens || a.firstOrder - b.firstOrder)
       .map(({ slice }) => slice),
+    byProject: [...projects.entries()]
+      .map(([name, acc]) => ({ slice: sliceFrom(name, acc), firstOrder: acc.firstOrder }))
+      .sort((a, b) =>
+        b.slice.tokens - a.slice.tokens ||
+        (a.slice.name === NO_PROJECT_FILTER ? 1 : b.slice.name === NO_PROJECT_FILTER ? -1 : 0) ||
+        a.firstOrder - b.firstOrder)
+      .map(({ slice }) => slice),
     sessions: { lead: sessionRow.lead, child: sessionRow.child },
     sources,
     filters: {
       agents: agentNames.map((r) => r.name),
       models: modelNames.map((r) => r.name ?? UNKNOWN_MODEL_FILTER),
+      projects: [...projectNames.map((r) => r.name), ...(hasNoProject ? [NO_PROJECT_FILTER] : [])],
     },
     mixedProjectionSessions: diagnosticRow.sessions,
     excludedV1Items: diagnosticRow.items,

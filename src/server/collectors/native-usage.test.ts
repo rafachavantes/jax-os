@@ -127,6 +127,22 @@ describe("parseClaudeLine", () => {
     }));
     expect(JSON.stringify(item)).not.toContain("SENTINEL_SECRET_TEXT");
   });
+
+  it("captures a top-level cwd and defaults it to null when absent", () => {
+    const withCwd = claudeItem(claude({ cwd: "/home/user/repos/alpha" }));
+    expect(withCwd.cwd).toBe("/home/user/repos/alpha");
+    const withoutCwd = claudeItem(claude());
+    expect(withoutCwd.cwd ?? null).toBeNull();
+  });
+
+  it("stores an invalid cwd as null without rejecting the item", () => {
+    for (const bad of [42, "", "a".repeat(513), "/home/user/a\nb"]) {
+      const out = parseClaudeLine(claude({ cwd: bad }), { child: false, now: NOW });
+      if (!("item" in out)) throw new Error(`expected item, got ${out.skip}`);
+      expect(out.item.cwd ?? null).toBeNull();
+      expect(out.item.itemId).toBe("msg-1");
+    }
+  });
 });
 
 describe("mergeNativeItem (Claude comparator)", () => {
@@ -181,6 +197,18 @@ describe("mergeNativeItem (Claude comparator)", () => {
     expect(utcDay(merged.ts)).toBe("2026-11-17");
     expect(merged.allOutput).toBe(9);
   });
+
+  it("keeps the non-null cwd or the smaller one, independent of argument order", () => {
+    const none = claudeItem(claude({ timestamp: "2026-11-17T09:00:00Z" }));
+    const alpha = claudeItem(claude({ timestamp: "2026-11-17T10:00:00Z", cwd: "/home/user/repos/alpha" }));
+    const beta = claudeItem(claude({ timestamp: "2026-11-17T10:00:00Z", cwd: "/home/user/repos/beta" }));
+    expect(mergeNativeItem(alpha, none).cwd).toBe("/home/user/repos/alpha");
+    expect(mergeNativeItem(none, alpha).cwd).toBe("/home/user/repos/alpha");
+    expect(mergeNativeItem(none, beta).cwd).toBe("/home/user/repos/beta");
+    expect(mergeNativeItem(beta, none).cwd).toBe("/home/user/repos/beta");
+    expect(mergeNativeItem(alpha, beta).cwd).toBe("/home/user/repos/alpha");
+    expect(mergeNativeItem(beta, alpha).cwd).toBe("/home/user/repos/alpha");
+  });
 });
 
 describe("parseCodexLine", () => {
@@ -229,10 +257,35 @@ describe("parseCodexLine", () => {
     expect(out.item.details.cacheWrite).toBe(9);
   });
 
-  it("parses the turn-context model join key", () => {
-    const line = JSON.stringify({ type: "turn_context", timestamp: "2026-11-17T10:00:00Z", payload: { turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna" } });
+  it("parses the turn-context model join key and cwd", () => {
+    const line = JSON.stringify({
+      type: "turn_context",
+      timestamp: "2026-11-17T10:00:00Z",
+      payload: {
+        turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna",
+        cwd: "/home/user/repos/alpha",
+      },
+    });
     const out = parseCodexLine(line, { fileIdentity: "rollout.jsonl", now: NOW });
-    expect(out).toEqual({ context: { fileIdentity: "rollout.jsonl", turnId: "turn-1", rootTurnId: "turn-1", model: "gpt-5.6-luna" } });
+    expect(out).toEqual({ context: {
+      fileIdentity: "rollout.jsonl", turnId: "turn-1", rootTurnId: "turn-1",
+      model: "gpt-5.6-luna", cwd: "/home/user/repos/alpha",
+    } });
+  });
+
+  it("keeps a missing or invalid turn-context cwd as null and still returns the context", () => {
+    for (const bad of [undefined, 42, "", "a".repeat(513), "/home/user/a\nb"]) {
+      const line = JSON.stringify({
+        type: "turn_context",
+        timestamp: "2026-11-17T10:00:00Z",
+        payload: { turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna", cwd: bad },
+      });
+      const out = parseCodexLine(line, { fileIdentity: "rollout.jsonl", now: NOW });
+      expect(out).toEqual({ context: {
+        fileIdentity: "rollout.jsonl", turnId: "turn-1", rootTurnId: "turn-1",
+        model: "gpt-5.6-luna", cwd: null,
+      } });
+    }
   });
 });
 
@@ -360,6 +413,7 @@ import {
   type NativeFs,
   type StatLike,
 } from "./native-usage";
+import type { ProjectResolverDeps } from "./native-usage-projects";
 
 const VERIFY_HOME = process.env.JAXOS_HOME || join(process.cwd(), ".local/verify-home");
 mkdirSync(VERIFY_HOME, { recursive: true });
@@ -2807,5 +2861,56 @@ describe("Codex compressed rollouts", () => {
     };
     expect(await warns("rollout-a.jsonl.zst")).not.toContain("unsupported-layout");
     expect(await warns("other.txt")).toContain("unsupported-layout");
+  });
+});
+
+describe("project resolution wiring", () => {
+  const untilSettled = async (deps: NativeCollectorDeps, source: "claude") => {
+    let state = "";
+    for (let pass = 0; pass < 6; pass += 1) {
+      await runNativeUsagePass(deps);
+      state = getSourceStatuses(deps.db).find((s) => s.source === source)?.state ?? "";
+      if (state === "available" || state === "empty") break;
+    }
+    return state;
+  };
+
+  it("resolves a project after a pass when resolver deps are present", async () => {
+    const owner = vi.fn(async () => "alpha");
+    const deps: NativeCollectorDeps = {
+      ...makeDeps(),
+      projects: { reposRoot: "/home/user/repos", dirExists: () => true, owner, knownProjects: () => [] },
+    };
+    writeClaude(deps, "proj-a/s1.jsonl", [claudeLine("msg-1", { cwd: "/home/user/repos/alpha" })]);
+    expect(await untilSettled(deps, "claude")).toBe("available");
+    expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: "alpha" });
+    expect(owner).toHaveBeenCalled();
+    deps.db.close();
+  });
+
+  it("keeps the pass healthy and the items stored when the owner probe throws", async () => {
+    const projects: ProjectResolverDeps = {
+      reposRoot: "/home/user/repos",
+      dirExists: () => true,
+      owner: async () => { throw new Error("probe failed"); },
+      knownProjects: () => [],
+    };
+    const deps: NativeCollectorDeps = { ...makeDeps(), projects };
+    writeClaude(deps, "proj-a/s1.jsonl", [claudeLine("msg-1", { cwd: "/home/user/repos/alpha" })]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const state = await untilSettled(deps, "claude");
+    warn.mockRestore();
+    expect(["available", "empty"]).toContain(state);
+    expect(deps.db.prepare("SELECT COUNT(*) AS n FROM native_usage_items").get()).toEqual({ n: 1 });
+    expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: null });
+    deps.db.close();
+  });
+
+  it("leaves project null and does not throw when resolver deps are absent", async () => {
+    const deps = makeDeps();
+    writeClaude(deps, "proj-a/s1.jsonl", [claudeLine("msg-1", { cwd: "/home/user/repos/alpha" })]);
+    expect(await untilSettled(deps, "claude")).toBe("available");
+    expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: null });
+    deps.db.close();
   });
 });

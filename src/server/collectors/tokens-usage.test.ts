@@ -48,4 +48,17 @@ describe("tokens usage facade", () => {
     expect(model.totalCost).toBeNull();
     db.close();
   });
+
+  it("passes the project filter through to the snapshot", () => {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, claudeItem("m1"));
+    upsertNativeUsageItem(db, openCodeItem());
+    db.prepare("UPDATE native_usage_items SET project = 'alpha' WHERE harness = 'claude'").run();
+    db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE harness = 'opencode'").run();
+    const filtered = getTokensUsage(db, { range: "7d", project: "alpha" }, NOW);
+    expect(filtered.totalTokens).toBe(15);
+    expect(filtered.byProject.map((s) => s.name)).toEqual(["alpha"]);
+    expect(getTokensUsage(db, { range: "7d" }, NOW).totalTokens).toBe(168);
+    db.close();
+  });
 });

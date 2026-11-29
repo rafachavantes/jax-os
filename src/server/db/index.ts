@@ -362,6 +362,10 @@ export const MIGRATIONS: readonly string[] = [
     THEN '{"v":1,"complete":true,"v1":{"after":null,"ceiling":null,"done":false},"v2":{"after":null,"ceiling":null,"done":false}}'
     ELSE '{}' END
   WHERE source = 'opencode';`,
+  `-- migration 17: usage project dimension
+  ALTER TABLE native_usage_items ADD COLUMN project TEXT;
+  CREATE INDEX native_usage_items_project ON native_usage_items (day, project);
+  ALTER TABLE native_usage_contexts ADD COLUMN cwd TEXT;`,
 ];
 
 export function migrate(db: Database.Database): void {

@@ -17,6 +17,7 @@ import {
   insertNativeContext,
   markDirDone,
   markFileFailure,
+  NO_PROJECT_FILTER,
   pruneNativeUsage,
   queryNativeUsage,
   registerNativeFile,
@@ -25,6 +26,7 @@ import {
   UNKNOWN_MODEL_FILTER,
   upsertNativeUsageItem,
   type FileCheckpoint,
+  type NativeContextRow,
   type NativeUsageSnapshot,
   type UsageSlice,
 } from "./native-usage";
@@ -69,6 +71,17 @@ function codex(fileIdentity: string, over: Record<string, unknown> = {}, usage: 
   const out = parseCodexLine(line, { fileIdentity, now: NOW });
   if (!("item" in out)) throw new Error("skip" in out ? out.skip : "context");
   return out.item;
+}
+
+function codexContext(over: Record<string, unknown> = {}): NativeContextRow {
+  const line = JSON.stringify({
+    type: "turn_context",
+    timestamp: "2026-11-17T10:00:00.000Z",
+    payload: { turn_id: "turn-1", root_turn_id: "turn-1", model: "gpt-5.6-luna", ...over },
+  });
+  const out = parseCodexLine(line, { fileIdentity: "r.jsonl", now: NOW });
+  if (!("context" in out)) throw new Error("expected a context");
+  return out.context;
 }
 
 function opencode(over: Record<string, unknown>): NativeUsageItem {
@@ -120,7 +133,7 @@ describe("migration 15 native usage tables", () => {
     const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[])
       .map((i) => i.name);
     expect(indexes).toContain("native_usage_items_context_ref");
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
     db.close();
   });
 });
@@ -160,7 +173,7 @@ describe("migration 16 and model attribution", () => {
     }));
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
     const cols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
     expect(cols).toContain("cwd");
     expect(cols).toContain("raw_model");
@@ -400,6 +413,62 @@ describe("native item persistence", () => {
   });
 });
 
+describe("migration 17 project columns", () => {
+  it("adds the item project column, its index and the context cwd on a fresh db", () => {
+    const db = openDb(":memory:");
+    const itemCols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
+    expect(itemCols).toContain("project");
+    const contextCols = (db.prepare("PRAGMA table_info(native_usage_contexts)").all() as { name: string }[]).map((c) => c.name);
+    expect(contextCols).toContain("cwd");
+    const indexes = (db.prepare("PRAGMA index_list(native_usage_items)").all() as { name: string }[]).map((i) => i.name);
+    expect(indexes).toContain("native_usage_items_project");
+    db.close();
+  });
+
+  it("upgrades a version-16 db without touching existing rows beyond the new nullable columns", () => {
+    const db = new Database(":memory:");
+    db.pragma("journal_mode = WAL");
+    for (let i = 0; i < 16; i += 1) {
+      db.transaction(() => {
+        db.exec(MIGRATIONS[i]);
+        db.pragma(`user_version = ${i + 1}`);
+      })();
+    }
+    expect(db.pragma("user_version", { simple: true })).toBe(16);
+    db.prepare(
+      `INSERT INTO native_usage_items (harness, item_id, session_id, child_id, parent_id, is_child,
+         provenance, agent, model, model_conflict, identity_conflict, ts, updated_ts, day,
+         all_input, all_output, projection, cwd, raw_model)
+       VALUES ('opencode', 'oc-1', 'ses-1', '', NULL, 0, 'test', 'OpenCode', 'provider-x/model-x', 0, 0,
+               1000, 1000, '1970-01-01', 1, 1, 'v2', '/home/user/repos/alpha', 'provider-x/model-x')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO native_usage_contexts (file_identity, turn_id, root_turn_id, model, conflict, created_at)
+       VALUES ('r.jsonl', 'turn-1', 'turn-1', 'gpt-5.6-luna', 0, 1000)`,
+    ).run();
+    const itemBefore = db.prepare(
+      "SELECT harness, item_id, session_id, agent, model, ts, day, cwd, raw_model FROM native_usage_items",
+    ).get();
+    const contextBefore = db.prepare(
+      "SELECT file_identity, turn_id, root_turn_id, model, conflict, created_at FROM native_usage_contexts",
+    ).get();
+
+    migrate(db);
+    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.prepare(
+      "SELECT harness, item_id, session_id, agent, model, ts, day, cwd, raw_model FROM native_usage_items",
+    ).get()).toEqual(itemBefore);
+    expect(db.prepare(
+      "SELECT file_identity, turn_id, root_turn_id, model, conflict, created_at FROM native_usage_contexts",
+    ).get()).toEqual(contextBefore);
+    expect(db.prepare("SELECT project FROM native_usage_items WHERE harness = 'opencode'").get())
+      .toEqual({ project: null });
+    expect(db.prepare("SELECT cwd FROM native_usage_contexts WHERE file_identity = 'r.jsonl'").get())
+      .toEqual({ cwd: null });
+    db.close();
+  });
+});
+
 describe("Codex context joins", () => {
   it("backfills an unknown model when the turn context arrives on a later pass", () => {
     const db = openDb(":memory:");
@@ -428,6 +497,67 @@ describe("Codex context joins", () => {
     pruneNativeUsage(db, NOW);
     const snap = queryNativeUsage(db, { period: 30, now: NOW });
     expect(snap.byModel.map((m) => m.name)).toEqual([UNKNOWN_MODEL_FILTER]);
+    db.close();
+  });
+
+  it("gives a stored item the turn cwd when the context arrives on a later batch", () => {
+    const db = openDb(":memory:");
+    applyFileBatch(db, { checkpoint: checkpoint({ source: "codex", identity: "r.jsonl" }), expectedPrior: null, items: [codex("r.jsonl")], now: NOW });
+    expect(db.prepare("SELECT cwd, model FROM native_usage_items").get()).toEqual({ cwd: null, model: null });
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    expect(db.prepare("SELECT cwd, model FROM native_usage_items").get())
+      .toEqual({ cwd: "/home/user/repos/alpha", model: "gpt-5.6-luna" });
+    db.close();
+  });
+
+  it("resolves the context cwd at insert when the context arrived first", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    expect(db.prepare("SELECT cwd, model FROM native_usage_items").get())
+      .toEqual({ cwd: "/home/user/repos/alpha", model: "gpt-5.6-luna" });
+    db.close();
+  });
+
+  it("keeps each turn on its own cwd", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ turn_id: "turn-1", root_turn_id: "turn-1", cwd: "/home/user/repos/alpha" }), NOW);
+    insertNativeContext(db, codexContext({ turn_id: "turn-2", root_turn_id: "turn-2", cwd: "/home/user/repos/beta" }), NOW);
+    applyFileBatch(db, {
+      checkpoint: checkpoint({ source: "codex", identity: "r.jsonl" }),
+      expectedPrior: null,
+      items: [
+        codex("r.jsonl"),
+        codex("r.jsonl", { turn_id: "turn-2", root_turn_id: "turn-2", response_id: "resp-2" }),
+      ],
+      now: NOW,
+    });
+    const rows = db.prepare("SELECT turn_id, cwd FROM native_usage_items ORDER BY turn_id").all();
+    expect(rows).toEqual([
+      { turn_id: "turn-1", cwd: "/home/user/repos/alpha" },
+      { turn_id: "turn-2", cwd: "/home/user/repos/beta" },
+    ]);
+    db.close();
+  });
+
+  it("keeps a stored cwd when the same item is re-upserted without one", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    expect(db.prepare("SELECT cwd FROM native_usage_items").get())
+      .toEqual({ cwd: "/home/user/repos/alpha" });
+    db.close();
+  });
+
+  it("persists a context cwd and never erases it with a null re-insert", () => {
+    const db = openDb(":memory:");
+    insertNativeContext(db, codexContext({ cwd: "/home/user/repos/alpha" }), NOW);
+    expect(db.prepare("SELECT cwd FROM native_usage_contexts").get())
+      .toEqual({ cwd: "/home/user/repos/alpha" });
+    insertNativeContext(db, codexContext({ cwd: null }), NOW);
+    expect(db.prepare("SELECT cwd FROM native_usage_contexts").get())
+      .toEqual({ cwd: "/home/user/repos/alpha" });
     db.close();
   });
 });
@@ -644,6 +774,116 @@ describe("queryNativeUsage", () => {
     expect(snap.history.indexing).toBe(true);
     expect(snap.warnings).toContain("read-failed");
     expect(getSourceStatuses(db)).toHaveLength(2);
+    db.close();
+  });
+});
+
+describe("byProject slices and the project filter", () => {
+  function fixture(): Database.Database {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, claude({
+      sessionId: "sess-a",
+      message: { id: "a1", model: "claude-sonnet-5-5", usage: { input_tokens: 10, output_tokens: 5 } },
+    }));
+    upsertNativeUsageItem(db, claude({
+      sessionId: "sess-b",
+      message: { id: "b1", model: "claude-sonnet-5-5", usage: { input_tokens: 100, output_tokens: 20 } },
+    }));
+    upsertNativeUsageItem(db, opencode({}));
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    db.prepare("UPDATE native_usage_items SET project = 'alpha' WHERE item_id IN ('a1', 'ses-1|msg-1|v2')").run();
+    db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE item_id = 'b1'").run();
+    return db;
+  }
+
+  it("folds byProject with the null project as the sentinel, ordered by tokens with ties last", () => {
+    const db = fixture();
+    const snap = queryNativeUsage(db, { period: 30, now: NOW });
+    expect(snap.totalTokens).toBe(408);
+    expect(snap.byProject.map((s) => s.name)).toEqual(["alpha", "beta", NO_PROJECT_FILTER]);
+    expect(snap.byProject.map((s) => s.tokens)).toEqual([168, 120, 120]);
+    expect(snap.byProject.reduce((total, s) => total + s.tokens, 0)).toBe(snap.totalTokens);
+    db.close();
+  });
+
+  it("filters every total, series, breakdown, session count and the v1 diagnostic", () => {
+    const db = fixture();
+    const snap = queryNativeUsage(db, { period: 30, project: "alpha", now: NOW });
+    expect(snap.totalTokens).toBe(168);
+    expect(snap.daily.reduce((total, d) => total + d.tokens, 0)).toBe(168);
+    expect(snap.byAgent.map((s) => [s.name, s.tokens])).toEqual([["OpenCode", 153], ["Claude Code", 15]]);
+    expect(snap.byModel.map((s) => [s.name, s.tokens])).toEqual([["provider-x/model-x", 153], ["claude-sonnet-5-5", 15]]);
+    expect(snap.byProject.map((s) => [s.name, s.tokens])).toEqual([["alpha", 168]]);
+    expect(snap.sessions).toEqual({ lead: 2, child: 0 });
+    expect(snap.excludedV1Items).toBe(0);
+    db.close();
+  });
+
+  it("selects only null projects through the sentinel and returns a quiet empty for an unknown project", () => {
+    const db = fixture();
+    const none = queryNativeUsage(db, { period: 30, project: NO_PROJECT_FILTER, now: NOW });
+    expect(none.totalTokens).toBe(120);
+    expect(none.byProject.map((s) => [s.name, s.tokens])).toEqual([[NO_PROJECT_FILTER, 120]]);
+    expect(none.byAgent.map((s) => s.name)).toEqual(["Codex"]);
+    const missing = queryNativeUsage(db, { period: 30, project: "does-not-exist", now: NOW });
+    expect(missing.totalTokens).toBe(0);
+    expect(missing.byProject).toEqual([]);
+    expect(missing.sessions).toEqual({ lead: 0, child: 0 });
+    expect(missing.daily.every((d) => d.tokens === 0)).toBe(true);
+    db.close();
+  });
+
+  it("composes the project filter with agent and model and keeps the sum identity", () => {
+    const db = fixture();
+    const queries = [
+      { period: 30 as const, agent: "Claude Code", project: "alpha", now: NOW },
+      { period: 30 as const, model: "provider-x/model-x", project: "alpha", now: NOW },
+      { period: 30 as const, agent: "OpenCode", model: "provider-x/model-x", project: "alpha", now: NOW },
+    ];
+    const [agentProject, modelProject, allThree] = queries.map((opts) => queryNativeUsage(db, opts));
+    expect(agentProject.totalTokens).toBe(15);
+    expect(modelProject.totalTokens).toBe(153);
+    expect(allThree.totalTokens).toBe(153);
+    for (const snap of [agentProject, modelProject, allThree]) {
+      expect(snap.byProject.reduce((total, s) => total + s.tokens, 0)).toBe(snap.totalTokens);
+    }
+    db.close();
+  });
+
+  it("lists project options from the fixed 90-day window and appends the sentinel only when null rows exist", () => {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, claude({ sessionId: "s1", message: { id: "p1", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    upsertNativeUsageItem(db, claude({ sessionId: "s2", message: { id: "p2", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    upsertNativeUsageItem(db, claude({ sessionId: "s4", message: { id: "n1", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    upsertNativeUsageItem(db, claude({
+      sessionId: "s3", timestamp: "2026-08-10T10:00:00Z",
+      message: { id: "old", usage: { input_tokens: 1, output_tokens: 1 } },
+    }));
+    db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE item_id = 'p1'").run();
+    db.prepare("UPDATE native_usage_items SET project = 'alpha' WHERE item_id = 'p2'").run();
+    db.prepare("UPDATE native_usage_items SET project = 'gamma' WHERE item_id = 'old'").run();
+    const snap = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(snap.filters.projects).toEqual(["alpha", "beta", NO_PROJECT_FILTER]);
+    expect(snap.filters.agents).toEqual(["Claude Code"]);
+    expect(snap.filters.models).toEqual([UNKNOWN_MODEL_FILTER]);
+    db.close();
+
+    const noNull = openDb(":memory:");
+    upsertNativeUsageItem(noNull, claude({ message: { id: "only", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    noNull.prepare("UPDATE native_usage_items SET project = 'alpha'").run();
+    expect(queryNativeUsage(noNull, { period: 7, now: NOW }).filters.projects).toEqual(["alpha"]);
+    noNull.close();
+  });
+
+  it("does not list a project carried only by a canonical-excluded v1 mirror", () => {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, opencode({ projection: "v1", message_id: "mirror", input: 1, output: 1, reasoning: 0, cache_read: 0, cache_write: 0 }));
+    upsertNativeUsageItem(db, opencode({ projection: "v2", message_id: "mirror" }));
+    db.prepare("UPDATE native_usage_items SET project = 'gamma' WHERE item_id = 'ses-1|mirror|v1'").run();
+    db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE item_id = 'ses-1|mirror|v2'").run();
+    const snap = queryNativeUsage(db, { period: 30, now: NOW });
+    expect(snap.filters.projects).toEqual(["beta"]);
+    expect(snap.byProject.map((s) => s.name)).toEqual(["beta"]);
     db.close();
   });
 });
