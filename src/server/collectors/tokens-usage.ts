@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import {
+  NO_PROJECT_FILTER,
   queryNativeUsage,
   UNKNOWN_MODEL_FILTER,
   type NativeUsageSnapshot,
@@ -7,7 +8,7 @@ import {
   type UsageSlice,
 } from "../db/native-usage";
 
-export { UNKNOWN_MODEL_FILTER };
+export { NO_PROJECT_FILTER, UNKNOWN_MODEL_FILTER };
 export type { NativeUsageSnapshot, UsagePeriod, UsageSlice };
 
 export const RANGES = { "7d": 7, "30d": 30, "90d": 90 } as const;
@@ -17,7 +18,12 @@ export function isRange(value: string): value is RangeKey {
   return Object.prototype.hasOwnProperty.call(RANGES, value);
 }
 
-export type UsageParams = { range: RangeKey; agent?: string | null; model?: string | null };
+export type UsageParams = {
+  range: RangeKey;
+  agent?: string | null;
+  model?: string | null;
+  project?: string | null;
+};
 
 export function getTokensUsage(
   db: Database.Database,
@@ -28,6 +34,7 @@ export function getTokensUsage(
     period: RANGES[params.range],
     agent: params.agent ?? null,
     model: params.model ?? null,
+    project: params.project ?? null,
     now,
   });
 }

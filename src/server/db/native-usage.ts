@@ -41,9 +41,10 @@ export type NativeUsageSnapshot = {
   daily: { date: string; input: number; output: number; tokens: number }[];
   byModel: UsageSlice[];
   byAgent: UsageSlice[];
+  byProject: UsageSlice[];
   sessions: { lead: number; child: number };
   sources: SourceCoverage[];
-  filters: { agents: string[]; models: string[] };
+  filters: { agents: string[]; models: string[]; projects: string[] };
   mixedProjectionSessions: number;
   excludedV1Items: number;
   history: { cutoffDay: string; indexing: boolean; includesCurrentPartialDay: true };
@@ -66,6 +67,7 @@ export type FileCheckpoint = {
 };
 
 export const UNKNOWN_MODEL_FILTER = "__unknown__";
+export const NO_PROJECT_FILTER = "__none__";
 
 type ItemRow = {
   harness: Harness;
@@ -1066,6 +1068,7 @@ type DailyRow = { day: string; all_input: number | null; all_output: number | nu
 type FacetRow = {
   agent: string;
   model: string | null;
+  project: string | null;
   cost_currency: string | null;
   cost_present: number;
   first_position: number;
@@ -1152,7 +1155,13 @@ function daysBetween(startDay: string, endDay: string): string[] {
 
 export function queryNativeUsage(
   db: Database.Database,
-  opts: { period: UsagePeriod; agent?: string | null; model?: string | null; now: number },
+  opts: {
+    period: UsagePeriod;
+    agent?: string | null;
+    model?: string | null;
+    project?: string | null;
+    now: number;
+  },
 ): NativeUsageSnapshot {
   const days = opts.period;
   const endDay = utcDay(opts.now);
@@ -1168,6 +1177,13 @@ export function queryNativeUsage(
     else {
       filterSql += " AND i.model = ?";
       filterParams.push(opts.model);
+    }
+  }
+  if (opts.project !== undefined && opts.project !== null) {
+    if (opts.project === NO_PROJECT_FILTER) filterSql += " AND i.project IS NULL";
+    else {
+      filterSql += " AND i.project = ?";
+      filterParams.push(opts.project);
     }
   }
   const where = `i.day >= ? AND i.day <= ? AND ${CANONICAL}${filterSql}`;
@@ -1196,17 +1212,17 @@ export function queryNativeUsage(
   // the row count follows groups, never items.
   const facetRows = db
     .prepare(
-      `SELECT i.agent AS agent, i.model AS model, i.cost_currency AS cost_currency,
+      `SELECT i.agent AS agent, i.model AS model, i.project AS project, i.cost_currency AS cost_currency,
               CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END AS cost_present,
               MIN(i.first_position) AS first_position,
               COUNT(*) AS items, SUM(i.all_input) AS all_input, SUM(i.all_output) AS all_output,
               SUM(i.cost_amount) AS cost_sum
          FROM (
-           SELECT i.agent, i.model, i.cost_currency, i.cost_amount, i.all_input, i.all_output,
+           SELECT i.agent, i.model, i.project, i.cost_currency, i.cost_amount, i.all_input, i.all_output,
                   ROW_NUMBER() OVER (ORDER BY i.day, i.rowid) AS first_position
              FROM native_usage_items i WHERE ${where}
          ) i
-        GROUP BY i.agent, i.model, i.cost_currency, CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END`,
+        GROUP BY i.agent, i.model, i.project, i.cost_currency, CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END`,
     )
     .all(...params) as FacetRow[];
 
@@ -1222,6 +1238,7 @@ export function queryNativeUsage(
 
   const agents = new Map<string, SliceAcc>();
   const models = new Map<string, SliceAcc>();
+  const projects = new Map<string, SliceAcc>();
   const totalCostByCurrency = new Map<string, number>();
   const totalCostItems = new Map<string, number>();
   let unknownUnit = 0;
@@ -1234,6 +1251,10 @@ export function queryNativeUsage(
     const modelAcc = models.get(modelName) ?? emptySlice(modelName, row.first_position);
     addToSlice(modelAcc, row);
     models.set(modelName, modelAcc);
+    const projectName = row.project ?? NO_PROJECT_FILTER;
+    const projectAcc = projects.get(projectName) ?? emptySlice(projectName, row.first_position);
+    addToSlice(projectAcc, row);
+    projects.set(projectName, projectAcc);
     if (row.cost_present !== 1) continue;
     if (row.cost_currency === null) {
       unknownUnit = checkedAdd(unknownUnit, items);
@@ -1297,6 +1318,20 @@ export function queryNativeUsage(
         WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} ORDER BY i.model`,
     )
     .all(filterStart, filterEnd) as { name: string | null }[];
+  const projectNames = db
+    .prepare(
+      `SELECT DISTINCT i.project AS name FROM native_usage_items i
+        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} AND i.project IS NOT NULL
+        ORDER BY i.project`,
+    )
+    .all(filterStart, filterEnd) as { name: string }[];
+  const hasNoProject =
+    db
+      .prepare(
+        `SELECT 1 FROM native_usage_items i
+          WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} AND i.project IS NULL LIMIT 1`,
+      )
+      .get(filterStart, filterEnd) !== undefined;
 
   const sourceRows = getSourceStatuses(db);
   const sources: SourceCoverage[] = (["claude", "codex", "opencode"] as const).map((source) =>
@@ -1348,11 +1383,19 @@ export function queryNativeUsage(
       .map(([name, acc]) => ({ slice: sliceFrom(name, acc), firstOrder: acc.firstOrder }))
       .sort((a, b) => b.slice.tokens - a.slice.tokens || a.firstOrder - b.firstOrder)
       .map(({ slice }) => slice),
+    byProject: [...projects.entries()]
+      .map(([name, acc]) => ({ slice: sliceFrom(name, acc), firstOrder: acc.firstOrder }))
+      .sort((a, b) =>
+        b.slice.tokens - a.slice.tokens ||
+        (a.slice.name === NO_PROJECT_FILTER ? 1 : b.slice.name === NO_PROJECT_FILTER ? -1 : 0) ||
+        a.firstOrder - b.firstOrder)
+      .map(({ slice }) => slice),
     sessions: { lead: sessionRow.lead, child: sessionRow.child },
     sources,
     filters: {
       agents: agentNames.map((r) => r.name),
       models: modelNames.map((r) => r.name ?? UNKNOWN_MODEL_FILTER),
+      projects: [...projectNames.map((r) => r.name), ...(hasNoProject ? [NO_PROJECT_FILTER] : [])],
     },
     mixedProjectionSessions: diagnosticRow.sessions,
     excludedV1Items: diagnosticRow.items,

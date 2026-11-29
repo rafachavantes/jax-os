@@ -77,4 +77,40 @@ describe("handleTokensUsage", () => {
       .toEqual({ ok: false, error: "usage unavailable" });
   });
 
+  it("filters by project and keeps the sentinel and validation contract", async () => {
+    const db = openDb(":memory:");
+    for (const [id, project, input] of [["m1", "alpha", 10], ["m2", "beta", 20]] as const) {
+      const out = parseClaudeLine(JSON.stringify({
+        type: "assistant", sessionId: `sess-${id}`, timestamp: "2026-11-17T10:00:00Z",
+        message: { id, model: "claude-sonnet-5-5", usage: { input_tokens: input, output_tokens: 0 } },
+      }), { child: false, now: NOW });
+      if (!("item" in out)) throw new Error(out.skip);
+      upsertNativeUsageItem(db, out.item);
+      db.prepare("UPDATE native_usage_items SET project = ? WHERE item_id = ?").run(project, id);
+    }
+    const routeDeps = { db: () => db };
+
+    const alpha = await (await handleTokensUsage(get("?range=30d&project=alpha"), routeDeps)).json();
+    expect(alpha.ok).toBe(true);
+    expect(alpha.data.totalTokens).toBe(10);
+    expect(alpha.data.byProject).toHaveLength(1);
+    expect(alpha.data.byProject[0].name).toBe("alpha");
+
+    const all = await (await handleTokensUsage(get("?range=30d"), routeDeps)).json();
+    expect(all.data.totalTokens).toBe(30);
+
+    const none = await (await handleTokensUsage(get("?range=30d&project=__none__"), routeDeps)).json();
+    expect(none.ok).toBe(true);
+    expect(none.data.totalTokens).toBe(0);
+
+    const empty = await (await handleTokensUsage(get("?range=30d&project="), routeDeps)).json();
+    expect(empty.data.totalTokens).toBe(30);
+
+    for (const query of [`?project=${"x".repeat(300)}`, "?project=%00"]) {
+      expect(await (await handleTokensUsage(get(query), routeDeps)).json())
+        .toEqual({ ok: false, error: "bad project filter" });
+    }
+    db.close();
+  });
+
 });

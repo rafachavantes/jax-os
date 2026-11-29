@@ -38,6 +38,10 @@ export async function handleTokensUsage(
   if (model === undefined) {
     return NextResponse.json({ ok: false, error: "bad model filter" }, { status: 400 });
   }
+  const project = validFilter(url.searchParams.get("project"));
+  if (project === undefined) {
+    return NextResponse.json({ ok: false, error: "bad project filter" }, { status: 400 });
+  }
 
   let db: Database.Database;
   try {
@@ -45,7 +49,7 @@ export async function handleTokensUsage(
   } catch {
     return NextResponse.json({ ok: false, error: "usage unavailable" });
   }
-  const params: UsageParams = { range: rawRange, agent, model };
+  const params: UsageParams = { range: rawRange, agent, model, project };
   try {
     const data = getTokensUsage(db, params);
     return NextResponse.json({ ok: true, data });

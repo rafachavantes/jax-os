@@ -17,6 +17,7 @@ import {
   insertNativeContext,
   markDirDone,
   markFileFailure,
+  NO_PROJECT_FILTER,
   pruneNativeUsage,
   queryNativeUsage,
   registerNativeFile,
@@ -773,6 +774,116 @@ describe("queryNativeUsage", () => {
     expect(snap.history.indexing).toBe(true);
     expect(snap.warnings).toContain("read-failed");
     expect(getSourceStatuses(db)).toHaveLength(2);
+    db.close();
+  });
+});
+
+describe("byProject slices and the project filter", () => {
+  function fixture(): Database.Database {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, claude({
+      sessionId: "sess-a",
+      message: { id: "a1", model: "claude-sonnet-5-5", usage: { input_tokens: 10, output_tokens: 5 } },
+    }));
+    upsertNativeUsageItem(db, claude({
+      sessionId: "sess-b",
+      message: { id: "b1", model: "claude-sonnet-5-5", usage: { input_tokens: 100, output_tokens: 20 } },
+    }));
+    upsertNativeUsageItem(db, opencode({}));
+    upsertNativeUsageItem(db, codex("r.jsonl"));
+    db.prepare("UPDATE native_usage_items SET project = 'alpha' WHERE item_id IN ('a1', 'ses-1|msg-1|v2')").run();
+    db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE item_id = 'b1'").run();
+    return db;
+  }
+
+  it("folds byProject with the null project as the sentinel, ordered by tokens with ties last", () => {
+    const db = fixture();
+    const snap = queryNativeUsage(db, { period: 30, now: NOW });
+    expect(snap.totalTokens).toBe(408);
+    expect(snap.byProject.map((s) => s.name)).toEqual(["alpha", "beta", NO_PROJECT_FILTER]);
+    expect(snap.byProject.map((s) => s.tokens)).toEqual([168, 120, 120]);
+    expect(snap.byProject.reduce((total, s) => total + s.tokens, 0)).toBe(snap.totalTokens);
+    db.close();
+  });
+
+  it("filters every total, series, breakdown, session count and the v1 diagnostic", () => {
+    const db = fixture();
+    const snap = queryNativeUsage(db, { period: 30, project: "alpha", now: NOW });
+    expect(snap.totalTokens).toBe(168);
+    expect(snap.daily.reduce((total, d) => total + d.tokens, 0)).toBe(168);
+    expect(snap.byAgent.map((s) => [s.name, s.tokens])).toEqual([["OpenCode", 153], ["Claude Code", 15]]);
+    expect(snap.byModel.map((s) => [s.name, s.tokens])).toEqual([["provider-x/model-x", 153], ["claude-sonnet-5-5", 15]]);
+    expect(snap.byProject.map((s) => [s.name, s.tokens])).toEqual([["alpha", 168]]);
+    expect(snap.sessions).toEqual({ lead: 2, child: 0 });
+    expect(snap.excludedV1Items).toBe(0);
+    db.close();
+  });
+
+  it("selects only null projects through the sentinel and returns a quiet empty for an unknown project", () => {
+    const db = fixture();
+    const none = queryNativeUsage(db, { period: 30, project: NO_PROJECT_FILTER, now: NOW });
+    expect(none.totalTokens).toBe(120);
+    expect(none.byProject.map((s) => [s.name, s.tokens])).toEqual([[NO_PROJECT_FILTER, 120]]);
+    expect(none.byAgent.map((s) => s.name)).toEqual(["Codex"]);
+    const missing = queryNativeUsage(db, { period: 30, project: "does-not-exist", now: NOW });
+    expect(missing.totalTokens).toBe(0);
+    expect(missing.byProject).toEqual([]);
+    expect(missing.sessions).toEqual({ lead: 0, child: 0 });
+    expect(missing.daily.every((d) => d.tokens === 0)).toBe(true);
+    db.close();
+  });
+
+  it("composes the project filter with agent and model and keeps the sum identity", () => {
+    const db = fixture();
+    const queries = [
+      { period: 30 as const, agent: "Claude Code", project: "alpha", now: NOW },
+      { period: 30 as const, model: "provider-x/model-x", project: "alpha", now: NOW },
+      { period: 30 as const, agent: "OpenCode", model: "provider-x/model-x", project: "alpha", now: NOW },
+    ];
+    const [agentProject, modelProject, allThree] = queries.map((opts) => queryNativeUsage(db, opts));
+    expect(agentProject.totalTokens).toBe(15);
+    expect(modelProject.totalTokens).toBe(153);
+    expect(allThree.totalTokens).toBe(153);
+    for (const snap of [agentProject, modelProject, allThree]) {
+      expect(snap.byProject.reduce((total, s) => total + s.tokens, 0)).toBe(snap.totalTokens);
+    }
+    db.close();
+  });
+
+  it("lists project options from the fixed 90-day window and appends the sentinel only when null rows exist", () => {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, claude({ sessionId: "s1", message: { id: "p1", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    upsertNativeUsageItem(db, claude({ sessionId: "s2", message: { id: "p2", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    upsertNativeUsageItem(db, claude({ sessionId: "s4", message: { id: "n1", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    upsertNativeUsageItem(db, claude({
+      sessionId: "s3", timestamp: "2026-08-10T10:00:00Z",
+      message: { id: "old", usage: { input_tokens: 1, output_tokens: 1 } },
+    }));
+    db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE item_id = 'p1'").run();
+    db.prepare("UPDATE native_usage_items SET project = 'alpha' WHERE item_id = 'p2'").run();
+    db.prepare("UPDATE native_usage_items SET project = 'gamma' WHERE item_id = 'old'").run();
+    const snap = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(snap.filters.projects).toEqual(["alpha", "beta", NO_PROJECT_FILTER]);
+    expect(snap.filters.agents).toEqual(["Claude Code"]);
+    expect(snap.filters.models).toEqual([UNKNOWN_MODEL_FILTER]);
+    db.close();
+
+    const noNull = openDb(":memory:");
+    upsertNativeUsageItem(noNull, claude({ message: { id: "only", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    noNull.prepare("UPDATE native_usage_items SET project = 'alpha'").run();
+    expect(queryNativeUsage(noNull, { period: 7, now: NOW }).filters.projects).toEqual(["alpha"]);
+    noNull.close();
+  });
+
+  it("does not list a project carried only by a canonical-excluded v1 mirror", () => {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, opencode({ projection: "v1", message_id: "mirror", input: 1, output: 1, reasoning: 0, cache_read: 0, cache_write: 0 }));
+    upsertNativeUsageItem(db, opencode({ projection: "v2", message_id: "mirror" }));
+    db.prepare("UPDATE native_usage_items SET project = 'gamma' WHERE item_id = 'ses-1|mirror|v1'").run();
+    db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE item_id = 'ses-1|mirror|v2'").run();
+    const snap = queryNativeUsage(db, { period: 30, now: NOW });
+    expect(snap.filters.projects).toEqual(["beta"]);
+    expect(snap.byProject.map((s) => s.name)).toEqual(["beta"]);
     db.close();
   });
 });
