@@ -3,20 +3,12 @@ import { NextResponse } from "next/server";
 import { getDb } from "../../../../../server/db";
 import { getSourceStatuses } from "../../../../../server/db/native-usage";
 import { defaultNativeCollectorDeps, runNativeUsagePass } from "../../../../../server/collectors/native-usage";
-import {
-  backfillCodexCwd,
-  type CwdBackfillResult,
-} from "../../../../../server/collectors/native-usage-cwd-backfill";
 
 export type CollectDeps = {
   db: () => Database.Database;
   pass: (db: Database.Database) => Promise<void>;
   now: () => number; // milliseconds
   deadlineMs: number;
-  backfill: (
-    db: Database.Database,
-    opts: { apply: boolean; after: string | null },
-  ) => Promise<CwdBackfillResult>;
 };
 
 // One bounded catch-up run for the systemd timer: POST only. No caller guard: collection is idempotent internal state and the app binds 127.0.0.1
@@ -29,43 +21,8 @@ export async function handleUsageCollect(req: Request, overrides: Partial<Collec
     pass: async (db) => runNativeUsagePass(await defaultNativeCollectorDeps(db)),
     now: Date.now,
     deadlineMs: 30_000,
-    backfill: async (db, opts) =>
-      backfillCodexCwd(db, {
-        ...opts,
-        root: (await defaultNativeCollectorDeps(db)).roots.codex,
-      }),
     ...overrides,
   };
-  const url = new URL(req.url);
-
-  // Temporary one-shot mode: recovers the Codex cwd for rows stored before ingest
-  // captured it. Removed in a follow-up after the owner validates the numbers.
-  if (url.searchParams.get("codexCwd") === "1") {
-    const rawAfter = url.searchParams.get("after");
-    if (
-      rawAfter !== null &&
-      rawAfter !== "" &&
-      (rawAfter.length > 512 || /[\u0000-\u001f\u007f]/.test(rawAfter))
-    ) {
-      return NextResponse.json({ ok: false, error: "bad after" }, { status: 400 });
-    }
-    let db: Database.Database;
-    try {
-      db = deps.db();
-    } catch {
-      return NextResponse.json({ ok: false, error: "usage unavailable" });
-    }
-    try {
-      const data = await deps.backfill(db, {
-        apply: url.searchParams.get("apply") === "1",
-        after: rawAfter === null || rawAfter === "" ? null : rawAfter,
-      });
-      return NextResponse.json({ ok: true, data });
-    } catch {
-      return NextResponse.json({ ok: false, error: "usage unavailable" });
-    }
-  }
-
   let db: Database.Database;
   try {
     db = deps.db();

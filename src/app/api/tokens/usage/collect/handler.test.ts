@@ -1,24 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { openDb } from "../../../../../server/db";
 import { setSourceStatus } from "../../../../../server/db/native-usage";
-import type { CwdBackfillResult } from "../../../../../server/collectors/native-usage-cwd-backfill";
 import { handleUsageCollect, type CollectDeps } from "./handler";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z") / 1000;
 const SOURCES = ["claude", "codex", "opencode"] as const;
-
-function backfillResult(over: Partial<CwdBackfillResult> = {}): CwdBackfillResult {
-  return {
-    mode: "dry-run",
-    filesSeen: 0,
-    filesWithCwd: 0,
-    itemsToChange: 0,
-    unreadable: 0,
-    next: null,
-    remaining: 0,
-    ...over,
-  };
-}
 
 function deps(overrides: Partial<CollectDeps> = {}): CollectDeps {
   const db = openDb(":memory:");
@@ -27,13 +13,12 @@ function deps(overrides: Partial<CollectDeps> = {}): CollectDeps {
     pass: async () => {},
     now: Date.now,
     deadlineMs: 30_000,
-    backfill: async () => backfillResult(),
     ...overrides,
   };
 }
 
-function post(headers: Record<string, string> = {}, query = ""): Request {
-  return new Request(`http://127.0.0.1/api/tokens/usage/collect${query}`, {
+function post(headers: Record<string, string> = {}): Request {
+  return new Request("http://127.0.0.1/api/tokens/usage/collect", {
     method: "POST",
     headers: { host: "127.0.0.1", ...headers },
   });
@@ -109,59 +94,5 @@ describe("handleUsageCollect", () => {
 
     const broken = await (await handleUsageCollect(post(), deps({ db: () => { throw new Error("boom"); } }))).json();
     expect(broken).toEqual({ ok: false, error: "usage unavailable" });
-  });
-
-  it("runs the Codex cwd one-shot without a pass", async () => {
-    const pass = vi.fn(async () => {});
-    const fake = backfillResult({ filesSeen: 2, filesWithCwd: 1, itemsToChange: 4, next: "a.jsonl", remaining: 3 });
-    const backfill = vi.fn(async () => fake);
-    const body = await (await handleUsageCollect(post({}, "?codexCwd=1"), deps({ pass, backfill }))).json();
-    expect(body).toEqual({ ok: true, data: fake });
-    expect(backfill).toHaveBeenCalledWith(expect.anything(), { apply: false, after: null });
-    expect(pass).not.toHaveBeenCalled();
-  });
-
-  it("passes apply and the after cursor through", async () => {
-    const backfill = vi.fn(async () => backfillResult({ mode: "apply" as const }));
-    await handleUsageCollect(post({}, "?codexCwd=1&apply=1&after=2026%2F11%2F01%2Frollout-a.jsonl"), deps({ backfill }));
-    expect(backfill).toHaveBeenCalledWith(expect.anything(), {
-      apply: true,
-      after: "2026/11/01/rollout-a.jsonl",
-    });
-  });
-
-  it("treats any apply value other than 1 as a dry run", async () => {
-    for (const query of ["?codexCwd=1&apply=0", "?codexCwd=1&apply=yes"]) {
-      const backfill = vi.fn(async () => backfillResult());
-      await handleUsageCollect(post({}, query), deps({ backfill }));
-      expect(backfill).toHaveBeenCalledWith(expect.anything(), { apply: false, after: null });
-    }
-  });
-
-  it("rejects a bad after cursor without calling the one-shot", async () => {
-    for (const query of ["?codexCwd=1&after=%00", `?codexCwd=1&after=${"a".repeat(600)}`]) {
-      const backfill = vi.fn(async () => backfillResult());
-      const response = await handleUsageCollect(post({}, query), deps({ backfill }));
-      expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({ ok: false, error: "bad after" });
-      expect(backfill).not.toHaveBeenCalled();
-    }
-  });
-
-  it("returns the safe envelope when the one-shot throws", async () => {
-    const backfill = vi.fn(async () => {
-      throw new Error("boom");
-    });
-    const response = await handleUsageCollect(post({}, "?codexCwd=1"), deps({ backfill }));
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: false, error: "usage unavailable" });
-  });
-
-  it("keeps the normal tick when codexCwd is absent", async () => {
-    const backfill = vi.fn(async () => backfillResult());
-    const pass = vi.fn(async () => {});
-    await handleUsageCollect(post(), deps({ pass, backfill }));
-    expect(pass).toHaveBeenCalled();
-    expect(backfill).not.toHaveBeenCalled();
   });
 });
