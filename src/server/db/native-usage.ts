@@ -1306,32 +1306,22 @@ export function queryNativeUsage(
 
   const filterEnd = utcDay(opts.now);
   const filterStart = utcDay(opts.now - 90 * 86400);
-  const agentNames = db
+  // One scan feeds the three option lists; each list is the sorted distinct column.
+  const optionRows = db
     .prepare(
-      `SELECT DISTINCT i.agent AS name FROM native_usage_items i
-        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} ORDER BY i.agent`,
+      `SELECT DISTINCT i.agent AS agent, i.model AS model, i.project AS project
+         FROM native_usage_items i
+        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL}`,
     )
-    .all(filterStart, filterEnd) as { name: string }[];
-  const modelNames = db
-    .prepare(
-      `SELECT DISTINCT i.model AS name FROM native_usage_items i
-        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} ORDER BY i.model`,
-    )
-    .all(filterStart, filterEnd) as { name: string | null }[];
-  const projectNames = db
-    .prepare(
-      `SELECT DISTINCT i.project AS name FROM native_usage_items i
-        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} AND i.project IS NOT NULL
-        ORDER BY i.project`,
-    )
-    .all(filterStart, filterEnd) as { name: string }[];
-  const hasNoProject =
-    db
-      .prepare(
-        `SELECT 1 FROM native_usage_items i
-          WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL} AND i.project IS NULL LIMIT 1`,
-      )
-      .get(filterStart, filterEnd) !== undefined;
+    .all(filterStart, filterEnd) as { agent: string; model: string | null; project: string | null }[];
+  const distinctSorted = <T extends string | null>(values: T[]): T[] =>
+    [...new Set(values)].sort((x, y) => (x === y ? 0 : x === null ? -1 : y === null ? 1 : x < y ? -1 : 1));
+  const agentNames = distinctSorted(optionRows.map((r) => r.agent)).map((name) => ({ name }));
+  const modelNames = distinctSorted(optionRows.map((r) => r.model)).map((name) => ({ name }));
+  const projectNames = distinctSorted(
+    optionRows.flatMap((r) => (r.project === null ? [] : [r.project])),
+  ).map((name) => ({ name }));
+  const hasNoProject = optionRows.some((r) => r.project === null);
 
   const sourceRows = getSourceStatuses(db);
   const sources: SourceCoverage[] = (["claude", "codex", "opencode"] as const).map((source) =>

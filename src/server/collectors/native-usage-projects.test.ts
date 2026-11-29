@@ -78,6 +78,12 @@ describe("projectFromGoneCwd", () => {
   });
 
   it("rejects unknown segments, outside paths, relative paths and the root itself", () => {
+    // Nested layouts: a group folder above the project, and a worktree folder inside it.
+    expect(projectFromGoneCwd("/home/user/repos/group/alpha", REPOS_ROOT, ["alpha"])).toBe("alpha");
+    expect(projectFromGoneCwd("/home/user/repos/group/alpha-feat-x/src", REPOS_ROOT, ["alpha", "alpha-v2"])).toBe("alpha");
+    expect(projectFromGoneCwd("/home/user/repos/group/alpha-v2-feat-x", REPOS_ROOT, ["alpha", "alpha-v2"])).toBe("alpha-v2");
+    expect(projectFromGoneCwd("/home/user/repos/alpha/.worktrees/beta-fix", REPOS_ROOT, ["alpha", "beta"])).toBe("alpha");
+    expect(projectFromGoneCwd("/home/user/repos/group/other", REPOS_ROOT, ["alpha"])).toBeNull();
     expect(projectFromGoneCwd("/home/user/repos/jaxfoo", REPOS_ROOT, ["jax"])).toBeNull();
     expect(projectFromGoneCwd("/tmp/x", REPOS_ROOT, ["alpha"])).toBeNull();
     expect(projectFromGoneCwd("relative/path", REPOS_ROOT, ["alpha"])).toBeNull();

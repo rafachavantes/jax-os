@@ -25,9 +25,9 @@ export type CwdBackfillResult = {
   remaining: number; // eligible files with identity > next
 };
 
-const ELIGIBLE = `f.source = 'codex' AND f.identity > ? AND EXISTS (
-  SELECT 1 FROM native_usage_items i
-   WHERE i.harness = 'codex' AND i.file_identity = f.identity AND i.cwd IS NULL)`;
+// Candidates come from the items, not from native_usage_files: the registry forgets a
+// file once Codex compresses it, while its items keep the original identity.
+const ELIGIBLE = `harness = 'codex' AND cwd IS NULL AND file_identity IS NOT NULL AND file_identity > ?`;
 
 type Candidate = { path: string; compressed: boolean };
 
@@ -83,7 +83,7 @@ export async function backfillCodexCwd(
   const maxBytes = opts.maxBytes ?? CWD_BACKFILL_MAX_BYTES;
   const cursor = opts.after ?? "";
   const rows = db
-    .prepare(`SELECT f.identity FROM native_usage_files f WHERE ${ELIGIBLE} ORDER BY f.identity LIMIT ?`)
+    .prepare(`SELECT DISTINCT file_identity AS identity FROM native_usage_items WHERE ${ELIGIBLE} ORDER BY file_identity LIMIT ?`)
     .all(cursor, limit) as { identity: string }[];
   const realRoot = await realpath(opts.root);
   let filesWithCwd = 0;
@@ -135,7 +135,7 @@ export async function backfillCodexCwd(
       ? 0
       : (
           db
-            .prepare(`SELECT COUNT(*) AS n FROM native_usage_files f WHERE ${ELIGIBLE}`)
+            .prepare(`SELECT COUNT(DISTINCT file_identity) AS n FROM native_usage_items WHERE ${ELIGIBLE}`)
             .get(next) as { n: number }
         ).n;
   return {

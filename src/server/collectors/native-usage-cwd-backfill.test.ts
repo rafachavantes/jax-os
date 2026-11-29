@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import type Database from "better-sqlite3";
 import { openDb } from "../db/index";
-import { registerNativeFile, upsertNativeUsageItem } from "../db/native-usage";
+import { upsertNativeUsageItem } from "../db/native-usage";
 import { parseCodexLine, type NativeUsageItem } from "./native-usage";
 import { backfillCodexCwd } from "./native-usage-cwd-backfill";
 
@@ -49,7 +49,8 @@ function codexItem(
 
 let threads = 0;
 function seed(db: Database.Database, identity: string, count = 1, cwd: string | null = null): void {
-  registerNativeFile(db, "codex", identity, false, NOW);
+  // Deliberately NOT registered in native_usage_files: the registry forgets a file once
+  // Codex compresses it, so the one-shot must find its candidates on the items alone.
   threads += 1;
   for (let i = 0; i < count; i += 1) {
     upsertNativeUsageItem(db, codexItem(identity, `thread-${threads}`, `resp-${i}`, cwd));

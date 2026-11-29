@@ -26,18 +26,22 @@ function relativeInsideRoot(cwd: string, reposRoot: string): string | null {
   return rel;
 }
 
-// Rule 2, pure: a removed worktree still names its owner through the first path segment
-// under the repos root (an exact known name, or the longest known `<name>-` prefix).
+// Rule 2, pure: a removed worktree still names its owner through its path under the repos
+// root. Segments are tried outermost first, so `<project>/.worktrees/<branch>` resolves to
+// the project and `<group>/<project>-<branch>` still reaches the nested one. A segment
+// matches an exact known name, or the longest known `<name>-` prefix.
 export function projectFromGoneCwd(cwd: string, reposRoot: string, known: string[]): string | null {
   const rel = relativeInsideRoot(cwd, reposRoot);
   if (rel === null) return null;
-  const segment = rel.split(sep)[0];
-  if (known.includes(segment)) return segment;
-  let match: string | null = null;
-  for (const name of known) {
-    if (segment.startsWith(`${name}-`) && (match === null || name.length > match.length)) match = name;
+  for (const segment of rel.split(sep)) {
+    if (known.includes(segment)) return segment;
+    let match: string | null = null;
+    for (const name of known) {
+      if (segment.startsWith(`${name}-`) && (match === null || name.length > match.length)) match = name;
+    }
+    if (match !== null) return match;
   }
-  return match;
+  return null;
 }
 
 export async function resolveUsageProjects(
