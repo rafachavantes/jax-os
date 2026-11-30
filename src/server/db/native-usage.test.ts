@@ -133,7 +133,7 @@ describe("migration 15 native usage tables", () => {
     const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[])
       .map((i) => i.name);
     expect(indexes).toContain("native_usage_items_context_ref");
-    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.pragma("user_version", { simple: true })).toBe(18);
     db.close();
   });
 });
@@ -173,7 +173,7 @@ describe("migration 16 and model attribution", () => {
     }));
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.pragma("user_version", { simple: true })).toBe(18);
     const cols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
     expect(cols).toContain("cwd");
     expect(cols).toContain("raw_model");
@@ -454,7 +454,7 @@ describe("migration 17 project columns", () => {
     ).get();
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.pragma("user_version", { simple: true })).toBe(18);
     expect(db.prepare(
       "SELECT harness, item_id, session_id, agent, model, ts, day, cwd, raw_model FROM native_usage_items",
     ).get()).toEqual(itemBefore);
