@@ -18,6 +18,7 @@ export type UsageSlice = {
   currency: string | null;
   items: number;
 };
+export type ProjectTotal = { name: string; tokens: number; allInput: number; allOutput: number };
 export type NativeContextRow = {
   fileIdentity: string;
   turnId: string;
@@ -42,6 +43,8 @@ export type NativeUsageSnapshot = {
   byModel: UsageSlice[];
   byAgent: UsageSlice[];
   byProject: UsageSlice[];
+  projectTotals: ProjectTotal[];
+  projectTotalsSince: string | null;
   sessions: { lead: number; child: number };
   sources: SourceCoverage[];
   filters: { agents: string[]; models: string[]; projects: string[] };
@@ -1179,11 +1182,10 @@ type DailyRow = { day: string; all_input: number | null; all_output: number | nu
 
 type FacetRow = {
   agent: string;
-  model: string | null;
-  project: string | null;
+  model: string;
+  project: string;
   cost_currency: string | null;
   cost_present: number;
-  first_position: number;
   items: number;
   all_input: number | null;
   all_output: number | null;
@@ -1191,8 +1193,6 @@ type FacetRow = {
 };
 
 type SliceAcc = {
-  // Equal-token slices retain the old day-index scan order, including within-day ties.
-  firstOrder: number;
   items: number;
   allInput: number;
   allOutput: number;
@@ -1219,19 +1219,11 @@ function checkedMoney(total: number, value: number): number {
   return next;
 }
 
-function emptySlice(name: string, firstOrder: number): SliceAcc & { name: string } {
-  return {
-    name,
-    firstOrder,
-    items: 0,
-    allInput: 0,
-    allOutput: 0,
-    costByCurrency: new Map(),
-  };
+function emptySlice(name: string): SliceAcc & { name: string } {
+  return { name, items: 0, allInput: 0, allOutput: 0, costByCurrency: new Map() };
 }
 
 function addToSlice(acc: SliceAcc, row: FacetRow): void {
-  if (row.first_position < acc.firstOrder) acc.firstOrder = row.first_position;
   const items = checkedAdd(0, row.items);
   const input = checkedAdd(0, row.all_input ?? 0);
   const output = checkedAdd(0, row.all_output ?? 0);
@@ -1265,76 +1257,85 @@ function daysBetween(startDay: string, endDay: string): string[] {
   return out;
 }
 
-export function queryNativeUsage(
-  db: Database.Database,
-  opts: {
-    period: UsagePeriod;
-    agent?: string | null;
-    model?: string | null;
-    project?: string | null;
-    now: number;
-  },
-): NativeUsageSnapshot {
-  const days = opts.period;
-  const endDay = utcDay(opts.now);
-  const startDay = utcDay(opts.now - (days - 1) * 86400);
+function compareSlices(
+  a: { name: string; tokens: number },
+  b: { name: string; tokens: number },
+  sentinel: string | null,
+): number {
+  const byTokens = b.tokens - a.tokens;
+  if (byTokens !== 0) return byTokens;
+  if (sentinel !== null && (a.name === sentinel) !== (b.name === sentinel)) {
+    return a.name === sentinel ? 1 : -1;
+  }
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+function periodRange(period: UsagePeriod, now: number): { startDay: string; endDay: string } {
+  return { startDay: utcDay(now - (period - 1) * 86400), endDay: utcDay(now) };
+}
+
+type SnapshotQuery = {
+  period: UsagePeriod;
+  startDay: string;
+  endDay: string;
+  agent?: string | null;
+  model?: string | null;
+  project?: string | null;
+  now: number;
+};
+
+function buildSnapshot(db: Database.Database, q: SnapshotQuery): NativeUsageSnapshot {
+  const { startDay, endDay } = q;
   let filterSql = "";
   const filterParams: unknown[] = [];
-  if (opts.agent) {
-    filterSql += " AND i.agent = ?";
-    filterParams.push(opts.agent);
+  if (q.agent) {
+    filterSql += " AND d.agent = ?";
+    filterParams.push(q.agent);
   }
-  if (opts.model !== undefined && opts.model !== null) {
-    if (opts.model === UNKNOWN_MODEL_FILTER) filterSql += " AND i.model IS NULL";
+  if (q.model !== undefined && q.model !== null) {
+    if (q.model === UNKNOWN_MODEL_FILTER) filterSql += " AND d.model = ''";
     else {
-      filterSql += " AND i.model = ?";
-      filterParams.push(opts.model);
+      filterSql += " AND d.model = ?";
+      filterParams.push(q.model);
     }
   }
-  if (opts.project !== undefined && opts.project !== null) {
-    if (opts.project === NO_PROJECT_FILTER) filterSql += " AND i.project IS NULL";
+  if (q.project !== undefined && q.project !== null) {
+    if (q.project === NO_PROJECT_FILTER) filterSql += " AND d.project = ''";
     else {
-      filterSql += " AND i.project = ?";
-      filterParams.push(opts.project);
+      filterSql += " AND d.project = ?";
+      filterParams.push(q.project);
     }
   }
-  const where = `i.day >= ? AND i.day <= ? AND ${CANONICAL}${filterSql}`;
+  const where = `d.day >= ? AND d.day <= ?${filterSql}`;
   const params = [startDay, endDay, ...filterParams];
 
   const totalRow = db
     .prepare(
-      `SELECT COUNT(*) AS items, SUM(i.all_input) AS all_input, SUM(i.all_output) AS all_output,
-              SUM(i.cache_read) AS cache_read, SUM(i.cache_write) AS cache_write,
-              SUM(i.reasoning) AS reasoning, MAX(i.identity_conflict) AS identity_conflict
-         FROM native_usage_items i
+      `SELECT COALESCE(SUM(d.items), 0) AS items, SUM(d.all_input) AS all_input, SUM(d.all_output) AS all_output,
+              SUM(d.cache_read) AS cache_read, SUM(d.cache_write) AS cache_write,
+              SUM(d.reasoning) AS reasoning, MAX(d.identity_conflict) AS identity_conflict
+         FROM native_usage_days d
         WHERE ${where}`,
     )
     .get(...params) as TotalRow;
 
   const dailyRows = db
     .prepare(
-      `SELECT i.day AS day, SUM(i.all_input) AS all_input, SUM(i.all_output) AS all_output
-         FROM native_usage_items i
+      `SELECT d.day AS day, SUM(d.all_input) AS all_input, SUM(d.all_output) AS all_output
+         FROM native_usage_days d
         WHERE ${where}
-        GROUP BY i.day`,
+        GROUP BY d.day`,
     )
     .all(...params) as DailyRow[];
 
-  // One reduced projection feeds every agent/model slice and the total cost coverage:
-  // the row count follows groups, never items.
   const facetRows = db
     .prepare(
-      `SELECT i.agent AS agent, i.model AS model, i.project AS project, i.cost_currency AS cost_currency,
-              CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END AS cost_present,
-              MIN(i.first_position) AS first_position,
-              COUNT(*) AS items, SUM(i.all_input) AS all_input, SUM(i.all_output) AS all_output,
-              SUM(i.cost_amount) AS cost_sum
-         FROM (
-           SELECT i.agent, i.model, i.project, i.cost_currency, i.cost_amount, i.all_input, i.all_output,
-                  ROW_NUMBER() OVER (ORDER BY i.day, i.rowid) AS first_position
-             FROM native_usage_items i WHERE ${where}
-         ) i
-        GROUP BY i.agent, i.model, i.project, i.cost_currency, CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END`,
+      `SELECT d.agent AS agent, d.model AS model, d.project AS project, d.cost_currency AS cost_currency,
+              d.cost_present AS cost_present, SUM(d.items) AS items, SUM(d.all_input) AS all_input,
+              SUM(d.all_output) AS all_output, SUM(d.cost_sum) AS cost_sum
+         FROM native_usage_days d
+        WHERE ${where}
+        GROUP BY d.agent, d.model, d.project, d.cost_currency, d.cost_present`,
     )
     .all(...params) as FacetRow[];
 
@@ -1356,84 +1357,84 @@ export function queryNativeUsage(
   let unknownUnit = 0;
   for (const row of facetRows) {
     const items = checkedAdd(0, row.items);
-    const agentAcc = agents.get(row.agent) ?? emptySlice(row.agent, row.first_position);
-    addToSlice(agentAcc, row);
+    const modelName = row.model === "" ? UNKNOWN_MODEL_FILTER : row.model;
+    const projectName = row.project === "" ? NO_PROJECT_FILTER : row.project;
+    const currency = row.cost_currency === "" ? null : row.cost_currency;
+    const facet: FacetRow = { ...row, cost_currency: currency };
+    const agentAcc = agents.get(row.agent) ?? emptySlice(row.agent);
+    addToSlice(agentAcc, facet);
     agents.set(row.agent, agentAcc);
-    const modelName = row.model ?? UNKNOWN_MODEL_FILTER;
-    const modelAcc = models.get(modelName) ?? emptySlice(modelName, row.first_position);
-    addToSlice(modelAcc, row);
+    const modelAcc = models.get(modelName) ?? emptySlice(modelName);
+    addToSlice(modelAcc, facet);
     models.set(modelName, modelAcc);
-    const projectName = row.project ?? NO_PROJECT_FILTER;
-    const projectAcc = projects.get(projectName) ?? emptySlice(projectName, row.first_position);
-    addToSlice(projectAcc, row);
+    const projectAcc = projects.get(projectName) ?? emptySlice(projectName);
+    addToSlice(projectAcc, facet);
     projects.set(projectName, projectAcc);
     if (row.cost_present !== 1) continue;
-    if (row.cost_currency === null) {
+    if (currency === null) {
       unknownUnit = checkedAdd(unknownUnit, items);
       continue;
     }
-    totalCostByCurrency.set(
-      row.cost_currency,
-      checkedMoney(totalCostByCurrency.get(row.cost_currency) ?? 0, row.cost_sum ?? 0),
-    );
-    totalCostItems.set(
-      row.cost_currency,
-      checkedAdd(totalCostItems.get(row.cost_currency) ?? 0, items),
-    );
+    totalCostByCurrency.set(currency, checkedMoney(totalCostByCurrency.get(currency) ?? 0, row.cost_sum ?? 0));
+    totalCostItems.set(currency, checkedAdd(totalCostItems.get(currency) ?? 0, items));
   }
 
   const sessionRow = db
     .prepare(
       `SELECT
-         (SELECT COUNT(DISTINCT i.session_id) FROM native_usage_items i WHERE ${where} AND i.is_child = 0) AS lead,
+         (SELECT COUNT(DISTINCT d.session_id) FROM native_usage_session_days d
+           WHERE ${where} AND d.canonical = 1 AND d.is_child = 0) AS lead,
          (SELECT COUNT(*) FROM (
-            SELECT 1 FROM native_usage_items i WHERE ${where} AND i.is_child = 1
-             GROUP BY i.session_id, i.child_id
-          )) AS child`,
+            SELECT 1 FROM native_usage_session_days d
+             WHERE ${where} AND d.canonical = 1 AND d.is_child = 1
+             GROUP BY d.session_id, d.child_id
+         )) AS child`,
     )
     .get(...params, ...params) as { lead: number; child: number };
 
-  // F1: only a selected V1 with no same-session mirror of its own native message is a
-  // coverage gap. The candidate keeps the selected range/agent/model; both lookups are
-  // global and the canonical predicate never applies to the candidate itself.
   const diagnosticRow = db
     .prepare(
-      `SELECT COUNT(*) AS items, COUNT(DISTINCT i.session_id) AS sessions
-         FROM native_usage_items i
-        WHERE i.harness = 'opencode' AND i.projection = 'v1'
-          AND substr(i.item_id, -3) = '|v1'
-          AND i.day >= ? AND i.day <= ?${filterSql}
-          AND EXISTS (
-            SELECT 1 FROM native_usage_items v2
-             WHERE v2.harness = 'opencode' AND v2.projection = 'v2' AND v2.session_id = i.session_id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM native_usage_items mirror
-             WHERE mirror.harness = 'opencode' AND mirror.projection = 'v2'
-               AND mirror.session_id = i.session_id
-               AND mirror.item_id = substr(i.item_id, 1, length(i.item_id) - 3) || '|v2'
-          )`,
+      `SELECT COALESCE(SUM(d.v1_gap_items), 0) AS items, COUNT(DISTINCT d.session_id) AS sessions
+         FROM native_usage_session_days d
+        WHERE ${where} AND d.v1_gap_items > 0`,
     )
-    .get(startDay, endDay, ...filterParams) as { items: number; sessions: number };
+    .get(...params) as { items: number; sessions: number };
 
-  const filterEnd = utcDay(opts.now);
-  const filterStart = utcDay(opts.now - 90 * 86400);
-  // One scan feeds the three option lists; each list is the sorted distinct column.
+  // One scan feeds the three option lists, over every stored day.
   const optionRows = db
+    .prepare("SELECT DISTINCT d.agent AS agent, d.model AS model, d.project AS project FROM native_usage_days d")
+    .all() as { agent: string; model: string; project: string }[];
+  const distinctSorted = (values: string[]): string[] =>
+    [...new Set(values)].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  const agentNames = distinctSorted(optionRows.map((r) => r.agent));
+  const modelNames = distinctSorted(optionRows.map((r) => r.model))
+    .map((name) => (name === "" ? UNKNOWN_MODEL_FILTER : name));
+  const projectNames = distinctSorted(optionRows.map((r) => r.project).filter((name) => name !== ""));
+  const hasNoProject = optionRows.some((r) => r.project === "");
+
+  const earliestRow = db.prepare("SELECT MIN(day) AS day FROM native_usage_days").get() as {
+    day: string | null;
+  };
+
+  const projectTotalRows = db
     .prepare(
-      `SELECT DISTINCT i.agent AS agent, i.model AS model, i.project AS project
-         FROM native_usage_items i
-        WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL}`,
+      `SELECT d.project AS project, SUM(d.all_input) AS all_input, SUM(d.all_output) AS all_output
+         FROM native_usage_days d
+        GROUP BY d.project`,
     )
-    .all(filterStart, filterEnd) as { agent: string; model: string | null; project: string | null }[];
-  const distinctSorted = <T extends string | null>(values: T[]): T[] =>
-    [...new Set(values)].sort((x, y) => (x === y ? 0 : x === null ? -1 : y === null ? 1 : x < y ? -1 : 1));
-  const agentNames = distinctSorted(optionRows.map((r) => r.agent)).map((name) => ({ name }));
-  const modelNames = distinctSorted(optionRows.map((r) => r.model)).map((name) => ({ name }));
-  const projectNames = distinctSorted(
-    optionRows.flatMap((r) => (r.project === null ? [] : [r.project])),
-  ).map((name) => ({ name }));
-  const hasNoProject = optionRows.some((r) => r.project === null);
+    .all() as { project: string; all_input: number | null; all_output: number | null }[];
+  const projectTotals: ProjectTotal[] = projectTotalRows
+    .map((row) => {
+      const allInput = checkedAdd(0, row.all_input ?? 0);
+      const allOutput = checkedAdd(0, row.all_output ?? 0);
+      return {
+        name: row.project === "" ? NO_PROJECT_FILTER : row.project,
+        allInput,
+        allOutput,
+        tokens: checkedAdd(allInput, allOutput),
+      };
+    })
+    .sort((a, b) => compareSlices(a, b, NO_PROJECT_FILTER));
 
   const sourceRows = getSourceStatuses(db);
   const sources: SourceCoverage[] = (["claude", "codex", "opencode"] as const).map((source) =>
@@ -1457,7 +1458,7 @@ export function queryNativeUsage(
   const totalCost = compatibleCurrency ? (totalCostByCurrency.get(costCurrencies[0]) as number) : null;
 
   return {
-    period: opts.period,
+    period: q.period,
     startDay,
     endDay,
     totalInput,
@@ -1475,37 +1476,43 @@ export function queryNativeUsage(
     },
     daily,
     byModel: [...models.entries()]
-      .map(([name, acc]) => ({ slice: sliceFrom(name, acc), firstOrder: acc.firstOrder }))
-      .sort((a, b) =>
-        b.slice.tokens - a.slice.tokens ||
-        (a.slice.name === UNKNOWN_MODEL_FILTER ? 1 : b.slice.name === UNKNOWN_MODEL_FILTER ? -1 : 0) ||
-        a.firstOrder - b.firstOrder)
-      .map(({ slice }) => slice),
+      .map(([name, acc]) => sliceFrom(name, acc))
+      .sort((a, b) => compareSlices(a, b, UNKNOWN_MODEL_FILTER)),
     byAgent: [...agents.entries()]
-      .map(([name, acc]) => ({ slice: sliceFrom(name, acc), firstOrder: acc.firstOrder }))
-      .sort((a, b) => b.slice.tokens - a.slice.tokens || a.firstOrder - b.firstOrder)
-      .map(({ slice }) => slice),
+      .map(([name, acc]) => sliceFrom(name, acc))
+      .sort((a, b) => compareSlices(a, b, null)),
     byProject: [...projects.entries()]
-      .map(([name, acc]) => ({ slice: sliceFrom(name, acc), firstOrder: acc.firstOrder }))
-      .sort((a, b) =>
-        b.slice.tokens - a.slice.tokens ||
-        (a.slice.name === NO_PROJECT_FILTER ? 1 : b.slice.name === NO_PROJECT_FILTER ? -1 : 0) ||
-        a.firstOrder - b.firstOrder)
-      .map(({ slice }) => slice),
+      .map(([name, acc]) => sliceFrom(name, acc))
+      .sort((a, b) => compareSlices(a, b, NO_PROJECT_FILTER)),
     sessions: { lead: sessionRow.lead, child: sessionRow.child },
     sources,
     filters: {
-      agents: agentNames.map((r) => r.name),
-      models: modelNames.map((r) => r.name ?? UNKNOWN_MODEL_FILTER),
-      projects: [...projectNames.map((r) => r.name), ...(hasNoProject ? [NO_PROJECT_FILTER] : [])],
+      agents: agentNames,
+      models: modelNames,
+      projects: [...projectNames, ...(hasNoProject ? [NO_PROJECT_FILTER] : [])],
     },
+    projectTotals,
+    projectTotalsSince: earliestRow.day,
     mixedProjectionSessions: diagnosticRow.sessions,
     excludedV1Items: diagnosticRow.items,
     history: {
-      cutoffDay: utcDay(opts.now - 90 * 86400),
+      cutoffDay: earliestRow.day ?? utcDay(q.now - 90 * 86400),
       indexing: sources.some((s) => s.state === "indexing"),
       includesCurrentPartialDay: true,
     },
     warnings: [...warnings].sort(),
   };
+}
+
+export function queryNativeUsage(
+  db: Database.Database,
+  opts: {
+    period: UsagePeriod;
+    agent?: string | null;
+    model?: string | null;
+    project?: string | null;
+    now: number;
+  },
+): NativeUsageSnapshot {
+  return buildSnapshot(db, { ...opts, ...periodRange(opts.period, opts.now) });
 }

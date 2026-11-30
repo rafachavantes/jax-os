@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../db";
-import { upsertNativeUsageItem } from "../db/native-usage";
+import { recomputeAllUsageDays, upsertNativeUsageItem } from "../db/native-usage";
 import { parseClaudeLine, parseOpenCodeRow } from "./native-usage";
 import { getTokensUsage, isRange, RANGES } from "./tokens-usage";
 
@@ -37,6 +37,7 @@ describe("tokens usage facade", () => {
     const db = openDb(":memory:");
     upsertNativeUsageItem(db, claudeItem("m1"));
     upsertNativeUsageItem(db, openCodeItem());
+    recomputeAllUsageDays(db);
     const all = getTokensUsage(db, { range: "30d" }, NOW);
     expect(all.totalTokens).toBe(168);
     const claude = getTokensUsage(db, { range: "30d", agent: "Claude Code" }, NOW);
@@ -55,6 +56,7 @@ describe("tokens usage facade", () => {
     upsertNativeUsageItem(db, openCodeItem());
     db.prepare("UPDATE native_usage_items SET project = 'alpha' WHERE harness = 'claude'").run();
     db.prepare("UPDATE native_usage_items SET project = 'beta' WHERE harness = 'opencode'").run();
+    recomputeAllUsageDays(db);
     const filtered = getTokensUsage(db, { range: "7d", project: "alpha" }, NOW);
     expect(filtered.totalTokens).toBe(15);
     expect(filtered.byProject.map((s) => s.name)).toEqual(["alpha"]);

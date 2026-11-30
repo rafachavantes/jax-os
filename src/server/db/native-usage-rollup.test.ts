@@ -2,13 +2,16 @@ import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { MIGRATIONS, migrate, openDb } from "./index";
 import {
+  NO_PROJECT_FILTER,
+  UNKNOWN_MODEL_FILTER,
   pruneNativeUsage,
+  queryNativeUsage,
   recomputeAllUsageDays,
   recomputeUsageRange,
   refreshUsageRollups,
   upsertNativeUsageItem,
 } from "./native-usage";
-import { parseClaudeLine, type NativeUsageItem } from "../collectors/native-usage";
+import { parseClaudeLine, utcDay, type NativeUsageItem } from "../collectors/native-usage";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z") / 1000;
 const DAY = 86400;
@@ -610,6 +613,228 @@ describe("refreshUsageRollups", () => {
     expect(() => refreshUsageRollups(db, NOW)).toThrow();
     expect(snapshot()).toEqual(before);
     expect(before.sessions).not.toEqual([]);
+    db.close();
+  });
+});
+
+type CountQuery = { startDay: string; endDay: string; agent?: string; model?: string; project?: string };
+
+function rawSessionCounts(db: Database.Database, q: CountQuery): { lead: number; child: number } {
+  let filter = "";
+  const params: unknown[] = [q.startDay, q.endDay];
+  if (q.agent) {
+    filter += " AND i.agent = ?";
+    params.push(q.agent);
+  }
+  if (q.model !== undefined) {
+    if (q.model === UNKNOWN_MODEL_FILTER) filter += " AND i.model IS NULL";
+    else {
+      filter += " AND i.model = ?";
+      params.push(q.model);
+    }
+  }
+  if (q.project !== undefined) {
+    if (q.project === NO_PROJECT_FILTER) filter += " AND i.project IS NULL";
+    else {
+      filter += " AND i.project = ?";
+      params.push(q.project);
+    }
+  }
+  const canonical = `(i.harness <> 'opencode' OR i.projection = 'v2' OR NOT EXISTS (
+    SELECT 1 FROM native_usage_items v2
+     WHERE v2.harness = 'opencode' AND v2.projection = 'v2' AND v2.session_id = i.session_id
+  ))`;
+  const sql = (predicate: string) =>
+    `SELECT COUNT(DISTINCT i.session_id) AS n FROM native_usage_items i
+      WHERE i.day >= ? AND i.day <= ? AND ${predicate} AND ${canonical}${filter}`;
+  const lead = db.prepare(sql("i.is_child = 0")).get(...params) as { n: number };
+  const child = db.prepare(
+    `SELECT COUNT(*) AS n FROM (
+       SELECT 1 FROM native_usage_items i
+        WHERE i.day >= ? AND i.day <= ? AND i.is_child = 1 AND ${canonical}${filter}
+        GROUP BY i.session_id, i.child_id)`,
+  ).get(...params) as { n: number };
+  return { lead: lead.n, child: child.n };
+}
+
+describe("snapshot over the roll-ups", () => {
+  it("returns a quiet empty snapshot on empty roll-ups", () => {
+    const db = openDb(":memory:");
+    const snap = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(snap.totalTokens).toBe(0);
+    expect(snap.byModel).toEqual([]);
+    expect(snap.byAgent).toEqual([]);
+    expect(snap.byProject).toEqual([]);
+    expect(snap.daily).toHaveLength(7);
+    expect(snap.daily.every((d) => d.tokens === 0)).toBe(true);
+    expect(snap.sessions).toEqual({ lead: 0, child: 0 });
+    expect(snap.filters).toEqual({ agents: [], models: [], projects: [] });
+    expect(snap.projectTotals).toEqual([]);
+    expect(snap.projectTotalsSince).toBeNull();
+    expect(snap.history.cutoffDay).toBe(utcDay(NOW - 90 * DAY));
+    db.close();
+  });
+
+  it("never reads raw rows", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: "2026-11-18", input: 10 });
+    expect(queryNativeUsage(db, { period: 7, now: NOW }).totalTokens).toBe(0);
+    expect(queryNativeUsage(db, { period: 7, now: NOW }).filters.agents).toEqual([]);
+    db.close();
+  });
+
+  it("maps stored empty dimensions back to the sentinels and filters on them", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: "2026-11-18", itemId: "a", model: null, project: null, agent: "Claude Code", input: 10 });
+    raw(db, { day: "2026-11-18", itemId: "b", model: "m1", project: "alpha", agent: "Claude Code", input: 20 });
+    raw(db, { day: "2026-11-18", itemId: "c", model: "m1", project: "alpha", agent: "OpenCode", input: 5 });
+    recomputeAllUsageDays(db);
+    const all = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(all.totalTokens).toBe(35);
+    expect(all.byModel.map((s) => [s.name, s.tokens])).toEqual([["m1", 25], [UNKNOWN_MODEL_FILTER, 10]]);
+    expect(all.byProject.map((s) => [s.name, s.tokens])).toEqual([["alpha", 25], [NO_PROJECT_FILTER, 10]]);
+    expect(all.filters.models).toEqual([UNKNOWN_MODEL_FILTER, "m1"]);
+    expect(all.filters.projects).toEqual(["alpha", NO_PROJECT_FILTER]);
+    expect(all.filters.agents).toEqual(["Claude Code", "OpenCode"]);
+
+    expect(queryNativeUsage(db, { period: 7, model: UNKNOWN_MODEL_FILTER, now: NOW }).totalTokens).toBe(10);
+    expect(queryNativeUsage(db, { period: 7, project: NO_PROJECT_FILTER, now: NOW }).totalTokens).toBe(10);
+    expect(queryNativeUsage(db, { period: 7, project: "alpha", now: NOW }).totalTokens).toBe(25);
+    expect(queryNativeUsage(db, { period: 7, agent: "OpenCode", now: NOW }).totalTokens).toBe(5);
+    db.close();
+  });
+
+  it("session counts match the raw distinct counts for every filter", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: "2026-11-12", itemId: "a1", session: "lead-a", model: "m1", project: "alpha", input: 1 });
+    raw(db, { day: "2026-11-17", itemId: "a2", session: "lead-a", model: "m2", project: "alpha", input: 1 });
+    raw(db, { day: "2026-11-17", itemId: "b1", session: "lead-b", model: "m1", input: 1 });
+    raw(db, { day: "2026-11-17", itemId: "c1", session: "lead-a", child: "agent-1", isChild: 1, model: "m1", project: "alpha", input: 1 });
+    recomputeAllUsageDays(db);
+
+    const cases = [
+      { query: { period: 7 as const, now: NOW }, range: { startDay: "2026-11-12", endDay: "2026-11-18" } },
+      { query: { period: 7 as const, now: NOW - 5 * DAY }, range: { startDay: "2026-11-07", endDay: "2026-11-13" } },
+      { query: { period: 7 as const, model: "m2", now: NOW }, range: { startDay: "2026-11-12", endDay: "2026-11-18", model: "m2" } },
+      { query: { period: 7 as const, agent: "Claude Code", now: NOW }, range: { startDay: "2026-11-12", endDay: "2026-11-18", agent: "Claude Code" } },
+      { query: { period: 7 as const, project: "alpha", now: NOW }, range: { startDay: "2026-11-12", endDay: "2026-11-18", project: "alpha" } },
+      { query: { period: 7 as const, project: NO_PROJECT_FILTER, now: NOW }, range: { startDay: "2026-11-12", endDay: "2026-11-18", project: NO_PROJECT_FILTER } },
+    ];
+    for (const item of cases) {
+      expect(queryNativeUsage(db, item.query).sessions).toEqual(rawSessionCounts(db, item.range));
+    }
+    db.close();
+  });
+
+  it("serves the mixed-projection diagnostic through the snapshot", () => {
+    const db = openDb(":memory:");
+    raw(db, { harness: "opencode", agent: "OpenCode", day: "2026-11-14", session: "ses-d",
+      projection: "v1", itemId: "ses-d|msg-gap|v1", model: "m1", input: 9 });
+    raw(db, { harness: "opencode", agent: "OpenCode", day: "2026-11-17", session: "ses-d",
+      projection: "v2", itemId: "ses-d|msg-ok|v2", model: "m2", input: 1 });
+    recomputeAllUsageDays(db);
+
+    const gapOnly = queryNativeUsage(db, { period: 7, now: NOW - 2 * DAY });
+    expect(gapOnly.totalTokens).toBe(0);
+    expect(gapOnly.excludedV1Items).toBe(1);
+    expect(gapOnly.mixedProjectionSessions).toBe(1);
+    expect(gapOnly.sessions.lead).toBe(0);
+    expect(gapOnly.warnings).toContain("mixed-projection");
+
+    const both = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(both.sessions.lead).toBe(1);
+    expect(both.excludedV1Items).toBe(1);
+    expect(both.mixedProjectionSessions).toBe(1);
+
+    const gapModel = queryNativeUsage(db, { period: 7, model: "m1", now: NOW });
+    expect(gapModel.excludedV1Items).toBe(1);
+    expect(gapModel.sessions.lead).toBe(0);
+    const canonicalModel = queryNativeUsage(db, { period: 7, model: "m2", now: NOW });
+    expect(canonicalModel.excludedV1Items).toBe(0);
+    expect(canonicalModel.sessions.lead).toBe(1);
+    db.close();
+  });
+
+  it("fails the envelope on an unrepresentable stored sum", () => {
+    const db = openDb(":memory:");
+    const huge = 5_000_000_000_000_000;
+    raw(db, { day: "2026-11-18", itemId: "h1", input: huge });
+    raw(db, { day: "2026-11-18", itemId: "h2", input: huge });
+    recomputeAllUsageDays(db);
+    expect(() => queryNativeUsage(db, { period: 7, now: NOW })).toThrow("aggregate-overflow");
+    db.close();
+  });
+
+  it("reports all-time project totals independent of period and filters", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: "2026-08-31", itemId: "old", project: "alpha", input: 60, output: 40 });
+    raw(db, { day: "2026-11-18", itemId: "beta", project: "beta", input: 30, output: 20 });
+    raw(db, { day: "2026-11-18", itemId: "gamma", project: "gamma", input: 25, output: 25 });
+    raw(db, { day: "2026-11-18", itemId: "none", project: null, input: 20, output: 30 });
+    recomputeAllUsageDays(db);
+
+    const seven = queryNativeUsage(db, { period: 7, now: NOW });
+    const filtered = queryNativeUsage(db, { period: 90, agent: "Nobody", model: "none", project: "alpha", now: NOW });
+    expect(seven.projectTotals).toEqual([
+      { name: "alpha", allInput: 60, allOutput: 40, tokens: 100 },
+      { name: "beta", allInput: 30, allOutput: 20, tokens: 50 },
+      { name: "gamma", allInput: 25, allOutput: 25, tokens: 50 },
+      { name: NO_PROJECT_FILTER, allInput: 20, allOutput: 30, tokens: 50 },
+    ]);
+    expect(filtered.projectTotals).toEqual(seven.projectTotals);
+    expect(seven.projectTotalsSince).toBe("2026-08-31");
+    db.close();
+  });
+
+  it("uses the earliest stored day for history and lists filters from every stored day", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: "2026-08-01", itemId: "old", project: "old", agent: "OldAgent", model: "old-model", input: 1 });
+    raw(db, { day: "2026-11-18", itemId: "new", project: "new", agent: "NewAgent", model: "new-model", input: 1 });
+    recomputeAllUsageDays(db);
+    const snap = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(snap.history.cutoffDay).toBe("2026-08-01");
+    expect(snap.filters.agents).toEqual(["NewAgent", "OldAgent"]);
+    expect(snap.filters.models).toEqual(["new-model", "old-model"]);
+    expect(snap.filters.projects).toEqual(["new", "old"]);
+    db.close();
+  });
+
+  it("orders equal-token slices by name with the sentinel last", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: "2026-11-18", itemId: "one", agent: "Z", model: "zeta", project: "gamma", input: 10 });
+    raw(db, { day: "2026-11-18", itemId: "two", agent: "A", model: "alpha", project: "beta", input: 10 });
+    raw(db, { day: "2026-11-18", itemId: "three", agent: "M", model: null, project: null, input: 10 });
+    recomputeAllUsageDays(db);
+    const snap = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(snap.byAgent.map((s) => s.name)).toEqual(["A", "M", "Z"]);
+    expect(snap.byModel.map((s) => s.name)).toEqual(["alpha", "zeta", UNKNOWN_MODEL_FILTER]);
+    expect(snap.byProject.map((s) => s.name)).toEqual(["beta", "gamma", NO_PROJECT_FILTER]);
+    db.close();
+  });
+
+  it("serves a frozen day identically after its raw rows are gone", () => {
+    const db = openDb(":memory:");
+    raw(db, { harness: "opencode", agent: "OpenCode", day: "2026-11-01", session: "ses-f",
+      projection: "v2", itemId: "ses-f|msg-ok|v2", model: "m2", input: 10 });
+    raw(db, { harness: "opencode", agent: "OpenCode", day: "2026-11-01", session: "ses-f",
+      projection: "v1", itemId: "ses-f|msg-gap|v1", model: "m1", input: 4 });
+    recomputeAllUsageDays(db);
+    const project = (snap: ReturnType<typeof queryNativeUsage>) => ({
+      totalTokens: snap.totalTokens,
+      daily: snap.daily,
+      byModel: snap.byModel,
+      byAgent: snap.byAgent,
+      byProject: snap.byProject,
+      sessions: snap.sessions,
+      excludedV1Items: snap.excludedV1Items,
+      mixedProjectionSessions: snap.mixedProjectionSessions,
+    });
+    const before = project(queryNativeUsage(db, { period: 30, now: NOW }));
+    db.prepare("DELETE FROM native_usage_items").run();
+    const after = project(queryNativeUsage(db, { period: 30, now: NOW }));
+    expect(after).toEqual(before);
+    expect(before.totalTokens).toBe(10);
+    expect(before.excludedV1Items).toBe(1);
     db.close();
   });
 });

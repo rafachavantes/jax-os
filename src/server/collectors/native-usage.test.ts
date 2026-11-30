@@ -399,7 +399,8 @@ import {
   getPersistentWarnings,
   getSourceStatuses,
   markFileFailure,
-  queryNativeUsage,
+  queryNativeUsage as queryRollup,
+  recomputeAllUsageDays,
 } from "../db/native-usage";
 import { openDb } from "../db";
 import {
@@ -414,6 +415,11 @@ import {
   type StatLike,
 } from "./native-usage";
 import type { ProjectResolverDeps } from "./native-usage-projects";
+
+function queryNativeUsage(db: BetterSqlite3.Database, opts: Parameters<typeof queryRollup>[1]) {
+  recomputeAllUsageDays(db);
+  return queryRollup(db, opts);
+}
 
 const VERIFY_HOME = process.env.JAXOS_HOME || join(process.cwd(), ".local/verify-home");
 mkdirSync(VERIFY_HOME, { recursive: true });

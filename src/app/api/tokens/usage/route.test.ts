@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../../../../server/db";
-import { upsertNativeUsageItem } from "../../../../server/db/native-usage";
+import { recomputeAllUsageDays, upsertNativeUsageItem } from "../../../../server/db/native-usage";
 import { parseClaudeLine } from "../../../../server/collectors/native-usage";
 import { handleTokensUsage, type UsageRouteDeps } from "./handler";
 
@@ -14,6 +14,7 @@ function deps(overrides: Partial<UsageRouteDeps> = {}): UsageRouteDeps {
   }), { child: false, now: NOW });
   if (!("item" in out)) throw new Error(out.skip);
   upsertNativeUsageItem(db, out.item);
+  recomputeAllUsageDays(db);
   return { db: () => db, ...overrides };
 }
 
@@ -65,6 +66,7 @@ describe("handleTokensUsage", () => {
          VALUES ('claude', ?, 'sess-1', 'lead', 'Claude Code', ?, ?, '2026-11-17', ?, 0)`,
       ).run(itemId, NOW, NOW, huge);
     }
+    recomputeAllUsageDays(db);
     const routeDeps = { db: () => db };
     const body = await (await handleTokensUsage(get("?range=7d"), routeDeps)).json();
     expect(body).toEqual({ ok: false, error: "usage unavailable" });
@@ -88,6 +90,7 @@ describe("handleTokensUsage", () => {
       upsertNativeUsageItem(db, out.item);
       db.prepare("UPDATE native_usage_items SET project = ? WHERE item_id = ?").run(project, id);
     }
+    recomputeAllUsageDays(db);
     const routeDeps = { db: () => db };
 
     const alpha = await (await handleTokensUsage(get("?range=30d&project=alpha"), routeDeps)).json();
