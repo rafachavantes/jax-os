@@ -27,7 +27,7 @@ export type NativeContextRow = {
   cwd?: string | null;
 };
 export type NativeUsageSnapshot = {
-  period: UsagePeriod;
+  period: number;
   startDay: string;
   endDay: string;
   totalInput: number;
@@ -1275,7 +1275,6 @@ function periodRange(period: UsagePeriod, now: number): { startDay: string; endD
 }
 
 type SnapshotQuery = {
-  period: UsagePeriod;
   startDay: string;
   endDay: string;
   agent?: string | null;
@@ -1458,7 +1457,7 @@ function buildSnapshot(db: Database.Database, q: SnapshotQuery): NativeUsageSnap
   const totalCost = compatibleCurrency ? (totalCostByCurrency.get(costCurrencies[0]) as number) : null;
 
   return {
-    period: q.period,
+    period: daily.length,
     startDay,
     endDay,
     totalInput,
@@ -1504,15 +1503,27 @@ function buildSnapshot(db: Database.Database, q: SnapshotQuery): NativeUsageSnap
   };
 }
 
+function clampToStored(
+  db: Database.Database,
+  { startDay, endDay }: { startDay: string; endDay: string },
+): { startDay: string; endDay: string } {
+  const earliest = (
+    db.prepare("SELECT MIN(day) AS day FROM native_usage_days").get() as { day: string | null }
+  ).day;
+  if (earliest !== null && startDay >= earliest) return { startDay, endDay };
+  return { startDay: earliest !== null && earliest <= endDay ? earliest : endDay, endDay };
+}
+
+export type UsageWindow = { period: UsagePeriod } | { startDay: string; endDay: string };
+
 export function queryNativeUsage(
   db: Database.Database,
-  opts: {
-    period: UsagePeriod;
+  opts: UsageWindow & {
     agent?: string | null;
     model?: string | null;
     project?: string | null;
     now: number;
   },
 ): NativeUsageSnapshot {
-  return buildSnapshot(db, { ...opts, ...periodRange(opts.period, opts.now) });
+  return buildSnapshot(db, { ...opts, ...("period" in opts ? periodRange(opts.period, opts.now) : clampToStored(db, opts)) });
 }
