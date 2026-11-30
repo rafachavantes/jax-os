@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../../../../server/db";
-import { recomputeAllUsageDays, upsertNativeUsageItem } from "../../../../server/db/native-usage";
+import { pruneNativeUsage, recomputeAllUsageDays, upsertNativeUsageItem } from "../../../../server/db/native-usage";
 import { parseClaudeLine } from "../../../../server/collectors/native-usage";
 import { handleTokensUsage, type UsageRouteDeps } from "./handler";
 
@@ -113,6 +113,102 @@ describe("handleTokensUsage", () => {
       expect(await (await handleTokensUsage(get(query), routeDeps)).json())
         .toEqual({ ok: false, error: "bad project filter" });
     }
+    db.close();
+  });
+
+  it("serves an inclusive custom range", async () => {
+    const routeDeps = deps();
+    const same = await (await handleTokensUsage(get("?from=2026-11-17&to=2026-11-17"), routeDeps)).json();
+    expect(same.ok).toBe(true);
+    expect(same.data.totalTokens).toBe(15);
+    expect(same.data.period).toBe(1);
+    expect(same.data.startDay).toBe("2026-11-17");
+    expect(same.data.endDay).toBe("2026-11-17");
+
+    const before = await (await handleTokensUsage(get("?from=2026-11-10&to=2026-11-16"), routeDeps)).json();
+    expect(before.data.totalTokens).toBe(0);
+    expect(before.data.period).toBe(1);
+    expect(before.data.startDay).toBe("2026-11-16");
+    expect(before.data.endDay).toBe("2026-11-16");
+
+    const clamped = await (await handleTokensUsage(get("?from=0001-01-01&to=2026-11-18"), routeDeps)).json();
+    expect(clamped.ok).toBe(true);
+    expect(clamped.data.startDay).toBe("2026-11-17");
+    expect(clamped.data.period).toBe(2);
+  });
+
+  it("ignores range when dates are valid", async () => {
+    const body = await (await handleTokensUsage(get("?range=14d&from=2026-11-17&to=2026-11-18"), deps())).json();
+    expect(body.ok).toBe(true);
+    expect(body.data.period).toBe(2);
+  });
+
+  it("keeps the range unchanged without dates", async () => {
+    const routeDeps = deps();
+    expect((await (await handleTokensUsage(get("?range=30d"), routeDeps)).json()).data.period).toBe(30);
+    expect((await (await handleTokensUsage(get("?from=&to=&range=7d"), routeDeps)).json()).data.period).toBe(7);
+    expect((await (await handleTokensUsage(get("?from=&to="), routeDeps)).json()).data.period).toBe(7);
+    const bad = await handleTokensUsage(get("?range=14d"), routeDeps);
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ ok: false, error: "bad range" });
+  });
+
+  it("rejects every invalid date form with bad date range", async () => {
+    const routeDeps = deps();
+    for (const query of [
+      "?from=2026-11-17",
+      "?to=2026-11-17",
+      "?from=2026-02-30&to=2026-03-01",
+      "?from=2026-11-18&to=2026-11-17",
+      "?from=2026-11-17&to=2026-11-19",
+      "?from=abc&to=def",
+      "?from=2026-11-1&to=2026-11-18",
+    ]) {
+      const response = await handleTokensUsage(get(query), routeDeps);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ ok: false, error: "bad date range" });
+    }
+    const bound = await handleTokensUsage(get("?from=2026-11-18&to=2026-11-18"), routeDeps);
+    expect(bound.status).toBe(200);
+  });
+
+  it("serves a range older than 90 days from frozen roll-up days", async () => {
+    const db = openDb(":memory:");
+    for (const [itemId, day, input] of [
+      ["m7", "2026-07-20", 7],
+      ["m8", "2026-08-01", 3],
+    ] as const) {
+      db.prepare(
+        `INSERT INTO native_usage_items (harness, item_id, session_id, provenance, agent, ts, updated_ts, day, all_input, all_output)
+         VALUES ('claude', ?, 'sess-1', 'lead', 'Claude Code', ?, ?, ?, ?, 0)`,
+      ).run(itemId, NOW, NOW, day, input);
+    }
+    pruneNativeUsage(db, NOW);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_items").get()).toEqual({ n: 0 });
+    const routeDeps = { db: () => db };
+
+    const frozen = await (await handleTokensUsage(get("?from=2026-07-18&to=2026-08-05"), routeDeps)).json();
+    expect(frozen.ok).toBe(true);
+    expect(frozen.data.totalTokens).toBe(10);
+    expect(frozen.data.startDay).toBe("2026-07-20");
+    expect(frozen.data.period).toBe(17);
+
+    const recent = await (await handleTokensUsage(get("?range=90d"), routeDeps)).json();
+    expect(recent.data.totalTokens).toBe(0);
+    db.close();
+  });
+
+  it("all-time project totals ignore the custom range", async () => {
+    const routeDeps = deps();
+    const db = routeDeps.db();
+    db.prepare("UPDATE native_usage_items SET project = 'alpha'").run();
+    recomputeAllUsageDays(db);
+
+    const body = await (await handleTokensUsage(get("?from=2026-11-01&to=2026-11-05"), routeDeps)).json();
+    expect(body.ok).toBe(true);
+    expect(body.data.totalTokens).toBe(0);
+    expect(body.data.projectTotals).toEqual([expect.objectContaining({ name: "alpha", tokens: 15 })]);
+    expect(body.data.projectTotalsSince).toBe("2026-11-17");
     db.close();
   });
 
