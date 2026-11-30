@@ -307,6 +307,19 @@ describe("parseGeminiUsage", () => {
     expect(u.models).toEqual([]);
   });
 
+  it("compares unrounded remainingFraction before rounding so the more depleted model supplies resetsAt", () => {
+    const u = parseGeminiUsage(
+      {
+        models: {
+          "gemini-a": { quotaInfo: { remainingFraction: 0.754, resetTime: "2026-12-01T01:00:00Z" } },
+          "gemini-b": { quotaInfo: { remainingFraction: 0.746, resetTime: "2026-12-01T05:00:00Z" } },
+        },
+      },
+      null,
+    );
+    expect(u.fiveHour).toEqual({ usedPercent: 25, resetsAt: "2026-12-01T05:00:00Z" });
+  });
+
   it("keeps non-Gemini quotas in their own bucket without inventing a 5h window", () => {
     const u = parseGeminiUsage(
       { models: { "claude-opus-5-5-low": { quotaInfo: { remainingFraction: 0.4, resetTime: "2026-12-01T02:00:00Z" } } } },

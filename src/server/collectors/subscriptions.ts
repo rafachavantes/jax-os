@@ -142,31 +142,36 @@ export function parseGeminiCreds(json: unknown, nowMs: number): { token: string 
   return { token };
 }
 
-type GeminiQuota = { usedPercent: number; resetsAt: string | null };
+type GeminiCandidate = { remaining: number; resetsAt: string | null };
 
 // The endpoint reports a remaining fraction per model; the 5h window is the minimum
 // remaining across the Gemini models, and the per-model modal buckets reuse the same view.
 export function parseGeminiUsage(json: unknown, plan: string | null): ProviderUsage {
   const modelsRoot = (((json ?? {}) as Json).models ?? {}) as Json;
-  let gemini: GeminiQuota | null = null;
-  let other: GeminiQuota | null = null;
+  let gemini: GeminiCandidate | null = null;
+  let other: GeminiCandidate | null = null;
   for (const [key, value] of Object.entries(modelsRoot)) {
     const entry = (value !== null && typeof value === "object" ? value : {}) as Json;
     const quota = (entry.quotaInfo !== null && typeof entry.quotaInfo === "object" ? entry.quotaInfo : null) as Json | null;
     const fraction = num(quota?.remainingFraction);
     if (fraction === null) continue;
     const clamped = Math.min(1, Math.max(0, fraction));
-    const window: GeminiQuota = { usedPercent: Math.round((1 - clamped) * 100), resetsAt: str(quota?.resetTime) };
+    const candidate: GeminiCandidate = { remaining: clamped, resetsAt: str(quota?.resetTime) };
     if (key.startsWith("gemini")) {
-      if (gemini === null || window.usedPercent > gemini.usedPercent) gemini = window;
-    } else if (other === null || window.usedPercent > other.usedPercent) {
-      other = window;
+      if (gemini === null || candidate.remaining < gemini.remaining) gemini = candidate;
+    } else if (other === null || candidate.remaining < other.remaining) {
+      other = candidate;
     }
   }
+  const toWindow = (c: GeminiCandidate): RateWindow => ({
+    usedPercent: Math.round((1 - c.remaining) * 100),
+    resetsAt: c.resetsAt,
+  });
+  const fiveHour = gemini ? toWindow(gemini) : null;
   const models: ProviderUsage["models"] = [];
-  if (gemini !== null) models.push({ name: "Gemini", weekly: gemini });
-  if (other !== null) models.push({ name: "Claude / GPT", weekly: other });
-  return { provider: "gemini", plan, fiveHour: gemini, weekly: null, models };
+  if (fiveHour !== null) models.push({ name: "Gemini", weekly: fiveHour });
+  if (other !== null) models.push({ name: "Claude / GPT", weekly: toWindow(other) });
+  return { provider: "gemini", plan, fiveHour, weekly: null, models };
 }
 
 // ---- Fetch glue (untested by design; parsers above are the tested part) ----
@@ -269,7 +274,7 @@ async function fetchGemini(): Promise<ProviderUsage> {
   let plan: string | null = null;
   try {
     const assist = ((await postJson(
-      "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist", headers, "gemini",
+      "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist", headers, "gemini-tier",
     )) ?? {}) as Json;
     const tier = (assist.paidTier !== null && typeof assist.paidTier === "object" ? assist.paidTier : {}) as Json;
     const current = (assist.currentTier !== null && typeof assist.currentTier === "object" ? assist.currentTier : {}) as Json;
