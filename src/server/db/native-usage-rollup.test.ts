@@ -33,7 +33,7 @@ function columns(db: Database.Database, table: string): { name: string; notnull:
 
 let rawSeq = 0;
 type RawOptions = {
-  harness?: "claude" | "codex" | "opencode";
+  harness?: "claude" | "codex" | "opencode" | "agy";
   itemId?: string;
   session?: string;
   child?: string;
@@ -134,7 +134,7 @@ describe("migration 18 roll-up tables", () => {
     const before = db.prepare("SELECT harness, item_id, session_id, day, all_input, all_output FROM native_usage_items").get();
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_days").get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_session_days").get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT harness, item_id, session_id, day, all_input, all_output FROM native_usage_items").get())

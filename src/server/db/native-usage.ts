@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import {
+  HARNESSES,
   mergeNativeItem,
   utcDay,
   type Harness,
@@ -1436,7 +1437,7 @@ function buildSnapshot(db: Database.Database, q: SnapshotQuery): NativeUsageSnap
     .sort((a, b) => compareSlices(a, b, NO_PROJECT_FILTER));
 
   const sourceRows = getSourceStatuses(db);
-  const sources: SourceCoverage[] = (["claude", "codex", "opencode"] as const).map((source) =>
+  const sources: SourceCoverage[] = HARNESSES.map((source) =>
     sourceRows.find((s) => s.source === source) ?? {
       source,
       state: "indexing" as const,

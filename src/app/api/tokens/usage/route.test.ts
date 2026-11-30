@@ -45,7 +45,7 @@ describe("handleTokensUsage", () => {
     const body = await response.json();
     expect(body.ok).toBe(true);
     expect(body.data.totalTokens).toBe(0);
-    expect(body.data.sources).toHaveLength(3);
+    expect(body.data.sources).toHaveLength(4);
   });
 
   it("rejects invalid query input as a safe error", async () => {

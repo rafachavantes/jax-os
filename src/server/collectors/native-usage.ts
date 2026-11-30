@@ -45,7 +45,7 @@ import {
   type ProjectResolverDeps,
 } from "./native-usage-projects";
 
-export const HARNESSES = ["claude", "codex", "opencode"] as const;
+export const HARNESSES = ["claude", "codex", "opencode", "agy"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 export type UsageCost = {
@@ -556,7 +556,14 @@ export type NativeCollectorDeps = {
   nowMs: () => number;
   settings: () => SettingsResult;
   fs: NativeFs;
-  roots: { claude: string; codex: string; opencodeDataRoot: string; opencodeDb: string };
+  roots: {
+    claude: string;
+    codex: string;
+    opencodeDataRoot: string;
+    opencodeDb: string;
+    agy: string;
+    agySummariesDb: string;
+  };
   configWarnings?: string[];
   projects?: ProjectResolverDeps;
   opencode: {
@@ -634,9 +641,11 @@ type SourceRuntime = PendingOwner & {
   interruption: DiscoveryInterruption | null;
 };
 
-const runtimes = new WeakMap<Database.Database, Map<"claude" | "codex", SourceRuntime>>();
+type JsonlSource = "claude" | "codex" | "agy";
 
-function runtimeFor(db: Database.Database, source: "claude" | "codex"): SourceRuntime {
+const runtimes = new WeakMap<Database.Database, Map<JsonlSource, SourceRuntime>>();
+
+function runtimeFor(db: Database.Database, source: JsonlSource): SourceRuntime {
   let map = runtimes.get(db);
   if (!map) {
     map = new Map();
@@ -817,7 +826,7 @@ type DiscoveryContext = {
   scope: IoWindow;
   deps: NativeCollectorDeps;
   runtime: SourceRuntime;
-  source: "claude" | "codex";
+  source: JsonlSource;
   realRoot: string;
   cycle: number;
   warnings: ReturnType<typeof warningBag>;
@@ -930,7 +939,7 @@ async function discoveryPass(
   deps: NativeCollectorDeps,
   scope: IoWindow,
   runtime: SourceRuntime,
-  source: "claude" | "codex",
+  source: JsonlSource,
   realRoot: string,
   budgetMs: number,
   warnings: ReturnType<typeof warningBag>,
@@ -1198,7 +1207,7 @@ async function ingestFile(
   deps: NativeCollectorDeps,
   runtime: SourceRuntime,
   candidate: DiscoveryCandidate,
-  source: "claude" | "codex",
+  source: JsonlSource,
   realRoot: string,
   maxSourceBytes: number,
   warnings: ReturnType<typeof warningBag>,
@@ -1489,7 +1498,7 @@ async function ingestFile(
 async function ingestionPass(
   deps: NativeCollectorDeps,
   scope: IoWindow,
-  source: "claude" | "codex",
+  source: JsonlSource,
   realRoot: string,
   warnings: ReturnType<typeof warningBag>,
 ): Promise<IngestionOutcome> {
@@ -1535,7 +1544,7 @@ async function ingestionPass(
 
 function discoveryCompletion(
   db: Database.Database,
-  source: "claude" | "codex",
+  source: JsonlSource,
 ): { active: boolean; initial: boolean } {
   const row = db
     .prepare("SELECT state, last_complete FROM native_usage_discovery WHERE source = ?")
@@ -1547,7 +1556,7 @@ function discoveryCompletion(
 }
 
 function stateFor(
-  source: "claude" | "codex",
+  source: JsonlSource,
   db: Database.Database,
   now: number,
   coverageFailure: boolean,
@@ -1571,7 +1580,7 @@ const passFailureCodes = new Set([
 
 async function runJsonlSourcePass(
   deps: NativeCollectorDeps,
-  source: "claude" | "codex",
+  source: JsonlSource,
 ): Promise<{
   items: number;
   filesProcessed: number;
@@ -2177,7 +2186,7 @@ const inFlight = new WeakMap<Database.Database, Map<Harness, Promise<void>>>();
 function settingsSources(settings: SettingsResult): Record<Harness, boolean> | null {
   if (!settings.ok) return null;
   const agents = settings.data.integrations.agents;
-  return { claude: agents.claude, codex: agents.codex, opencode: agents.opencode };
+  return { claude: agents.claude, codex: agents.codex, opencode: agents.opencode, agy: agents.agy };
 }
 
 async function runOneSource(deps: NativeCollectorDeps, source: Harness, enabled: boolean): Promise<void> {
@@ -2339,6 +2348,8 @@ function normalNativeRoots(): StartupRoots {
     codex: join(home, ".codex", "sessions"),
     opencodeDataRoot: join(dataRoot, "opencode"),
     opencodeDb: join(dataRoot, "opencode", "opencode.db"),
+    agy: join(home, ".gemini", "antigravity-cli", "brain"),
+    agySummariesDb: join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
   };
 }
 
@@ -2349,6 +2360,8 @@ function invalidNativeRoots(root: string): StartupRoots {
     codex: join(root, "native-invalid", "codex"),
     opencodeDataRoot,
     opencodeDb: join(opencodeDataRoot, "opencode.db"),
+    agy: join(root, "native-invalid", "agy"),
+    agySummariesDb: join(root, "native-invalid", "agy-summaries.db"),
   };
 }
 
@@ -2387,6 +2400,8 @@ async function readStartupConfig(): Promise<StartupConfig> {
         codex: resolved.codex,
         opencodeDataRoot: resolved.opencode,
         opencodeDb: join(resolved.opencode, "opencode.db"),
+        agy: join(root, "native-agy-unconfigured", "agy"),
+        agySummariesDb: join(root, "native-agy-unconfigured", "conversation_summaries.db"),
       },
       warnings: [],
     };

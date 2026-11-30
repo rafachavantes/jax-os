@@ -479,9 +479,11 @@ function makeDeps(opts: MakeDepsOptions = {}): NativeCollectorDeps {
   const claude = join(base, "claude");
   const codex = join(base, "codex");
   const data = join(base, "opencode-data");
+  const agy = join(base, "agy", "brain");
   mkdirSync(claude, { recursive: true });
   mkdirSync(codex, { recursive: true });
   mkdirSync(data, { recursive: true });
+  mkdirSync(agy, { recursive: true });
   const enabled = opts.enabled ?? { claude: true, codex: true, opencode: true };
   const stat = opts.stat ?? (async () => ({
     dev: 1, ino: 1, size: 100, mtimeMs: Date.parse("2026-11-18T10:00:00Z"),
@@ -504,6 +506,8 @@ function makeDeps(opts: MakeDepsOptions = {}): NativeCollectorDeps {
       codex,
       opencodeDataRoot: data,
       opencodeDb: join(data, "opencode.db"),
+      agy,
+      agySummariesDb: join(base, "agy", "conversation_summaries.db"),
     },
     opencode: {
       executable: join(base, "fake-opencode"),
@@ -706,7 +710,7 @@ describe("bounded JSONL collection", () => {
     deps.opencode.exec = async () => { throw new Error("must not execute"); };
     deps.opencode.stat = async () => { throw new Error("must not stat the executable"); };
     await runNativeUsagePass(deps);
-    expect(getSourceStatuses(deps.db).map((s) => s.state)).toEqual(["disabled", "disabled", "disabled"]);
+    expect(getSourceStatuses(deps.db).map((s) => s.state)).toEqual(["disabled", "disabled", "disabled", "disabled"]);
     deps.db.close();
   });
 
@@ -749,6 +753,8 @@ describe("startup-only synthetic native roots", () => {
         const deps = await mod.defaultNativeCollectorDeps(db);
         expect(deps.roots).toEqual({
           claude, codex, opencodeDataRoot: opencode, opencodeDb: join(opencode, "opencode.db"),
+          agy: join(base, "native-agy-unconfigured", "agy"),
+          agySummariesDb: join(base, "native-agy-unconfigured", "conversation_summaries.db"),
         });
         expect(deps.configWarnings).toEqual([]);
         writeFileSync(join(base, "native-roots.json"), JSON.stringify({ claude: "/tmp", codex, opencode }));
@@ -2949,7 +2955,7 @@ describe("roll-up maintenance in the pass", () => {
       "CREATE TEMP TRIGGER boom BEFORE INSERT ON native_usage_days BEGIN SELECT RAISE(ABORT, 'boom'); END",
     );
     await expect(runNativeUsagePass(deps)).resolves.toBeUndefined();
-    expect(getSourceStatuses(deps.db).map((s) => s.source)).toEqual(["claude", "codex", "opencode"]);
+    expect(getSourceStatuses(deps.db).map((s) => s.source)).toEqual(["agy", "claude", "codex", "opencode"]);
     deps.db.close();
   });
 
