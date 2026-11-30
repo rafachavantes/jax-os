@@ -2914,3 +2914,49 @@ describe("project resolution wiring", () => {
     deps.db.close();
   });
 });
+
+describe("roll-up maintenance in the pass", () => {
+  function seedItem(deps: NativeCollectorDeps, over: { cwd?: string } = {}): number {
+    const now = deps.now();
+    deps.db.prepare(
+      `INSERT INTO native_usage_items
+         (harness, item_id, session_id, provenance, agent, ts, updated_ts, day, all_input, all_output, cwd)
+       VALUES ('claude', 'm1', 'sess-1', 'lead', 'Claude Code', ?, ?, ?, 10, 5, ?)`,
+    ).run(now, now, utcDay(now), over.cwd ?? null);
+    return now;
+  }
+
+  it("refreshes the roll-ups at the end of a pass", async () => {
+    const deps = makeDeps();
+    seedItem(deps);
+    await runNativeUsagePass(deps);
+    expect(deps.db.prepare("SELECT SUM(all_input) AS n FROM native_usage_days").get()).toEqual({ n: 10 });
+    expect(deps.db.prepare("SELECT session_id, canonical FROM native_usage_session_days").all())
+      .toEqual([{ session_id: "sess-1", canonical: 1 }]);
+    deps.db.close();
+  });
+
+  it("never fails the pass when the roll-up refresh throws", async () => {
+    const deps = makeDeps();
+    seedItem(deps);
+    deps.db.exec(
+      "CREATE TEMP TRIGGER boom BEFORE INSERT ON native_usage_days BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    );
+    await expect(runNativeUsagePass(deps)).resolves.toBeUndefined();
+    expect(getSourceStatuses(deps.db).map((s) => s.source)).toEqual(["claude", "codex", "opencode"]);
+    deps.db.close();
+  });
+
+  it("rolls up after the project resolver wrote the project", async () => {
+    const owner = async () => "alpha";
+    const deps: NativeCollectorDeps = {
+      ...makeDeps(),
+      projects: { reposRoot: "/home/user/repos", dirExists: () => true, owner, knownProjects: () => [] },
+    };
+    seedItem(deps, { cwd: "/home/user/repos/alpha" });
+    await runNativeUsagePass(deps);
+    expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: "alpha" });
+    expect(deps.db.prepare("SELECT project FROM native_usage_days").all()).toEqual([{ project: "alpha" }]);
+    deps.db.close();
+  });
+});
