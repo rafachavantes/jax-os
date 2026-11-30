@@ -69,3 +69,19 @@ def test_example_hook_files_exist_and_call_the_jaxflow_hook_wrapper():
         assert commands, f"{name} has no hook commands"
         assert all(cmd.startswith("jaxflow-hook ") for cmd in commands), \
             f"{name} has a command not calling the wrapper: {commands}"
+
+
+def test_agy_example_hooks_use_the_named_group_schema_and_agy_modes():
+    path = REPO_ROOT / "workflow" / "hooks" / "agy-hooks.example.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    group = data["jaxflow"]
+    commands = []
+    for event in ("PreInvocation", "PreToolUse", "PostToolUse", "Stop"):
+        entries = group[event]
+        assert entries, f"agy-hooks.example.json has no {event} hooks"
+        for entry in entries:
+            for h in entry.get("hooks", [entry]):
+                commands.append(h["command"])
+    assert commands
+    assert all(cmd.startswith("jaxflow-hook agy-") for cmd in commands), \
+        f"agy-hooks.example.json has a command not calling an agy mode: {commands}"

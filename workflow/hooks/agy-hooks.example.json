@@ -1,0 +1,17 @@
+{
+  "jaxflow": {
+    "PreInvocation": [
+      { "type": "command", "command": "jaxflow-hook agy-userprompt", "timeout": 10 }
+    ],
+    "PreToolUse": [
+      { "matcher": "ask_question", "hooks": [{ "type": "command", "command": "jaxflow-hook agy-pretool", "timeout": 10 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "ask_question", "hooks": [{ "type": "command", "command": "jaxflow-hook agy-posttool", "timeout": 10 }] },
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "jaxflow-hook agy-toolused", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "type": "command", "command": "jaxflow-hook agy-stop", "timeout": 15 }
+    ]
+  }
+}

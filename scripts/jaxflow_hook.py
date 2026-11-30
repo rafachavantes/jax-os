@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ MODES = {
     "codex-stop", "codex-permission", "codex-userprompt", "claude-callback",
     "claude-toolused", "codex-toolused", "claude-subagentstart", "codex-subagentstart",
     "claude-subagentstop", "codex-subagentstop",
+    "agy-pretool", "agy-posttool", "agy-stop", "agy-userprompt", "agy-toolused",
 }
 CAPSULE_RE = re.compile(r"^\[JAXFLOW: (done|needs_input|blocked|waiting ~?\d{1,3}[mh])\]")
 DURATION_RE = re.compile(r"waiting ~?(\d{1,3})([mh])")
@@ -75,6 +77,10 @@ CODEX_MODES = {
     "codex-stop", "codex-permission", "codex-userprompt",
     "codex-toolused", "codex-subagentstart", "codex-subagentstop",
 }
+# Antigravity (agy) hooks are SYNCHRONOUS: they must never sleep/block and always print "{}".
+AGY_MODES = ("agy-pretool", "agy-posttool", "agy-stop", "agy-userprompt", "agy-toolused")
+AGY_BRAIN_ROOT = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+AGY_TRANSCRIPT_MAX_BYTES = 524288
 # Canonical session UUID: lowercase, hyphenated. Codex emits UUIDv7 here; the server-side
 # validator (workflow-events.ts UUID_RE) enforces the same shape.
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -90,7 +96,7 @@ CALLBACKS_ROOT = jenv.jaxos_home() / "callbacks"
 THROTTLE_ROOT = jenv.jaxos_home() / "hook-throttle"
 THROTTLE_BUCKET_S = 10  # matches the dashboard's useMission(..., 10_000) poll
 THROTTLE_SWEEP_BUCKETS = 6  # markers more than 60s old are removed opportunistically
-TOOLUSED_MODES = {"claude-toolused", "codex-toolused"}
+TOOLUSED_MODES = {"claude-toolused", "codex-toolused", "agy-toolused"}
 TOOL_NAME_MAX = 64  # mirrors LIMITS.tool in src/lib/workflow.ts
 AGENT_ID_MAX = 128  # mirrors LIMITS.agentId
 AGENT_TYPE_MAX = 64  # mirrors LIMITS.agentType
@@ -280,6 +286,145 @@ def turn_text(mode, payload):
     return last or None
 
 
+def _agy_is_prompt(entry):
+    """Antigravity transcript user-prompt line. Tolerant of both a `type`/`role` field so an
+    older or newer transcript shape still proves the turn boundary."""
+    return entry.get("type") == "user" or entry.get("role") == "user"
+
+
+def _agy_entry_text(entry):
+    content = entry.get("content")
+    if content is None:
+        message = entry.get("message")
+        if isinstance(message, dict):
+            content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b["text"] for b in content
+                         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return ""
+
+
+def _agy_transcript_text(raw):
+    """Assistant text of the CURRENT turn only: reset on every user-prompt line. Any malformed
+    line abandons the whole transcript (None), so an interrupted turn can never resurrect an
+    earlier turn's text. Mirrors transcript_turn_text's boundary rule."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    texts = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(entry, dict):
+            return None
+        if _agy_is_prompt(entry):
+            texts = []
+        elif entry.get("type") == "assistant" or entry.get("role") == "assistant":
+            block = _agy_entry_text(entry)
+            if block:
+                texts.append(block)
+    return "\n".join(texts) or None
+
+
+def _agy_last_assistant_text(transcript_path, *, brain_root=None, max_bytes=AGY_TRANSCRIPT_MAX_BYTES):
+    """Last assistant text of the current turn from Antigravity's transcript JSONL, or None.
+
+    Containment: the path must be absolute, lexically inside `brain_root` after normalization,
+    with NO symlinked component, opened O_NOFOLLOW|O_NONBLOCK and proven regular before reading.
+    A too-large file is refused rather than guessed at from a truncated tail."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return None
+    root = AGY_BRAIN_ROOT if brain_root is None else Path(brain_root)
+    try:
+        root = root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    raw_path = Path(os.path.normpath(transcript_path))
+    if not raw_path.is_absolute():
+        return None
+    try:
+        relative = raw_path.relative_to(root)
+    except ValueError:
+        return None
+    current = root
+    for part in relative.parts:
+        current = current / part
+        try:
+            if current.is_symlink():
+                return None
+        except OSError:
+            return None
+    try:
+        fd = os.open(str(raw_path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        chunks, remaining = [], max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > max_bytes:
+        return None
+    return _agy_transcript_text(raw)
+
+
+def _agy_questions(args):
+    """Map Antigravity `toolCall.args.questions` onto Jax OS's question payload shape."""
+    raw = args.get("questions") if isinstance(args, dict) else None
+    if not isinstance(raw, list) or not raw:
+        return None
+    questions = []
+    for q in raw:
+        if not isinstance(q, dict):
+            return None
+        text = q.get("question")
+        if not isinstance(text, str) or not text:
+            return None
+        options = q.get("options")
+        if not isinstance(options, list) or not options:
+            return None
+        mapped = []
+        for opt in options:
+            if isinstance(opt, str):
+                if not opt:
+                    return None
+                mapped.append({"label": opt})
+            elif isinstance(opt, dict):
+                label = opt.get("label")
+                if not isinstance(label, str) or not label:
+                    return None
+                entry = {"label": label}
+                description = opt.get("description")
+                if isinstance(description, str) and description:
+                    entry["description"] = description
+                mapped.append(entry)
+            else:
+                return None
+        question = {"question": text, "options": mapped}
+        if q.get("is_multi_select") is True:
+            question["multiSelect"] = True
+        questions.append(question)
+    return questions
+
+
 def merge_head_sha(branch, cwd, run=run_command):
     """Branch head observed at Stop time (audit only); None on any failure."""
     if branch.startswith("-"):
@@ -322,6 +467,40 @@ def event_from_input(mode, project, pane, session, payload, run=run_command):
     harness_session = payload.get("session_id")
     if isinstance(harness_session, str) and 0 < len(harness_session) <= 128:
         base["harness_session"] = harness_session
+    if mode in AGY_MODES:
+        conversation_id = payload.get("conversationId")
+        if isinstance(conversation_id, str) and UUID_RE.fullmatch(conversation_id):
+            base["harness_session"] = conversation_id
+        tool_call = payload.get("toolCall")
+        tool_call = tool_call if isinstance(tool_call, dict) else {}
+        tool_use_id = tool_call.get("id")
+        tool_name = tool_call.get("name")
+        if mode == "agy-pretool":
+            if tool_name != "ask_question" or not isinstance(tool_use_id, str) or not tool_use_id:
+                return None
+            questions = _agy_questions(tool_call.get("args"))
+            if questions is None:
+                return None
+            return {**base, "type": "question", "source": "deterministic", "emitter": "agy-pretool",
+                    "payload": {"tool_use_id": tool_use_id, "questions": questions}}
+        if mode == "agy-posttool":
+            if tool_name != "ask_question" or not isinstance(tool_use_id, str) or not tool_use_id:
+                return None
+            return {**base, "type": "question-resolved", "source": "deterministic", "emitter": "agy-posttool",
+                    "payload": {"tool_use_id": tool_use_id}}
+        if mode == "agy-toolused":
+            if tool_name == "ask_question" or not isinstance(tool_name, str) or not tool_name:
+                return None
+            return {**base, "type": "tool-used", "source": "deterministic", "emitter": "agy-toolused",
+                    "payload": {"tool": tool_name[:TOOL_NAME_MAX]}}
+        if mode == "agy-userprompt":
+            return {**base, "type": "turn-started", "source": "deterministic", "emitter": "agy-userprompt", "payload": {}}
+        if mode == "agy-stop":
+            text = _agy_last_assistant_text(payload.get("transcriptPath"))
+            stop_input = {**payload, "last_assistant_message": text}
+            event_payload, source = stop_payload(mode, stop_input, run)
+            return {**base, "type": "turn-stopped", "source": source, "emitter": "agy-stop", "payload": event_payload}
+        return None
     if mode == "claude-pretool":
         if payload.get("tool_name") != "AskUserQuestion":
             return None
@@ -599,6 +778,19 @@ def _watch_for_answer(session_dir, event_id):
 
 def main(argv=None, stdin=None, run=run_command, post=post_json):
     argv = sys.argv[1:] if argv is None else list(argv)
+    mode = argv[0] if argv and argv[0] in MODES else None
+    if mode in AGY_MODES:
+        # Antigravity's hooks.md contract: a hook that exits 0 MUST print a JSON object. Every
+        # path -- including oneshot, missing TMUX, bad conversationId or a skipped re-invocation
+        # -- prints "{}" exactly once.
+        try:
+            return _main_inner(argv, stdin, run, post)
+        finally:
+            print("{}")
+    return _main_inner(argv, stdin, run, post)
+
+
+def _main_inner(argv, stdin, run, post):
     stdin = sys.stdin if stdin is None else stdin
     if _truthy(os.environ.get("JAXFLOW_ONESHOT")):
         return 0  # §4.8: checked first, before any other gate — silent, no stderr line
@@ -631,6 +823,39 @@ def main(argv=None, stdin=None, run=run_command, post=post_json):
             if mode in TOOLUSED_MODES and not claim_tool_bucket(session_id):
                 return 0  # lost this bucket's claim — skip silently (subagent modes never throttle)
             post(EVENTS_URL, event)
+            return 0
+        if mode in AGY_MODES:
+            # Same pane-bound model as Claude, plus the conversation UUID as identity. The
+            # conversationId is the ONLY harness identity: never cwd, never a fallback.
+            pane = os.environ.get("TMUX_PANE")
+            conversation_id = payload.get("conversationId")
+            if not os.environ.get("TMUX") or not pane:
+                return 0
+            if not isinstance(conversation_id, str) or not UUID_RE.fullmatch(conversation_id):
+                return 0
+            if mode == "agy-userprompt":
+                invocation = payload.get("invocationNum")
+                if invocation is not None and invocation != 1:
+                    return 0  # mid-turn tool-loop re-invocation: not a new turn
+            session, tmux_incarnation = _resolve_identity(pane, run)
+            event = event_from_input(mode, project, pane, session, payload, run=run)
+            if event is None:
+                return 0
+            if mode in TOOLUSED_MODES and not claim_tool_bucket(pane):
+                return 0
+            if tmux_incarnation:
+                event["tmux_incarnation"] = tmux_incarnation
+            if session and mode in ("agy-userprompt", "agy-stop"):
+                try:
+                    post(SESSIONS_URL, {
+                        "project": project, "session": session, "pane": pane,
+                        "role": event["role"], "tmux_incarnation": tmux_incarnation,
+                    })
+                except Exception:
+                    pass
+            post(EVENTS_URL, event)
+            if mode == "agy-stop" and "message_tail" in event["payload"]:
+                _kick_classifier()
             return 0
         # Claude keeps its current pane requirement: no pane environment, no event.
         pane = os.environ.get("TMUX_PANE")

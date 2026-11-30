@@ -1614,3 +1614,216 @@ def test_hook_sessions_failure_still_posts_event():
     assert _drive_claude("claude-userprompt", {"prompt": "hi"}, post) == 0
     assert [url for url, _ in posts] == [hook.EVENTS_URL]  # sessions POST raised; event still posted
     assert posts[0][1]["type"] == "turn-started"
+
+
+# ---- Antigravity (agy) lifecycle hooks ---------------------------------------
+
+_AGY = "01234567-89ab-4cde-8f01-23456789abcd"
+
+
+def _agy_env(**extra):
+    env = {"TMUX": "1", "TMUX_PANE": "%9", "JAXFLOW_NO_CLASSIFY_KICK": "1"}
+    env.update(extra)
+    return env
+
+
+def _agy_payload(**extra):
+    return {"cwd": "/home/user/repos/jax-os", "conversationId": _AGY, **extra}
+
+
+def test_agy_userprompt_emits_turn_started_registers_session_and_prints_empty_json(capsys):
+    posts, post = _collect_posts()
+    raw = json.dumps(_agy_payload(invocationNum=1, lastUserInput="hi"))
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        assert hook.main(["agy-userprompt"], stdin=io.StringIO(raw), run=_run_identity(session="jax-jax-os-lead"), post=post) == 0
+    assert capsys.readouterr().out.strip() == "{}"
+    assert [url for url, _ in posts] == [hook.SESSIONS_URL, hook.EVENTS_URL]
+    assert posts[0][1] == {"project": "jax-os", "session": "jax-jax-os-lead", "pane": "%9",
+                           "role": "lead", "tmux_incarnation": "234790:1787586213"}
+    event = posts[1][1]
+    assert event["type"] == "turn-started" and event["emitter"] == "agy-userprompt"
+    assert event["harness_session"] == _AGY
+    assert event["payload"] == {}
+    assert "hi" not in json.dumps(event)
+
+
+def test_agy_userprompt_skips_mid_turn_reinvocations_but_still_prints_empty_json(capsys):
+    posts, post = _collect_posts()
+    raw = json.dumps(_agy_payload(invocationNum=2, lastUserInput="hi"))
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        assert hook.main(["agy-userprompt"], stdin=io.StringIO(raw), run=_run_identity(), post=post) == 0
+    assert posts == []
+    assert capsys.readouterr().out.strip() == "{}"
+
+
+def test_agy_pretool_and_posttool_map_ask_question_to_the_jax_os_shape(capsys):
+    raw = json.dumps(_agy_payload(toolCall={
+        "id": "tc_1", "name": "ask_question",
+        "args": {"questions": [{"question": "Merge?", "options": [{"label": "Yes"}], "is_multi_select": False}]},
+    }))
+    posts, post = _collect_posts()
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        hook.main(["agy-pretool"], stdin=io.StringIO(raw), run=_run_identity(), post=post)
+    assert capsys.readouterr().out.strip() == "{}"
+    event = posts[-1][1]
+    assert event["type"] == "question" and event["emitter"] == "agy-pretool"
+    assert event["payload"] == {"tool_use_id": "tc_1", "questions": [{"question": "Merge?", "options": [{"label": "Yes"}]}]}
+    assert event["harness_session"] == _AGY
+
+    posts.clear()
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        hook.main(["agy-posttool"], stdin=io.StringIO(raw), run=_run_identity(), post=post)
+    assert posts[-1][1]["type"] == "question-resolved"
+    assert posts[-1][1]["payload"] == {"tool_use_id": "tc_1"}
+
+
+def test_agy_toolused_posts_the_tool_name_only_and_skips_ask_question(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(hook, "THROTTLE_ROOT", tmp_path / "throttle")
+    posts, post = _collect_posts()
+    raw = json.dumps(_agy_payload(toolCall={"id": "tc_2", "name": "run_command", "args": {"command": "cat /home/user/.env"}}))
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        hook.main(["agy-toolused"], stdin=io.StringIO(raw), run=_run_identity(), post=post)
+    assert capsys.readouterr().out.strip() == "{}"
+    event = posts[-1][1]
+    assert event["type"] == "tool-used" and event["emitter"] == "agy-toolused"
+    assert event["payload"] == {"tool": "run_command"}
+    assert "/home/user/.env" not in json.dumps(event)
+
+    posts.clear()
+    ask = json.dumps(_agy_payload(toolCall={"id": "tc_3", "name": "ask_question", "args": {"questions": []}}))
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        hook.main(["agy-toolused"], stdin=io.StringIO(ask), run=_run_identity(), post=post)
+    assert posts == []
+    assert capsys.readouterr().out.strip() == "{}"
+
+
+def _agy_brain(tmp_path, entries, name="transcript.jsonl"):
+    brain = tmp_path / "brain"
+    log_dir = brain / _AGY / ".system_generated" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    path = log_dir / name
+    if entries is not None:
+        path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    return brain, path
+
+
+def test_agy_stop_reads_the_transcript_turn_classifies_and_never_arms(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(hook, "CALLBACKS_ROOT", tmp_path / ".jax-os" / "callbacks")
+    kicks = []
+    monkeypatch.setattr(hook, "_kick_classifier", lambda: kicks.append(1))
+    brain, transcript = _agy_brain(tmp_path, [
+        {"type": "user", "content": "go"},
+        {"type": "assistant", "content": "Posso mergear `feat/x` em `main`?"},
+    ])
+    monkeypatch.setattr(hook, "AGY_BRAIN_ROOT", brain)
+    posts, post = _collect_posts()
+    raw = json.dumps(_agy_payload(transcriptPath=str(transcript)))
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        assert hook.main(["agy-stop"], stdin=io.StringIO(raw), run=_run_identity(session="jax-jax-os-lead"), post=post) == 0
+    assert capsys.readouterr().out.strip() == "{}"
+    assert [url for url, _ in posts] == [hook.SESSIONS_URL, hook.EVENTS_URL]
+    event = posts[-1][1]
+    assert event["type"] == "turn-stopped" and event["emitter"] == "agy-stop"
+    assert event["harness_session"] == _AGY
+    assert event["payload"]["capsule_rule"] == "merge-question"
+    assert event["payload"]["merge_branch"] == "feat/x"
+    assert kicks == []
+    assert not hook.CALLBACKS_ROOT.exists()
+
+
+def test_agy_stop_kicks_the_classifier_on_an_untagged_tail(tmp_path, monkeypatch, capsys):
+    kicks = []
+    monkeypatch.setattr(hook, "_kick_classifier", lambda: kicks.append(1))
+    brain, transcript = _agy_brain(tmp_path, [
+        {"type": "user", "content": "go"},
+        {"type": "assistant", "content": "working on it"},
+    ])
+    monkeypatch.setattr(hook, "AGY_BRAIN_ROOT", brain)
+    posts, post = _collect_posts()
+    raw = json.dumps(_agy_payload(transcriptPath=str(transcript)))
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        hook.main(["agy-stop"], stdin=io.StringIO(raw), run=_run_identity(), post=post)
+    assert capsys.readouterr().out.strip() == "{}"
+    assert posts[-1][1]["payload"] == {"message_tail": "working on it", "merge_ask": 0}
+    assert kicks == [1]
+
+
+def test_agy_stop_never_resurrects_an_earlier_turn_after_an_interrupted_new_prompt(tmp_path, monkeypatch):
+    brain, transcript = _agy_brain(tmp_path, [
+        {"type": "user", "content": "old prompt"},
+        {"type": "assistant", "content": "Posso mergear `old/branch` em `main`?"},
+        {"type": "user", "content": "new prompt with no answer yet"},
+    ])
+    monkeypatch.setattr(hook, "AGY_BRAIN_ROOT", brain)
+    assert hook._agy_last_assistant_text(str(transcript)) is None
+    posts, post = _collect_posts()
+    raw = json.dumps(_agy_payload(transcriptPath=str(transcript)))
+    with patch.dict(os.environ, _agy_env(), clear=True):
+        hook.main(["agy-stop"], stdin=io.StringIO(raw), run=_run_identity(), post=post)
+    assert posts[-1][1]["payload"] == {}
+
+
+def test_agy_transcript_malformed_line_or_truncation_returns_none(tmp_path):
+    brain, transcript = _agy_brain(tmp_path, None)
+    transcript.write_text(
+        json.dumps({"type": "user", "content": "go"}) + "\n"
+        + '{"type":"assistant","content":"Posso mergear `x` em `main`?"' + "\n",
+        encoding="utf-8",
+    )
+    assert hook._agy_last_assistant_text(str(transcript), brain_root=brain) is None
+
+
+def test_agy_transcript_containment_rejects_outside_symlinked_and_non_regular_paths(tmp_path):
+    brain = tmp_path / "brain"
+    (brain / _AGY).mkdir(parents=True)
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text(json.dumps({"type": "assistant", "content": "Posso mergear `x` em `main`?"}) + "\n", encoding="utf-8")
+    assert hook._agy_last_assistant_text(str(outside), brain_root=brain) is None
+    assert hook._agy_last_assistant_text("/etc/passwd", brain_root=brain) is None
+    assert hook._agy_last_assistant_text("relative/transcript.jsonl", brain_root=brain) is None
+    assert hook._agy_last_assistant_text(str(brain / _AGY / ".." / ".." / "outside.jsonl"), brain_root=brain) is None
+
+    # symlinked ancestor directory escaping the trusted root
+    escape_dir = brain / "escaped"
+    escape_dir.symlink_to(tmp_path)
+    assert hook._agy_last_assistant_text(str(escape_dir / "outside.jsonl"), brain_root=brain) is None
+
+    # symlinked transcript file
+    link = brain / _AGY / "transcript.jsonl"
+    link.symlink_to(outside)
+    assert hook._agy_last_assistant_text(str(link), brain_root=brain) is None
+
+    # contained FIFO: refused without blocking
+    fifo = brain / _AGY / "fifo"
+    os.mkfifo(fifo)
+    assert hook._agy_last_assistant_text(str(fifo), brain_root=brain) is None
+
+
+@pytest.mark.parametrize("env,conversation_id", [
+    ({}, _AGY),
+    ({"TMUX": "1"}, _AGY),
+    (_agy_env(), None),
+    (_agy_env(), ""),
+    (_agy_env(), "not-a-uuid"),
+    (_agy_env(), _AGY.upper()),
+])
+def test_agy_modes_refuse_missing_pane_or_noncanonical_conversation_id_but_print_empty_json(
+    capsys, env, conversation_id,
+):
+    posts, post = _collect_posts()
+    payload = {"cwd": "/home/user/repos/jax-os"}
+    if conversation_id is not None:
+        payload["conversationId"] = conversation_id
+    with patch.dict(os.environ, env, clear=True):
+        assert hook.main(["agy-userprompt"], stdin=io.StringIO(json.dumps(payload)), run=_run_identity(), post=post) == 0
+    assert posts == []
+    assert capsys.readouterr().out.strip() == "{}"
+
+
+def test_agy_oneshot_suppression_still_prints_empty_json(capsys):
+    posts, post = _collect_posts()
+    raw = json.dumps(_agy_payload())
+    with patch.dict(os.environ, {"JAXFLOW_ONESHOT": "1", "TMUX": "1", "TMUX_PANE": "%9"}, clear=True):
+        assert hook.main(["agy-stop"], stdin=io.StringIO(raw), run=_run_identity(), post=post) == 0
+    assert posts == []
+    assert capsys.readouterr().out.strip() == "{}"
