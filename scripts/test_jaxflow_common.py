@@ -89,6 +89,42 @@ def test_resolve_caller_from_env_and_from_flag():
     assert jaxflow_common.resolve_caller({"CLAUDECODE": "1", "CODEX_THREAD_ID": "1"}, "codex") == "codex"
 
 
+def test_resolve_caller_recognizes_antigravity():
+    assert jaxflow_common.resolve_caller({"ANTIGRAVITY_AGENT": "1"}, None) == "agy"
+    assert jaxflow_common.resolve_caller({"ANTIGRAVITY_CONVERSATION_ID": "01234567-89ab-4cde-8f01-23456789abcd"}, None) == "agy"
+    for bad_env in (
+        {"ANTIGRAVITY_AGENT": "1", "CLAUDECODE": "1"},
+        {"ANTIGRAVITY_CONVERSATION_ID": "x", "CODEX_THREAD_ID": "1"},
+        {"ANTIGRAVITY_AGENT": "1", "CLAUDECODE": "1", "CODEX_THREAD_ID": "1"},
+    ):
+        try:
+            jaxflow_common.resolve_caller(bad_env, None)
+        except ji.Refusal as exc:
+            assert exc.code == "caller-unknown"
+        else:
+            raise AssertionError("caller-unknown not raised")
+    assert jaxflow_common.resolve_caller(
+        {"ANTIGRAVITY_AGENT": "1", "CLAUDECODE": "1"}, "agy") == "agy"
+
+
+def test_require_caller_session_agy_requires_a_valid_uuid():
+    uuid = "01234567-89ab-4cde-8f01-23456789abcd"
+    assert jaxflow_common._require_caller_session({"ANTIGRAVITY_CONVERSATION_ID": uuid}, "agy") == uuid
+    for env in ({}, {"ANTIGRAVITY_CONVERSATION_ID": ""}):
+        try:
+            jaxflow_common._require_caller_session(env, "agy")
+        except ji.Refusal as exc:
+            assert exc.code == "caller-session-missing"
+        else:
+            raise AssertionError("caller-session-missing not raised")
+    try:
+        jaxflow_common._require_caller_session({"ANTIGRAVITY_CONVERSATION_ID": "not-a-uuid"}, "agy")
+    except ji.Refusal as exc:
+        assert exc.code == "caller-session-invalid"
+    else:
+        raise AssertionError("caller-session-invalid not raised")
+
+
 # ---- caller-session-missing (acceptance smoke 2026-09-06, fix 4) ----
 
 def test_dispatch_refuses_caller_session_missing_before_manifest_and_post(capsys, monkeypatch):

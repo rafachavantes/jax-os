@@ -14,7 +14,7 @@ import jaxflow_env as jenv
 LOCALES = {"en-US", "pt-BR"}
 ROOT_KEYS = {"ownerName", "locale", "reposRoot", "vaultPath", "monitoredUnits", "integrations"}
 MONITORED_KEYS = {"user", "system"}
-AGENT_KEYS = ("claude", "codex", "opencode")
+AGENT_KEYS = ("claude", "codex", "opencode", "agy")
 # legacy key, accepted on READ only and mapped into `agents`; never written back.
 LEGACY_SUBSCRIPTION_KEYS = ("claude", "codex", "opencodeGo")
 BOOL_INTEGRATION_KEYS = ("linear", "ttyd", "webhook", "classifier", "github", "vault")
@@ -54,7 +54,7 @@ def _default_settings():
         "monitoredUnits": {"user": [], "system": []},
         "integrations": {
             "linear": False, "ttyd": False, "webhook": False,
-            "agents": {"claude": False, "codex": False, "opencode": False},
+            "agents": {"claude": False, "codex": False, "opencode": False, "agy": False},
             "classifier": False, "github": False, "vault": False,
         },
     }
@@ -98,8 +98,8 @@ def _parse_agents(integrations):
         return _parse_bool_object(integrations["agents"], AGENT_KEYS)
     if "subscriptions" in integrations:
         s = _parse_bool_object(integrations["subscriptions"], LEGACY_SUBSCRIPTION_KEYS)
-        return {"claude": s["claude"], "codex": s["codex"], "opencode": s["opencodeGo"]}
-    return {"claude": False, "codex": False, "opencode": False}
+        return {"claude": s["claude"], "codex": s["codex"], "opencode": s["opencodeGo"], "agy": False}
+    return {"claude": False, "codex": False, "opencode": False, "agy": False}
 
 
 def _parse_integrations(v):

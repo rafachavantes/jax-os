@@ -73,6 +73,7 @@ _RUN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 _CALLER_SESSION_VAR = {
     "claude": "CLAUDE_CODE_SESSION_ID",
     "codex": "CODEX_THREAD_ID",
+    "agy": "ANTIGRAVITY_CONVERSATION_ID",
     # Phase 2 (Mission Control B, spec §8): the dashboard is a third caller with no interactive
     # session -- the route sets this to the constant "jaxos"; the value only has to be non-empty.
     "jaxos": "JAXOS_CALLER_SESSION",
@@ -188,12 +189,13 @@ def slugify_project(basename: str) -> str:
 def resolve_caller(env, from_flag):
     if from_flag:
         return from_flag
-    has_claude = bool(env.get("CLAUDECODE"))
-    has_codex = bool(env.get("CODEX_THREAD_ID"))
-    if has_claude and not has_codex:
-        return "claude"
-    if has_codex and not has_claude:
-        return "codex"
+    present = [caller for caller, detected in (
+        ("claude", bool(env.get("CLAUDECODE"))),
+        ("codex", bool(env.get("CODEX_THREAD_ID"))),
+        ("agy", bool(env.get("ANTIGRAVITY_AGENT") or env.get("ANTIGRAVITY_CONVERSATION_ID"))),
+    ) if detected]
+    if len(present) == 1:
+        return present[0]
     raise Refusal("caller-unknown")
 
 
@@ -206,6 +208,8 @@ def _require_caller_session(env, caller):
     session = env.get(var)
     if not session:
         raise _refuse("caller-session-missing", f"hint: set {var}")
+    if caller == "agy" and not UUID_RE.fullmatch(session):
+        raise _refuse("caller-session-invalid", f"hint: {var} must be a UUID")
     return session
 
 

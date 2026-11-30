@@ -21,10 +21,10 @@ _MODEL_DEFAULTS_PATH = Path(__file__).resolve().parents[1] / "workflow" / "fixtu
 _MODEL_DEFAULTS = json.loads(_MODEL_DEFAULTS_PATH.read_text(encoding="utf-8"))
 # Caller-routing logic (opposite runtime), not duplicated data -- stays hand-written, times the
 # fixture's bare reviewer models (spec: "One source of model defaults").
-_OPPOSITE_RUNTIME = {"claude": "codex", "codex": "claude", "jaxos": "codex"}
+_OPPOSITE_RUNTIME = {"claude": "codex", "codex": "claude", "agy": "codex", "jaxos": "codex"}
 # when the opposite reviewer agent is off, review on the OTHER reviewer runtime
 # (a review is already a fresh sealed session, so the same agent is still a cold reviewer).
-_FALLBACK_RUNTIME = {"claude": "claude", "codex": "codex", "jaxos": "claude"}
+_FALLBACK_RUNTIME = {"claude": "claude", "codex": "codex", "agy": "claude", "jaxos": "claude"}
 
 
 def reviewer_fallback(caller, runtime):
