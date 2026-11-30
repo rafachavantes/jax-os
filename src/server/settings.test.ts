@@ -29,14 +29,14 @@ const EXPECTED: GeneralSettings = {
   monitoredUnits: { user: ["example.service"], system: ["tailscaled.service"] },
   integrations: {
     linear: true, ttyd: false, webhook: true,
-    agents: { claude: true, codex: false, opencode: false },
+    agents: { claude: true, codex: false, opencode: false, agy: false },
     classifier: true, github: false, vault: false,
   },
 };
 
 const EXPECTED_V2: GeneralSettings = {
   ...EXPECTED,
-  integrations: { ...EXPECTED.integrations, agents: { claude: true, codex: true, opencode: false } },
+  integrations: { ...EXPECTED.integrations, agents: { claude: true, codex: true, opencode: false, agy: false } },
 };
 
 describe("parseSettings (spec schema table + Object handling + Error behaviour)", () => {
@@ -59,7 +59,7 @@ describe("parseSettings (spec schema table + Object handling + Error behaviour)"
       monitoredUnits: { user: [], system: [] },
       integrations: {
         linear: false, ttyd: false, webhook: false,
-        agents: { claude: false, codex: false, opencode: false },
+        agents: { claude: false, codex: false, opencode: false, agy: false },
         classifier: false, github: false, vault: false,
       },
     });
@@ -105,7 +105,7 @@ describe("parseSettings (spec schema table + Object handling + Error behaviour)"
 
   it("legacy opencodeGo maps to agents.opencode; claude/codex map by name", () => {
     const r = parseSettings({ integrations: { subscriptions: { opencodeGo: true } } });
-    expect(r.ok && r.data.integrations.agents).toEqual({ claude: false, codex: false, opencode: true });
+    expect(r.ok && r.data.integrations.agents).toEqual({ claude: false, codex: false, opencode: true, agy: false });
   });
 
   it("both keys present: agents wins and subscriptions is ignored", () => {
@@ -113,12 +113,17 @@ describe("parseSettings (spec schema table + Object handling + Error behaviour)"
       agents: { codex: true },
       subscriptions: { claude: true, codex: false, opencodeGo: true },
     } });
-    expect(r.ok && r.data.integrations.agents).toEqual({ claude: false, codex: true, opencode: false });
+    expect(r.ok && r.data.integrations.agents).toEqual({ claude: false, codex: true, opencode: false, agy: false });
   });
 
   it("each agent key defaults to false independently", () => {
     const r = parseSettings({ integrations: { agents: { claude: true } } });
-    expect(r.ok && r.data.integrations.agents).toEqual({ claude: true, codex: false, opencode: false });
+    expect(r.ok && r.data.integrations.agents).toEqual({ claude: true, codex: false, opencode: false, agy: false });
+  });
+
+  it("a stored agents object without agy (legacy settings.json) defaults it to false", () => {
+    const r = parseSettings({ integrations: { agents: { claude: true, codex: false, opencode: false } } });
+    expect(r.ok && r.data.integrations.agents).toEqual({ claude: true, codex: false, opencode: false, agy: false });
   });
 });
 
@@ -255,9 +260,9 @@ describe("seedAgentsIfFirstRun", () => {
   it("absent file: writes exactly the agents found, one audit row, returns true", () => {
     const path = join(mkdtempSync(join(tmpdir(), "gs-")), "settings.json");
     const db = openDb(":memory:");
-    expect(seedAgentsIfFirstRun(db, has(["claude", "opencode"]), path)).toBe(true);
+    expect(seedAgentsIfFirstRun(db, has(["claude", "opencode", "agy"]), path)).toBe(true);
     const r = readGeneralSettings(path);
-    expect(r.ok && r.data.integrations.agents).toEqual({ claude: true, codex: false, opencode: true });
+    expect(r.ok && r.data.integrations.agents).toEqual({ claude: true, codex: false, opencode: true, agy: true });
     expect(auditRows(db)).toHaveLength(1);
     db.close();
   });
@@ -299,7 +304,7 @@ describe("seedAgentsIfFirstRun", () => {
     const fs = { mkdirSync, writeFileSync, renameSync: (a: string, b: string) => { renameSync(a, b); db.close(); } };
     expect(() => seedAgentsIfFirstRun(db, has(["codex"]), path, fs)).toThrow(SettingsAuditFailedError);
     const r = readGeneralSettings(path);
-    expect(r.ok && r.data.integrations.agents).toEqual({ claude: false, codex: true, opencode: false });
+    expect(r.ok && r.data.integrations.agents).toEqual({ claude: false, codex: true, opencode: false, agy: false });
   });
 });
 
@@ -328,19 +333,24 @@ describe("M5 raw settings presence (Task 1)", () => {
       },
     });
     expect(presence.linear).toBe(true);
-    expect(presence.agents).toEqual({ claude: false, codex: true, opencode: false });
+    expect(presence.agents).toEqual({ claude: false, codex: true, opencode: false, agy: false });
     expect(presence.ttyd).toBe(false);
     expect(presence.github).toBe(false);
 
     const legacy = settingsKeyPresence({ integrations: { subscriptions: { claude: false, opencodeGo: true } } });
-    expect(legacy.agents).toEqual({ claude: true, codex: false, opencode: true });
+    expect(legacy.agents).toEqual({ claude: true, codex: false, opencode: true, agy: false });
+  });
+
+  it("settingsKeyPresence reports agents.agy when the key is explicit", () => {
+    const presence = settingsKeyPresence({ integrations: { agents: { agy: false } } });
+    expect(presence.agents.agy).toBe(true);
   });
 
   it("settingsKeyPresence treats absent/unknown raw shapes as all-default, never malformed", () => {
     const none = {
       linear: false, ttyd: false, webhook: false,
       classifier: false, github: false, vault: false,
-      agents: { claude: false, codex: false, opencode: false },
+      agents: { claude: false, codex: false, opencode: false, agy: false },
     };
     expect(settingsKeyPresence(undefined)).toEqual(none);
     expect(settingsKeyPresence("nope")).toEqual(none);

@@ -25,7 +25,7 @@ import { collectWorkloads, createIdentityReader, readProcStat, type WorkloadsSec
 
 export const COMPONENT_IDS = [
   "database", "projects", "tmux", "ttyd", "github", "linear",
-  "claude", "codex", "opencode", "metrics", "host-probes", "env-file",
+  "claude", "codex", "opencode", "agy", "metrics", "host-probes", "env-file",
 ] as const;
 export type ComponentId = (typeof COMPONENT_IDS)[number];
 
@@ -204,7 +204,7 @@ export type ComponentFacts = {
     ro: { base: string | null; reachable: boolean | null };
     rw: { base: string | null; reachable: boolean | null };
   };
-  clis: { claude: CliState; codex: CliState; opencode: CliState };
+  clis: { claude: CliState; codex: CliState; opencode: CliState; agy: CliState };
   githubCli: CliState;
   linearCredential: boolean;
   metrics: MetricsFacts;
@@ -325,6 +325,8 @@ export function buildComponents(facts: ComponentFacts): ComponentResult[] {
       cliResult("codex", facts.clis.codex, "cli-present")),
     integration("opencode", integrations?.agents.opencode ?? false, explicit?.agents.opencode ?? false, () =>
       cliResult("opencode", facts.clis.opencode, "cli-present")),
+    integration("agy", integrations?.agents.agy ?? false, explicit?.agents.agy ?? false, () =>
+      cliResult("agy", facts.clis.agy, "cli-present")),
     metrics,
     probes,
     envFile,
@@ -519,10 +521,11 @@ export function createEnvironmentRuntime(deps: EnvironmentDeps): EnvironmentRunt
     const panesObs = await observe("tmux", 5_000, 5_000, () => deps.listPanes());
     const dbObs = await observe("own-db", 5 * 60_000, 200, () => successfulOwnDb());
     const metricObs = await observe("own-db-metric", 5_000, 200, () => successfulOwnDb());
-    const [claude, codex, opencode, gh] = await Promise.all([
+    const [claude, codex, opencode, agy, gh] = await Promise.all([
       observe("cli:claude", 30_000, CLI_CHECK_TIMEOUT_MS, () => deps.cli("claude")),
       observe("cli:codex", 30_000, CLI_CHECK_TIMEOUT_MS, () => deps.cli("codex")),
       observe("cli:opencode", 30_000, CLI_CHECK_TIMEOUT_MS, () => deps.cli("opencode")),
+      observe("cli:agy", 30_000, CLI_CHECK_TIMEOUT_MS, () => deps.cli("agy")),
       observe("cli:gh", 30_000, CLI_CHECK_TIMEOUT_MS, () => deps.cli("gh")),
     ]);
 
@@ -582,6 +585,7 @@ export function createEnvironmentRuntime(deps: EnvironmentDeps): EnvironmentRunt
         claude: claude.ok ? claude.value : "unknown",
         codex: codex.ok ? codex.value : "unknown",
         opencode: opencode.ok ? opencode.value : "unknown",
+        agy: agy.ok ? agy.value : "unknown",
       },
       githubCli: gh.ok ? gh.value : "unknown",
       linearCredential: deps.linearCredential(),
@@ -598,6 +602,7 @@ export function createEnvironmentRuntime(deps: EnvironmentDeps): EnvironmentRunt
       claude: claude.observedAt,
       codex: codex.observedAt,
       opencode: opencode.observedAt,
+      agy: agy.observedAt,
       github: gh.observedAt,
       "host-probes": nowMs,
     };
@@ -752,7 +757,7 @@ async function boundedHttpOk(url: string): Promise<boolean> {
 export const MAX_PATH_SEGMENTS = 32;
 export const CLI_CHECK_TIMEOUT_MS = 200;
 
-const CLI_NAMES = ["claude", "codex", "opencode", "gh"] as const;
+const CLI_NAMES = ["claude", "codex", "opencode", "agy", "gh"] as const;
 export type CliName = (typeof CLI_NAMES)[number];
 
 export type CliFs = {
@@ -797,6 +802,7 @@ export async function probeCliPresence(
   if (dirs.length > MAX_PATH_SEGMENTS) return "unknown";
   const candidates = dirs.map((dir) => join(dir, name));
   if (name === "opencode") candidates.push(join(env.HOME || homedir(), ".opencode", "bin", "opencode"));
+  if (name === "agy") candidates.push(join(env.HOME || homedir(), ".local", "bin", "agy"));
   let inconclusive = false;
   for (const candidate of candidates) {
     try {

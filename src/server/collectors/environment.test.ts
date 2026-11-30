@@ -3,7 +3,7 @@ import { parseSettings, settingsKeyPresence, type GeneralSettings } from "../set
 import { createPackageObservationReader, type PackageObservation, type PackageRow } from "./alerts";
 import {
   buildComponents, buildPackageSection, capacityFromStatfs, createEnvironmentRuntime, createSourceObserver,
-  decodeMountField, loopbackBase, MAX_PATH_SEGMENTS, parseMountInfo, probeCliPresence, readBoundedText,
+  COMPONENT_IDS, decodeMountField, loopbackBase, MAX_PATH_SEGMENTS, parseMountInfo, probeCliPresence, readBoundedText,
   selectMount, systemEnvironmentDeps, type ComponentFacts, type EnvironmentDeps,
 } from "./environment";
 
@@ -19,7 +19,7 @@ function facts(over: Partial<ComponentFacts> = {}): ComponentFacts {
     projects: "ok",
     tmux: "ok",
     ttyd: { roConfigured: false, rwConfigured: false, ro: { base: null, reachable: null }, rw: { base: null, reachable: null } },
-    clis: { claude: "missing", codex: "missing", opencode: "missing" },
+    clis: { claude: "missing", codex: "missing", opencode: "missing", agy: "missing" },
     githubCli: "missing",
     linearCredential: false,
     metrics: { state: "ok", latest: new Date(NOW).toISOString() },
@@ -38,7 +38,7 @@ const ENABLED: GeneralSettings = {
   integrations: {
     ...DEFAULTS.integrations,
     ttyd: true, github: true, linear: true,
-    agents: { claude: true, codex: true, opencode: true },
+    agents: { claude: true, codex: true, opencode: true, agy: true },
   },
 };
 
@@ -48,10 +48,10 @@ describe("buildComponents — explainable state matrix (AC2)", () => {
       settings: { ok: true, data: ENABLED },
       presence: settingsKeyPresence({ integrations: {
         ttyd: true, github: true, linear: true,
-        agents: { claude: true, codex: true, opencode: true },
+        agents: { claude: true, codex: true, opencode: true, agy: true },
       } }),
       ttyd: { roConfigured: true, rwConfigured: true, ro: { base: "http://127.0.0.1:10000", reachable: true }, rw: { base: "http://127.0.0.1:10000", reachable: true } },
-      clis: { claude: "present", codex: "present", opencode: "present" },
+      clis: { claude: "present", codex: "present", opencode: "present", agy: "present" },
       githubCli: "present",
       linearCredential: true,
     }));
@@ -92,7 +92,7 @@ describe("buildComponents — explainable state matrix (AC2)", () => {
       roConfigured: false, rwConfigured: false,
       ro: { base: null, reachable: null }, rw: { base: null, reachable: null },
     },
-      clis: { claude: "missing", codex: "missing", opencode: "missing" },
+      clis: { claude: "missing", codex: "missing", opencode: "missing", agy: "missing" },
       githubCli: "missing",
       linearCredential: false,
       tmux: "failed",
@@ -115,11 +115,11 @@ describe("buildComponents — explainable state matrix (AC2)", () => {
   it("a permission/budget-inconclusive CLI probe is unknown, never missing", () => {
     const list = buildComponents(facts({
       settings: { ok: true, data: ENABLED },
-      presence: settingsKeyPresence({ integrations: { agents: { claude: true, codex: true, opencode: true }, github: true } }),
-      clis: { claude: "unknown", codex: "unknown", opencode: "unknown" },
+      presence: settingsKeyPresence({ integrations: { agents: { claude: true, codex: true, opencode: true, agy: true }, github: true } }),
+      clis: { claude: "unknown", codex: "unknown", opencode: "unknown", agy: "unknown" },
       githubCli: "unknown",
     }));
-    for (const id of ["claude", "codex", "opencode", "github"]) {
+    for (const id of ["claude", "codex", "opencode", "agy", "github"]) {
       expect(byId(list, id)).toMatchObject({ state: "unknown", detail: "cli-unverified" });
     }
   });
@@ -758,6 +758,44 @@ describe("fixed probe budgets and CLI presence (M5 Task 1)", () => {
     expect(await probeCliPresence("claude", { PATH: dirs, NODE_ENV: "test" }, { stat: async () => ({ isFile: () => true }), access: async () => {} })).toBe("unknown");
   });
 
+  it("probes agy on PATH and through its ~/.local/bin fallback", async () => {
+    expect(COMPONENT_IDS).toContain("agy");
+    const onPath = {
+      stat: vi.fn(async (path: string) => ({ isFile: () => path === "/a/agy" })),
+      access: async () => {},
+    };
+    expect(await probeCliPresence("agy", { PATH: "/a", NODE_ENV: "test" }, onPath)).toBe("present");
+    const fallback = {
+      stat: vi.fn(async (path: string) => ({ isFile: () => path === "/home/x/.local/bin/agy" })),
+      access: async () => {},
+    };
+    expect(await probeCliPresence("agy", { PATH: "/bin", HOME: "/home/x", NODE_ENV: "test" }, fallback)).toBe("present");
+    expect(await probeCliPresence("agy", { PATH: "/bin", HOME: "/home/x", NODE_ENV: "test" }, {
+      stat: async () => { throw Object.assign(new Error("absent"), { code: "ENOENT" }); },
+      access: async () => {},
+    })).toBe("missing");
+  });
+
+  it("agy transitions through healthy / needs-configuration / disabled states like the other agents", () => {
+    const healthy = buildComponents(facts({
+      settings: { ok: true, data: ENABLED },
+      presence: settingsKeyPresence({ integrations: { agents: { agy: true } } }),
+      clis: { claude: "missing", codex: "missing", opencode: "missing", agy: "present" },
+    }));
+    expect(byId(healthy, "agy")).toMatchObject({ state: "healthy", detail: "cli-present" });
+    const needs = buildComponents(facts({
+      settings: { ok: true, data: ENABLED },
+      presence: settingsKeyPresence({ integrations: { agents: { agy: true } } }),
+    }));
+    expect(byId(needs, "agy")).toMatchObject({ state: "needs-configuration", detail: "cli-missing" });
+    const defaulted = buildComponents(facts());
+    expect(byId(defaulted, "agy")?.state).toBe("disabled-default");
+    const explicit = buildComponents(facts({
+      presence: settingsKeyPresence({ integrations: { agents: { agy: false } } }),
+    }));
+    expect(byId(explicit, "agy")?.state).toBe("disabled-explicit");
+  });
+
   it("keeps the OpenCode installer fallback and treats inconclusive filesystem errors as unknown", async () => {
     const fallback = {
       stat: vi.fn(async (path: string) => ({ isFile: () => path === "/home/x/.opencode/bin/opencode" })),
@@ -784,10 +822,10 @@ describe("fixed probe budgets and CLI presence (M5 Task 1)", () => {
       cli: () => { cliCalls += 1; return new Promise<never>(() => {}); },
     }));
     const first = await runtime.components();
-    expect(cliCalls).toBe(4);
+    expect(cliCalls).toBe(5);
     expect(byId(first.components, "claude")?.state).toBe("unknown");
     await runtime.components();
-    expect(cliCalls).toBe(4);
+    expect(cliCalls).toBe(5);
   });
 
   it("bounds a filesystem read by bytes", async () => {

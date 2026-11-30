@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { agentsBannerKind } from "./settingsBanner";
 
-const ok = (claude: boolean, codex: boolean, opencode: boolean) =>
-  ({ ok: true, data: { integrations: { agents: { claude, codex, opencode } } } }) as never;
+const ok = (claude: boolean, codex: boolean, opencode: boolean, agy = false) =>
+  ({ ok: true, data: { integrations: { agents: { claude, codex, opencode, agy } } } }) as never;
 
 describe("agentsBannerKind", () => {
   it.each([
-    ["all off", ok(false, false, false), "none"],
+    ["all off", ok(false, false, false, false), "none"],
     ["opencode only", ok(false, false, true), "no-reviewer"],
     ["claude only", ok(true, false, false), null],
     ["codex only", ok(false, true, false), null],
     ["claude + opencode", ok(true, false, true), null],
     ["all on", ok(true, true, true), null],
+    ["agy only", ok(false, false, false, true), "no-reviewer"],
+    ["agy + opencode", ok(false, false, true, true), "no-reviewer"],
+    ["claude + agy", ok(true, false, false, true), null],
   ])("%s -> %s", (_n, result, kind) => {
     expect(agentsBannerKind(result)).toBe(kind);
   });

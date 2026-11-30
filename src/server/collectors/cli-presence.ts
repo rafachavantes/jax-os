@@ -17,10 +17,12 @@ function executableFile(candidate: string): boolean {
 
 export function isCliPresent(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const onPath = (env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && executableFile(join(dir, name)));
-  if (onPath || name !== "opencode") return onPath;
-  // The official installer puts opencode in ~/.opencode/bin, which jaxos.service's PATH lacks;
-  // mirrors scripts/jaxflow_settings_io.py's own fallback.
-  return executableFile(join(env.HOME || homedir(), ".opencode", "bin", "opencode"));
+  if (onPath) return true;
+  // The official installer puts opencode in ~/.opencode/bin and agy in ~/.local/bin, both of
+  // which jaxos.service's PATH can lack; mirrors scripts/jaxflow_settings_io.py's own fallback.
+  if (name === "opencode") return executableFile(join(env.HOME || homedir(), ".opencode", "bin", "opencode"));
+  if (name === "agy") return executableFile(join(env.HOME || homedir(), ".local", "bin", "agy"));
+  return false;
 }
 
 // Resolves the opencode binary: the official installer location first, else the first one on PATH.

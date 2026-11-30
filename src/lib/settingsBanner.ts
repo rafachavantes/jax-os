@@ -14,7 +14,7 @@ export function agentsBannerKind(
 ): "none" | "no-reviewer" | null {
   const a = result?.ok ? result.data?.integrations?.agents : undefined;
   if (!a) return null;
-  if (!a.claude && !a.codex && !a.opencode) return "none";
+  if (!a.claude && !a.codex && !a.opencode && !a.agy) return "none";
   if (!a.claude && !a.codex) return "no-reviewer";
   return null;
 }

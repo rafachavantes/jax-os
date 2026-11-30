@@ -21,14 +21,14 @@ const BASE_SETTINGS = {
   ownerName: "", locale: "en-US", reposRoot: "/home/x/repos", vaultPath: null,
   monitoredUnits: { user: [], system: [] },
   integrations: { linear: false, ttyd: false, webhook: false,
-    agents: { claude: false, codex: false, opencode: false }, classifier: false, github: false, vault: false },
+    agents: { claude: false, codex: false, opencode: false, agy: false }, classifier: false, github: false, vault: false },
 };
 useQueryMock.mockReturnValue({ data: { ok: true, data: BASE_SETTINGS, webhookConfigured: false }, isLoading: false, isError: false });
 
 describe("GeneralSettingsSection — fresh install (every toggle off)", () => {
   it("renders every integration row, all unchecked, discoverable even though off (spec: Geral's own toggles stay rendered)", () => {
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
-    for (const flag of ["linear", "ttyd", "agentClaude", "agentCodex", "agentOpenCode", "classifier", "github", "vault"]) {
+    for (const flag of ["linear", "ttyd", "agentClaude", "agentCodex", "agentOpenCode", "agentAgy", "classifier", "github", "vault"]) {
       expect(html).toContain(`data-integration="${flag}"`);
     }
     expect(html).not.toContain('aria-checked="true"'); // no toggle pre-checked on a fresh install
@@ -86,7 +86,7 @@ describe("GeneralSettingsSection — toggles render as switches", () => {
     useQueryMock.mockReturnValueOnce({ data: { ok: true, data: BASE_SETTINGS, webhookConfigured: false }, isLoading: false, isError: false });
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
     expect(html).not.toContain('type="checkbox"');
-    expect(html.match(/role="switch"/g)?.length).toBe(9); // 8 integration rows + webhook
+    expect(html.match(/role="switch"/g)?.length).toBe(10); // 8 integration rows + webhook + agy
   });
 });
 
@@ -102,19 +102,19 @@ describe("GeneralSettingsSection — settings-malformed", () => {
 });
 
 describe("GeneralSettingsSection — Agents block", () => {
-  it("renders the Agents heading + hint above Integrations, three agent rows, and no subs* rows", () => {
+  it("renders the Agents heading + hint above Integrations, four agent rows, and no subs* rows", () => {
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
     expect(html).toContain("general.agentsHeading");
     expect(html).toContain("general.agentsHint");
     expect(html.indexOf("general.agentsHeading")).toBeLessThan(html.indexOf("general.integrationsHeading"));
-    for (const flag of ["agentClaude", "agentCodex", "agentOpenCode"]) expect(html).toContain(`data-integration="${flag}"`);
+    for (const flag of ["agentClaude", "agentCodex", "agentOpenCode", "agentAgy"]) expect(html).toContain(`data-integration="${flag}"`);
     expect(html).not.toContain("subsClaude");
     expect(html).not.toContain("general.subs");
   });
 
   it("checks the switch of an agent that is on", () => {
     useQueryMock.mockReturnValueOnce({
-      data: { ok: true, data: { ...BASE_SETTINGS, integrations: { ...BASE_SETTINGS.integrations, agents: { claude: true, codex: false, opencode: false } } }, webhookConfigured: false },
+      data: { ok: true, data: { ...BASE_SETTINGS, integrations: { ...BASE_SETTINGS.integrations, agents: { claude: true, codex: false, opencode: false, agy: false } } }, webhookConfigured: false },
       isLoading: false, isError: false,
     });
     expect(renderToStaticMarkup(createElement(GeneralSettingsSection)).match(/aria-checked="true"/g)?.length).toBe(1);
@@ -122,11 +122,22 @@ describe("GeneralSettingsSection — Agents block", () => {
 
   it("has the new keys in both locales and no stale subs* keys", () => {
     for (const m of [en, pt]) {
-      for (const k of ["agentsHeading", "agentsHint", "agentClaudeLabel", "agentCodexLabel", "agentOpenCodeLabel", "meterConfiguredStatus", "meterMissingStatus"]) {
+      for (const k of ["agentsHeading", "agentsHint", "agentClaudeLabel", "agentCodexLabel", "agentOpenCodeLabel", "agentAgyLabel", "meterConfiguredStatus", "meterMissingStatus"]) {
         expect((m.tools.general as unknown as Record<string, string>)[k]).toBeTruthy();
       }
       expect(m.tools.general).not.toHaveProperty("subsClaudeLabel");
     }
+  });
+});
+
+describe("GeneralSettingsSection — Antigravity agent row", () => {
+  it("renders the 4th agent toggle without a credential badge and still has 10 switches", () => {
+    const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
+    expect(html).toContain('data-integration="agentAgy"');
+    expect(html.match(/role="switch"/g)?.length).toBe(10);
+    // the agy row carries no meter badge until PR 3 adds the Gemini meter
+    const row = html.slice(html.indexOf('data-integration="agentAgy"'));
+    expect(row.slice(0, row.indexOf("</div>"))).not.toContain("data-credential-status");
   });
 });
 

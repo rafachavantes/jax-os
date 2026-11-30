@@ -43,7 +43,7 @@ export type GeneralSettings = {
   monitoredUnits: { user: string[]; system: string[] };
   integrations: {
     linear: boolean; ttyd: boolean; webhook: boolean;
-    agents: { claude: boolean; codex: boolean; opencode: boolean };
+    agents: { claude: boolean; codex: boolean; opencode: boolean; agy: boolean };
     classifier: boolean; github: boolean; vault: boolean;
   };
 };
@@ -53,7 +53,7 @@ export type SettingsResult =
 
 const ROOT_KEYS = ["ownerName", "locale", "reposRoot", "vaultPath", "monitoredUnits", "integrations"] as const;
 const MONITORED_KEYS = ["user", "system"] as const;
-const AGENT_KEYS = ["claude", "codex", "opencode"] as const;
+const AGENT_KEYS = ["claude", "codex", "opencode", "agy"] as const;
 // the old key is accepted on READ only and mapped into `agents`; it is never written back.
 const LEGACY_SUBSCRIPTION_KEYS = ["claude", "codex", "opencodeGo"] as const;
 const BOOL_INTEGRATION_KEYS = ["linear", "ttyd", "webhook", "classifier", "github", "vault"] as const;
@@ -70,7 +70,7 @@ function defaultSettings(): GeneralSettings {
     monitoredUnits: { user: [], system: [] },
     integrations: {
       linear: false, ttyd: false, webhook: false,
-      agents: { claude: false, codex: false, opencode: false },
+      agents: { claude: false, codex: false, opencode: false, agy: false },
       classifier: false, github: false, vault: false,
     },
   };
@@ -94,9 +94,9 @@ function parseAgents(v: Obj): GeneralSettings["integrations"]["agents"] | null {
   if ("agents" in v) return parseBools(v.agents, AGENT_KEYS);
   if ("subscriptions" in v) {
     const s = parseBools(v.subscriptions, LEGACY_SUBSCRIPTION_KEYS);
-    return s && { claude: s.claude, codex: s.codex, opencode: s.opencodeGo };
+    return s && { claude: s.claude, codex: s.codex, opencode: s.opencodeGo, agy: false };
   }
-  return { claude: false, codex: false, opencode: false };
+  return { claude: false, codex: false, opencode: false, agy: false };
 }
 
 function parseIntegrations(v: unknown): GeneralSettings["integrations"] | null {
@@ -183,7 +183,7 @@ export function readRawSettings(path: string = defaultPath()): RawSettingsRead {
 export type KeyPresence = {
   linear: boolean; ttyd: boolean; webhook: boolean;
   classifier: boolean; github: boolean; vault: boolean;
-  agents: { claude: boolean; codex: boolean; opencode: boolean };
+  agents: { claude: boolean; codex: boolean; opencode: boolean; agy: boolean };
 };
 
 // Key-presence only: no values, no writes. A key is "explicit" when the owner wrote it in a
@@ -193,7 +193,7 @@ export function settingsKeyPresence(raw: unknown): KeyPresence {
   const none = (): KeyPresence => ({
     linear: false, ttyd: false, webhook: false,
     classifier: false, github: false, vault: false,
-    agents: { claude: false, codex: false, opencode: false },
+    agents: { claude: false, codex: false, opencode: false, agy: false },
   });
   if (!isObj(raw) || !isObj(raw.integrations)) return none();
   const integrations = raw.integrations;
@@ -278,7 +278,7 @@ export function seedAgentsIfFirstRun(
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false;
   }
   // ponytail: parseSettings of a literal this module controls cannot be malformed.
-  const seeded = parseSettings({ integrations: { agents: { claude: has("claude"), codex: has("codex"), opencode: has("opencode") } } }) as { ok: true; data: GeneralSettings };
+  const seeded = parseSettings({ integrations: { agents: { claude: has("claude"), codex: has("codex"), opencode: has("opencode"), agy: has("agy") } } }) as { ok: true; data: GeneralSettings };
   writeGeneralSettings(db, seeded.data, path, fs);
   return true;
 }
