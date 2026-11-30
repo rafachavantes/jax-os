@@ -29,6 +29,7 @@ function inventoryData(overrides: Partial<InventoryData["executors"]> = {}): Inv
       claude: { ok: true, items: items.filter((i) => i.executor === "claude") },
       codex: { ok: true, items: items.filter((i) => i.executor === "codex") },
       opencode: { ok: true, items: items.filter((i) => i.executor === "opencode") },
+      agy: { ok: true, items: items.filter((i) => i.executor === "agy") },
       ...overrides,
     } as InventoryData["executors"],
   };
@@ -54,6 +55,15 @@ describe("deriveInventoryView (spec §7.1)", () => {
     expect(view.partial).toBe(true);
     expect(view.anyError).toBe(true);
     expect(view.known).toBe(2); // the failed source contributes no rows but the others survive
+  });
+
+  it("includes the agy executor bucket in the inventory view", () => {
+    const withAgy = inventoryData({
+      agy: { ok: true, items: [item({ id: "d", executor: "agy", kind: "plugin", name: "antigravity-plugin", origin: "config" })] },
+    });
+    const view = deriveInventoryView(withAgy, { query: "", executor: "agy", kind: "all" });
+    expect(view.rows.map((r) => r.id)).toEqual(["d"]);
+    expect(view.known).toBe(4);
   });
 
   it("distinguishes an empty search from an unavailable source", () => {

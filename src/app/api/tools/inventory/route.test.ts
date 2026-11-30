@@ -61,6 +61,7 @@ function data(overrides: Partial<InventoryItem> = {}): InventoryData {
       claude: { ok: true, items: [item(overrides)] },
       codex: { ok: true, items: [] },
       opencode: { ok: true, items: [] },
+      agy: { ok: true, items: [] },
     },
   };
 }

@@ -21,7 +21,7 @@ export type SkillInfo = { name: string; source: "dir" | "registry" | "broken" };
 export type AgentInfo = { name: string; description: string | null };
 export type AppTools = { plugins: PluginInfo[]; skills: SkillInfo[]; agents: AgentInfo[]; loadingSources?: string[] };
 export type AppError = { error: string };
-export type ToolsData = { claude: AppTools | AppError; codex: AppTools | AppError; opencode: AppTools | AppError };
+export type ToolsData = { claude: AppTools | AppError; codex: AppTools | AppError; opencode: AppTools | AppError; agy: AppTools | AppError };
 
 // ---- pure metadata rules (still exercised by the aggregation) ----
 
@@ -107,6 +107,10 @@ function projectPlugin(item: InventoryItem, bundled: Map<string, string[]>): Plu
     const { name, marketplace } = splitRegistration(item.registration);
     return { name, marketplace, version: null, enabled, group: codexGroup(marketplace), skills };
   }
+  if (item.executor === "agy") {
+    // Antigravity plugins are read-only config entries with no marketplace identity.
+    return { name: item.name, marketplace: null, version: null, enabled, group: "yours", skills };
+  }
   // OpenCode: a configured array entry keeps its spec; a local plugin file is
   // named by basename.
   if (item.origin === "local-file") {
@@ -151,6 +155,7 @@ export function getToolsData(data: InventoryData, registryRoot: string = registr
     claude: projectExecutor("claude", data, registryRoot),
     codex: projectExecutor("codex", data, registryRoot),
     opencode: projectExecutor("opencode", data, registryRoot),
+    agy: projectExecutor("agy", data, registryRoot),
   };
 }
 

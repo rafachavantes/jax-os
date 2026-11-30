@@ -134,6 +134,8 @@ def roots(tmp_path):
         ("codex_dir", "codex"),
         ("opencode_dir", "config/opencode"),
         ("jax_os", "jax-os"),
+        ("agy_dir", "gemini-config"),
+        ("agents_dir", "agents"),
     ):
         d = tmp_path / rel
         d.mkdir(parents=True, exist_ok=True)
@@ -1178,3 +1180,62 @@ def test_claude_snapshot_refuses_a_non_object_skill_overrides_map(tmp_path):
     r = roots(tmp_path)
     write(Path(r["claude_dir"]) / "settings.json", '{"skillOverrides": ["off"]}')
     assert inv.snapshot(r)["executors"]["claude"] == {"ok": False, "error": "inventory-format-unsupported", "items": []}
+
+
+# ---- Antigravity (agy): read-only discovery ----
+
+def test_agy_snapshot_discovers_skills_and_plugins_read_only(tmp_path):
+    r = roots(tmp_path)
+    write(Path(r["agents_dir"]) / "skills" / "shared" / "SKILL.md", "---\ndescription: shared skill\n---\n")
+    write(Path(r["agy_dir"]) / "skills" / "local" / "SKILL.md", "# local\n")
+    target = tmp_path / "linked-target"
+    write(target / "SKILL.md", "# linked\n")
+    (Path(r["agents_dir"]) / "skills" / "linked").symlink_to(target)
+    write(Path(r["agy_dir"]) / "plugins" / "alpha" / "plugin.json", json.dumps({"name": "alpha-plugin", "description": "a plugin"}))
+    write(Path(r["agy_dir"]) / "plugins" / "beta" / "plugin.json", json.dumps({"name": "beta-plugin"}))
+    write(Path(r["agy_dir"]) / "plugins" / "gamma" / "plugin.json", json.dumps({"name": "gamma-plugin", "disabled": True}))
+    write(Path(r["agy_dir"]) / "config.json", json.dumps({"plugins": {"alpha": {"enabled": False}, "gamma": {"enabled": True}}}))
+
+    bucket = inv.snapshot(r)["executors"]["agy"]
+    assert bucket["ok"] is True
+    items = bucket["items"]
+    assert all(item["capabilities"] == {} for item in items)
+
+    assert find(items, "shared")["origin"] == "independent"
+    assert find(items, "shared")["state"] == "enabled"
+    assert find(items, "shared")["description"] == "shared skill"
+    assert find(items, "local")["origin"] == "independent"
+    assert find(items, "linked")["origin"] == "registration-link"
+
+    assert find(items, "alpha-plugin")["state"] == "disabled"
+    assert find(items, "alpha-plugin")["origin"] == "config"
+    assert find(items, "alpha-plugin")["description"] == "a plugin"
+    assert find(items, "beta-plugin")["state"] == "enabled"
+    assert find(items, "gamma-plugin")["state"] == "enabled"  # config override wins over plugin.json disabled
+
+
+@pytest.mark.parametrize("action", ["preview", "prepare", "apply"])
+def test_agy_items_refuse_every_mutation(tmp_path, action):
+    r = roots(tmp_path)
+    write(Path(r["agy_dir"]) / "skills" / "mine" / "SKILL.md", "# mine\n")
+    item = find(inv.snapshot(r)["executors"]["agy"]["items"], "mine")
+    with pytest.raises(Refusal) as exc:
+        if action == "preview":
+            inv.preview(r, item["id"], "disable")
+        elif action == "prepare":
+            inv.prepare(r, item["id"], "disable", "a" * 64)
+        else:
+            inv.apply(r, item["id"], "disable", "a" * 64, OP)
+    assert exc.value.code == "inventory-unsupported"
+
+
+def test_agy_revision_reads_the_config_source(tmp_path):
+    r = roots(tmp_path)
+    write(Path(r["agy_dir"]) / "plugins" / "alpha" / "plugin.json", json.dumps({"name": "alpha"}))
+    write(Path(r["agy_dir"]) / "config.json", json.dumps({"plugins": {"alpha": {"enabled": False}}}))
+    item = find(inv.snapshot(r)["executors"]["agy"]["items"], "alpha")
+    first = inv.revision(r, item["id"], "agy")
+    assert first["settings"] is None and len(first["revision"]) == 64
+    write(Path(r["agy_dir"]) / "config.json", json.dumps({"plugins": {"alpha": {"enabled": True}}}))
+    second = inv.revision(r, item["id"], "agy")
+    assert second["revision"] != first["revision"]

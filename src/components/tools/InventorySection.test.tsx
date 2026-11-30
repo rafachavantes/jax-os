@@ -41,6 +41,7 @@ function payload(overrides: Partial<InventoryData["executors"]> = {}): Inventory
       claude: { ok: true, items: [item()] },
       codex: { ok: true, items: [item({ id: "b".repeat(64), executor: "codex", name: "beta", origin: "config" })] },
       opencode: { ok: true, items: [] },
+      agy: { ok: true, items: [] },
       ...overrides,
     },
   };
@@ -59,6 +60,12 @@ describe("InventorySection — SSR", () => {
     expect(html).toContain("alpha");
     expect(html).toContain("beta");
     expect(html).toContain("selectItem");
+  });
+
+  it("renders the Antigravity (agy) executor filter option from the tools locale", () => {
+    const html = renderToStaticMarkup(createElement(InventorySection));
+    expect(html).toContain('value="agy"');
+    expect(html).toContain("apps.agy");
   });
 
   it("keeps an unavailable source as a warning, not as zero installed items", () => {
@@ -86,6 +93,7 @@ describe("InventorySection — SSR", () => {
         claude: { ok: true, items: [item({ operation: { operationId: "o1", change: "disable", stage: "activation-pending", effect: null } })] },
         codex: { ok: false, error: "boom", items: [] },
         opencode: { ok: true, items: [] },
+        agy: { ok: true, items: [] },
       },
       recovery: [
         { operationId: "r".repeat(36), itemId: "b".repeat(64), change: "remove-registration", stage: "activation-pending", effect: null, executor: "opencode", unavailable: true },

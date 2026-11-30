@@ -44,6 +44,7 @@ const CHANGES: readonly InventoryChange[] = ["disable", "enable", "remove-regist
 
 export function InventorySection() {
   const t = useTranslations("tools.inv");
+  const tTools = useTranslations("tools");
   const q = useQuery({
     queryKey: ["tools-inventory"],
     queryFn: ({ signal }) => fetchEnvelope<InventoryData>("/api/tools", signal),
@@ -267,6 +268,7 @@ export function InventorySection() {
             <option value="claude">Claude</option>
             <option value="codex">Codex</option>
             <option value="opencode">OpenCode</option>
+            <option value="agy">{tTools("apps.agy")}</option>
           </select>
         </label>
         <label className={css.field}>

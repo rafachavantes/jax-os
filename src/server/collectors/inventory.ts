@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { jaxosHome } from "../env";
 
-export type InventoryExecutor = "claude" | "codex" | "opencode";
+export type InventoryExecutor = "claude" | "codex" | "opencode" | "agy";
 export type InventoryKind = "plugin" | "skill" | "agent";
 export type InventoryChange = "disable" | "enable" | "remove-registration" | "remove-installation";
 
@@ -110,6 +110,8 @@ function defaultRoots(): Record<string, string> {
     codex_dir: join(home, ".codex"),
     opencode_dir: join(home, ".config", "opencode"),
     jax_os: jaxosHome(),
+    agy_dir: join(home, ".gemini", "config"),
+    agents_dir: join(home, ".agents"),
   };
 }
 

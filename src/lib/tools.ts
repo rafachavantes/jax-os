@@ -4,8 +4,8 @@
 
 import type { InventoryData, InventoryExecutor, InventoryItem, InventoryKind } from "../server/collectors/inventory";
 
-export type AppKey = "claude" | "codex" | "opencode";
-export const APP_ORDER: AppKey[] = ["claude", "codex", "opencode"];
+export type AppKey = "claude" | "codex" | "opencode" | "agy";
+export const APP_ORDER: AppKey[] = ["claude", "codex", "opencode", "agy"];
 
 // Typed machine enums for display (spec §7 / F9): helper-native English stage
 // and effect strings are NEVER rendered verbatim — they map to locale keys.

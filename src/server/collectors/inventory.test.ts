@@ -19,13 +19,14 @@ const EMPTY: InventoryData = {
     claude: { ok: true, items: [] },
     codex: { ok: true, items: [] },
     opencode: { ok: true, items: [] },
+    agy: { ok: true, items: [] },
   },
 };
 
 function deps(overrides: Partial<InventoryDeps> = {}): InventoryDeps {
   return {
     run: vi.fn(async () => ({ ok: true as const, data: EMPTY })),
-    roots: { claude_dir: "/tmp/c", codex_dir: "/tmp/x", opencode_dir: "/tmp/o", jax_os: "/tmp/j" },
+    roots: { claude_dir: "/tmp/c", codex_dir: "/tmp/x", opencode_dir: "/tmp/o", jax_os: "/tmp/j", agy_dir: "/tmp/g", agents_dir: "/tmp/a" },
     venvPython: "/tmp/venv/bin/python",
     ...overrides,
   };
@@ -108,7 +109,7 @@ describe("inventory collector", () => {
     writeFileSync(join(claude, "settings.json"), JSON.stringify({ enabledPlugins: { "alpha@market": true } }), "utf8");
     const data = await getInventoryData({
       run: (action, payload, python) => runPython(python, action, payload),
-      roots: { claude_dir: claude, codex_dir: join(root, "codex"), opencode_dir: join(root, "oc"), jax_os: join(root, "jax") },
+      roots: { claude_dir: claude, codex_dir: join(root, "codex"), opencode_dir: join(root, "oc"), jax_os: join(root, "jax"), agy_dir: join(root, "gemini"), agents_dir: join(root, "agents") },
       venvPython: null,
     });
     const claudeBucket = data.executors.claude;
