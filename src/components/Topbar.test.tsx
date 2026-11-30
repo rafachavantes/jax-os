@@ -49,19 +49,26 @@ describe("Topbar rendering", () => {
   it("renders the worst state, not a skeleton, alongside the ring slots of enabled agents", () => {
     harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
     harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
-    const html = renderWith({ anthropic: { ok: true, data: usage("anthropic") }, codex: { ok: true, data: usage("codex") }, opencode: { ok: true, data: usage("opencode") } });
+    const html = renderWith({
+      anthropic: { ok: true, data: usage("anthropic") },
+      codex: { ok: true, data: usage("codex") },
+      opencode: { ok: true, data: usage("opencode") },
+      gemini: { ok: true, data: usage("gemini") },
+    });
     expect(html).not.toContain("animate-pulse");
     expect(html).toContain("states.idle");
-    expect((html.match(/<svg width="40" height="40"/g) ?? []).length).toBe(3);
+    expect((html.match(/<svg width="40" height="40"/g) ?? []).length).toBe(4);
     // each ring's slot is now a tappable button, aria-labelled with the provider name.
     expect(html).toContain('aria-label="Anthropic"');
     expect(html).toContain('aria-label="OpenAI Codex"');
     expect(html).toContain('aria-label="OpenCode GO"');
-    expect((html.match(/<button/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect(html).toContain('aria-label="Google Gemini"');
+    expect((html.match(/<button/g) ?? []).length).toBeGreaterThanOrEqual(4);
     // a short provider name renders under every ring, on every viewport.
     expect(html).toContain(">Claude<");
     expect(html).toContain(">Codex<");
     expect(html).toContain(">Go<");
+    expect(html).toContain(">Gemini<");
   });
 });
 
@@ -165,11 +172,27 @@ describe("Topbar meters follow the agents", () => {
       anthropic: { ok: false, error: "disabled" },
       codex: { ok: false, error: "missing-credentials" },
       opencode: { ok: true, data: usage("opencode") },
+      gemini: { ok: true, data: usage("gemini") },
     });
-    expect(html.match(RING) ?? []).toHaveLength(1);
+    expect(html.match(RING) ?? []).toHaveLength(2);
     expect(html).toContain('aria-label="OpenCode GO"');
+    expect(html).toContain('aria-label="Google Gemini"');
     expect(html).not.toContain('aria-label="Anthropic"');
     expect(html).not.toContain('aria-label="OpenAI Codex"');
+  });
+
+  it("hides the Gemini ring when the agy gate is off or its credential is missing", () => {
+    const base = {
+      anthropic: { ok: true as const, data: usage("anthropic") as never },
+      codex: { ok: false as const, error: "disabled" },
+      opencode: { ok: false as const, error: "disabled" },
+    };
+    const off = renderWith({ ...base, gemini: { ok: false as const, error: "disabled" } });
+    expect(off).not.toContain('aria-label="Google Gemini"');
+    const missing = renderWith({ ...base, gemini: { ok: false as const, error: "missing-credentials" } });
+    expect(missing).not.toContain('aria-label="Google Gemini"');
+    const expired = renderWith({ ...base, gemini: { ok: false as const, error: "expired" } });
+    expect(expired).toContain('aria-label="Google Gemini"');
   });
 
   it("keeps the unavailable placeholder for expired / rate-limited (a credential exists, the meter is down)", () => {
@@ -189,5 +212,7 @@ describe("Topbar meters follow the agents", () => {
     expect(meterShown({ ok: false, error: "missing-credentials" })).toBe(false);
     expect(meterShown({ ok: false, error: "expired" })).toBe(true);
     expect(meterShown({ ok: true, data: usage("codex") as never })).toBe(true);
+    expect(meterShown({ ok: true, data: usage("gemini") as never })).toBe(true);
+    expect(meterShown({ ok: false, error: "disabled" })).toBe(false);
   });
 });

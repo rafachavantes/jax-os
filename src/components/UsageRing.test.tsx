@@ -80,6 +80,7 @@ describe("ProviderUsageModal", () => {
       anthropic: { ok: true, data: anthropicUsage },
       codex: { ok: false, error: "missing-credentials" },
       opencode: { ok: true, data: opencodeUsage },
+      gemini: { ok: false, error: "disabled" },
     };
     const html = renderToStaticMarkup(
       createElement(ProviderUsageModal, {
@@ -123,6 +124,7 @@ describe("ProviderUsageModal", () => {
       anthropic: { ok: true, data: usage },
       codex: { ok: false, error: "missing-credentials" },
       opencode: { ok: false, error: "missing-credentials" },
+      gemini: { ok: false, error: "missing-credentials" },
     };
     const html = renderToStaticMarkup(
       createElement(ProviderUsageModal, {

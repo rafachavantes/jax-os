@@ -131,13 +131,19 @@ describe("GeneralSettingsSection — Agents block", () => {
 });
 
 describe("GeneralSettingsSection — Antigravity agent row", () => {
-  it("renders the 4th agent toggle without a credential badge and still has 10 switches", () => {
+  it("shows the Gemini meter credential status on the agy row", () => {
+    useQueryMock.mockReturnValueOnce({
+      data: {
+        ok: true, data: BASE_SETTINGS, webhookConfigured: false,
+        credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: true },
+      },
+      isLoading: false, isError: false,
+    });
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
     expect(html).toContain('data-integration="agentAgy"');
     expect(html.match(/role="switch"/g)?.length).toBe(10);
-    // the agy row carries no meter badge until PR 3 adds the Gemini meter
     const row = html.slice(html.indexOf('data-integration="agentAgy"'));
-    expect(row.slice(0, row.indexOf("</div>"))).not.toContain("data-credential-status");
+    expect(row.slice(0, row.indexOf("</div>"))).toContain('data-credential-status="configured"');
   });
 });
 
