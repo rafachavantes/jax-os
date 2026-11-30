@@ -2556,6 +2556,14 @@ async function readStartupConfig(): Promise<StartupConfig> {
   for (const key of keys) {
     if (typeof raw[key] !== "string" || !isAbsolute(raw[key] as string)) return invalid();
   }
+  // agy stays optional: a legacy 3-key override remains valid, and its absence must never
+  // fall back to the real home directory. A present agy root is validated like the rest.
+  const agyOverride = raw.agy === undefined
+    ? null
+    : typeof raw.agy === "string" && isAbsolute(raw.agy)
+      ? raw.agy
+      : "";
+  if (agyOverride === "") return invalid();
   try {
     const boundary = await nodeRealpathAsync(root);
     const resolved: Record<string, string> = {};
@@ -2564,14 +2572,20 @@ async function readStartupConfig(): Promise<StartupConfig> {
       if (real !== boundary && !real.startsWith(base(boundary))) return invalid();
       resolved[key] = real;
     }
+    let agy: string | null = null;
+    if (agyOverride !== null) {
+      agy = await nodeRealpathAsync(agyOverride);
+      if (agy !== boundary && !agy.startsWith(base(boundary))) return invalid();
+    }
+    const unconfigured = join(root, "native-agy-unconfigured");
     return {
       roots: {
         claude: resolved.claude,
         codex: resolved.codex,
         opencodeDataRoot: resolved.opencode,
         opencodeDb: join(resolved.opencode, "opencode.db"),
-        agy: join(root, "native-agy-unconfigured", "agy"),
-        agySummariesDb: join(root, "native-agy-unconfigured", "conversation_summaries.db"),
+        agy: agy ?? join(unconfigured, "agy"),
+        agySummariesDb: agy !== null ? join(dirname(agy), "conversation_summaries.db") : join(unconfigured, "conversation_summaries.db"),
       },
       warnings: [],
     };

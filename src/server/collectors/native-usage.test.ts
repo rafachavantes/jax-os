@@ -770,11 +770,33 @@ describe("startup-only synthetic native roots", () => {
     }
   });
 
+  it("honors an explicit agy root override alongside the required three", async () => {
+    const base = mkdtempSync(join(VERIFY_HOME, "roots-agy-"));
+    const claude = join(base, "claude");
+    const codex = join(base, "codex");
+    const opencode = join(base, "opencode");
+    const agy = join(base, "agy");
+    for (const dir of [claude, codex, opencode, agy]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(base, "native-roots.json"), JSON.stringify({ claude, codex, opencode, agy }));
+    try {
+      await withFreshBoundary(base, async (mod) => {
+        const deps = await mod.defaultNativeCollectorDeps(openDb(":memory:"));
+        expect(deps.configWarnings).toEqual([]);
+        expect(deps.roots.agy).toBe(fsRealpathSync(agy));
+        expect(deps.roots.agySummariesDb).toBe(join(fsRealpathSync(dirname(agy)), "conversation_summaries.db"));
+        deps.db.close();
+      });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed to owned invalid roots with a diagnostic for a present unusable override", async () => {
     const cases: { name: string; write: (dir: string) => void }[] = [
       { name: "malformed", write: (dir) => writeFileSync(join(dir, "native-roots.json"), "{not-json") },
       { name: "non-object", write: (dir) => writeFileSync(join(dir, "native-roots.json"), "[]") },
       { name: "relative", write: (dir) => writeFileSync(join(dir, "native-roots.json"), JSON.stringify({ claude: "rel", codex: "rel", opencode: "rel" })) },
+      { name: "agy-relative", write: (dir) => writeFileSync(join(dir, "native-roots.json"), JSON.stringify({ claude: dir, codex: dir, opencode: dir, agy: "rel" })) },
       { name: "escaping", write: (dir) => writeFileSync(join(dir, "native-roots.json"), JSON.stringify({ claude: "/tmp", codex: dir, opencode: dir })) },
       {
         name: "unreadable",
