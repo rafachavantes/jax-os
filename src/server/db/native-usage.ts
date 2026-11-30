@@ -1141,6 +1141,30 @@ export function recomputeAllUsageDays(db: Database.Database): void {
   recomputeUsageRange(db, row.min, row.max);
 }
 
+// Every pass refreshes [yesterday, today]; the first pass of a UTC day (or the first
+// ever) recomputes the whole 90-day window. Both are clamped to the frozen marker.
+export function refreshUsageRollups(db: Database.Database, now: number): void {
+  const today = utcDay(now);
+  const yesterday = utcDay(now - 86400);
+  const cutoff = utcDay(now - 90 * 86400);
+  db.transaction(() => {
+    const state = db
+      .prepare("SELECT full_refresh_day, frozen_through_day FROM native_usage_rollup_state WHERE id = 1")
+      .get() as { full_refresh_day: string | null; frozen_through_day: string | null } | undefined;
+    const full = state?.full_refresh_day !== today;
+    let start = full ? cutoff : yesterday;
+    const frozen = state?.frozen_through_day ?? "";
+    if (start < frozen) start = frozen;
+    recomputeUsageRange(db, start, today);
+    if (full) {
+      db.prepare(
+        `INSERT INTO native_usage_rollup_state (id, full_refresh_day) VALUES (1, ?)
+         ON CONFLICT (id) DO UPDATE SET full_refresh_day = excluded.full_refresh_day`,
+      ).run(today);
+    }
+  })();
+}
+
 type TotalRow = {
   items: number;
   all_input: number | null;
