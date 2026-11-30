@@ -1392,7 +1392,7 @@ function buildSnapshot(db: Database.Database, q: SnapshotQuery): NativeUsageSnap
     )
     .get(...params, ...params) as { lead: number; child: number };
 
-  const diagnosticRow = db
+  const diagnosticTotals = db
     .prepare(
       `SELECT COALESCE(SUM(d.v1_gap_items), 0) AS items, COUNT(DISTINCT d.session_id) AS sessions
          FROM native_usage_session_days d
@@ -1447,7 +1447,7 @@ function buildSnapshot(db: Database.Database, q: SnapshotQuery): NativeUsageSnap
     },
   );
   const warnings = new Set(sources.flatMap((s) => s.warnings));
-  if (diagnosticRow.sessions > 0) warnings.add("mixed-projection");
+  if (diagnosticTotals.sessions > 0) warnings.add("mixed-projection");
   if ((totalRow.identity_conflict ?? 0) === 1) warnings.add("identity-conflict");
 
   const totalInput = checkedAdd(0, totalRow.all_input ?? 0);
@@ -1493,8 +1493,8 @@ function buildSnapshot(db: Database.Database, q: SnapshotQuery): NativeUsageSnap
     },
     projectTotals,
     projectTotalsSince: earliestRow.day,
-    mixedProjectionSessions: diagnosticRow.sessions,
-    excludedV1Items: diagnosticRow.items,
+    mixedProjectionSessions: diagnosticTotals.sessions,
+    excludedV1Items: diagnosticTotals.items,
     history: {
       cutoffDay: earliestRow.day ?? utcDay(q.now - 90 * 86400),
       indexing: sources.some((s) => s.state === "indexing"),
