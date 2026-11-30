@@ -128,6 +128,7 @@ function BreakdownPanel({
   currency,
   unknownLabel,
   unknownKey = UNKNOWN_MODEL_FILTER,
+  showCost = true,
 }: {
   title: string;
   slices: UsageSlice[];
@@ -135,6 +136,7 @@ function BreakdownPanel({
   currency: string | null;
   unknownLabel: string;
   unknownKey?: string;
+  showCost?: boolean;
 }) {
   const t = useTranslations("tokens.usage");
   const max = Math.max(1, ...slices.map((s) => s.tokens));
@@ -156,9 +158,11 @@ function BreakdownPanel({
               <span className="h-[9px] w-[9px] flex-none rounded-[3px]" style={{ background: color }} />
               <span className="min-w-0 truncate text-[12.5px] font-medium text-body-ink">{name}</span>
               <span className="ml-auto flex-none font-mono text-[11.5px] text-muted">{fmtTokens(s.tokens, locale)}</span>
-              <span className="w-[64px] flex-none text-right font-mono text-[11.5px] text-ink">
-                {s.cost !== null && s.currency ? fmtMoney(s.cost, s.currency, locale) : "—"}
-              </span>
+              {showCost ? (
+                <span className="w-[64px] flex-none text-right font-mono text-[11.5px] text-ink">
+                  {s.cost !== null && s.currency ? fmtMoney(s.cost, s.currency, locale) : "—"}
+                </span>
+              ) : null}
             </div>
             <div className="h-[7px] overflow-hidden rounded-full bg-surface-inset">
               <div className="h-full rounded-full" style={{ width: `${(s.tokens / max) * 100}%`, background: color }} />
@@ -166,7 +170,7 @@ function BreakdownPanel({
           </div>
         );
       })}
-      {slices.some((s) => s.cost === null) ? (
+      {showCost && slices.some((s) => s.cost === null) ? (
         <span className="text-[11px] text-muted">{currency ? t("partialCost") : t("costUnavailable")}</span>
       ) : null}
     </div>
@@ -225,6 +229,13 @@ export function UsageSection() {
   const everySourceUnavailable = !reporting && anyFailed;
   const showTotals = snapshot !== undefined && (hasRetainedData || reporting);
   const showData = snapshot !== undefined && (hasRetainedData || reporting);
+  const sinceLabel = snapshot?.projectTotalsSince
+    ? new Date(`${snapshot.projectTotalsSince}T00:00:00Z`).toLocaleDateString(locale, {
+        month: "long",
+        year: "numeric",
+        timeZone: "UTC",
+      })
+    : "";
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
@@ -365,6 +376,22 @@ export function UsageSection() {
                 <BreakdownPanel title={t("byProject")} slices={snapshot.byProject} locale={locale} currency={snapshot.costCurrency} unknownKey={NO_PROJECT_FILTER} unknownLabel={t("noProject")} />
               </div>
             </>
+          ) : null}
+
+          {snapshot.projectTotals.length > 0 ? (
+            <div className="flex min-w-0 flex-col gap-2">
+              <BreakdownPanel
+                title={
+                  snapshot.projectTotalsSince
+                    ? `${t("projectTotals")} · ${t("projectTotalsSince", { date: sinceLabel })}`
+                    : t("projectTotals")
+                }
+                slices={snapshot.projectTotals.map((p) => ({ ...p, cost: null, currency: null, items: 0 }))}
+                locale={locale} currency={null} showCost={false}
+                unknownKey={NO_PROJECT_FILTER} unknownLabel={t("noProject")}
+              />
+              <span className="text-[11px] text-muted">{t("projectTotalsNote")}</span>
+            </div>
           ) : null}
 
           <div className="flex flex-col gap-1 text-[11px] text-muted">

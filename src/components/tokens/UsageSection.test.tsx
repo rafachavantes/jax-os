@@ -414,4 +414,91 @@ describe("UsageSection", () => {
     expect(html).not.toContain("data-axis");
     expect(html.match(/\d{2}\/\d{2}</g)).toHaveLength(7);
   });
+
+  it("shows all-time totals per project", () => {
+    harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).toContain("projectTotalsSince");
+    expect(html).toContain("projectTotalsNote");
+    expect(html).toContain("alpha");
+    expect(html).toContain("noProject");
+    expect(html).not.toContain(">__none__<");
+  });
+
+  it("keeps the totals panel independent from the period", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ byProject: [], totalTokens: 0, daily: [], byModel: [], byAgent: [] }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).toContain("alpha");
+    expect(html).toContain("empty");
+  });
+
+  it("hides the totals panel when nothing is stored", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ projectTotals: [], projectTotalsSince: null }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).not.toContain("projectTotals");
+  });
+
+  it("renders the totals title without a since date", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ projectTotalsSince: null }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).not.toContain("projectTotalsSince");
+  });
+
+  it("keeps the totals panel visible when no source reports", () => {
+    for (const state of ["unavailable", "disabled"] as const) {
+      harness.query = {
+        data: { ok: true, data: snapshot({
+          totalInput: 0, totalOutput: 0, totalTokens: 0, totalCacheRead: null, totalCacheWrite: null, totalReasoning: null,
+          daily: [], byModel: [], byAgent: [], byProject: [],
+          costCoverage: { measured: 0, total: 0, unknownUnit: 0 },
+          sources: [{ source: "claude", state, lastRefresh: null, progress: null, warnings: [] }],
+        }) },
+        isError: false,
+        dataUpdatedAt: 0,
+      };
+      const html = render();
+      expect(html).toContain("projectTotals");
+      expect(html).toContain("alpha");
+      expect(html).not.toContain("dailyBurn");
+    }
+  });
+
+  it("renders no cost column on the totals panel", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ byModel: [], byAgent: [], byProject: [] }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).not.toContain("costUnavailable");
+    expect(html).not.toContain("partialCost");
+  });
+
+  it("checks the reworded retention note and the new locale keys", () => {
+    expect(en.tokens.usage.historyNote).toContain("{cutoff}");
+    expect(pt.tokens.usage.historyNote).toContain("{cutoff}");
+    expect(en.tokens.usage.historyNote).not.toContain("91");
+    expect(pt.tokens.usage.historyNote).not.toContain("91");
+    for (const messages of [en, pt]) {
+      for (const key of ["dateFrom", "dateTo", "projectTotals", "projectTotalsSince", "projectTotalsNote"] as const) {
+        expect(messages.tokens.usage[key]).toBeTruthy();
+      }
+    }
+  });
 });
