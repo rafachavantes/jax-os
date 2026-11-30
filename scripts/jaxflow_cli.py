@@ -170,6 +170,21 @@ def _doctor_wrapper(name, which, repo_root):
 def _doctor_skill(harness, repo_root, skill_dirs):
     base = skill_dirs[harness]
     skills_root = (repo_root / "workflow" / "skills").resolve()
+    if harness == "agy":
+        missing = []
+        for name in ("jaxflow", "jax-init"):
+            candidate = base / name
+            ok = False
+            if candidate.exists():
+                try:
+                    ok = candidate.resolve() == (skills_root / name).resolve()
+                except OSError:
+                    ok = False
+            if not ok:
+                missing.append(name)
+        if not missing:
+            return True, None
+        return False, f"missing or mislinked {', '.join(missing)} skill dir under {base} -> {skills_root}"
     for name in ("jaxflow", "jax-init"):
         candidate = base / name
         if candidate.exists():

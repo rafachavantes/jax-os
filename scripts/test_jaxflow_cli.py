@@ -2094,10 +2094,12 @@ def test_doctor_unreadable_settings_checks_all_agents_non_required_and_emits_no_
 def test_doctor_checks_agy_binary_skills_and_named_group_stop_hook_when_enabled(tmp_path):
     repo_root = tmp_path / "checkout"
     (repo_root / "workflow" / "skills" / "jaxflow").mkdir(parents=True)
+    (repo_root / "workflow" / "skills" / "jax-init").mkdir(parents=True)
     fixtures = _doctor_fixtures(tmp_path)
     agy_skills = fixtures["skill_dirs"]["agy"]
     agy_skills.mkdir()
     (agy_skills / "jaxflow").symlink_to(repo_root / "workflow" / "skills" / "jaxflow")
+    (agy_skills / "jax-init").symlink_to(repo_root / "workflow" / "skills" / "jax-init")
     fixtures["hook_files"]["agy"].write_text(json.dumps({
         "jaxflow": {"enabled": True, "Stop": [{"type": "command", "command": "jaxflow-hook agy-stop"}]},
     }), encoding="utf-8")
@@ -2110,6 +2112,33 @@ def test_doctor_checks_agy_binary_skills_and_named_group_stop_hook_when_enabled(
     assert "agents:any ok" in lines
     assert _line(lines, "agents:reviewer missing")
     assert code != 0  # agy is not a reviewer in v1
+
+
+def test_doctor_flags_missing_or_wrong_jax_init_skill_for_agy(tmp_path):
+    repo_root = tmp_path / "checkout"
+    (repo_root / "workflow" / "skills" / "jaxflow").mkdir(parents=True)
+    (repo_root / "workflow" / "skills" / "jax-init").mkdir(parents=True)
+    other = tmp_path / "elsewhere" / "jax-init"
+    other.mkdir(parents=True)
+    fixtures = _doctor_fixtures(tmp_path)
+    agy_skills = fixtures["skill_dirs"]["agy"]
+    agy_skills.mkdir()
+    (agy_skills / "jaxflow").symlink_to(repo_root / "workflow" / "skills" / "jaxflow")
+    lines, _ = jaxflow_cli.cmd_doctor(
+        repo_root=repo_root, which=_doctor_which(repo_root, _DOCTOR_BASE | {"agy"}),
+        read_settings=lambda: {"ok": True, "data": {"integrations": {"github": False, "agents": dict(
+            claude=False, codex=False, opencode=False, agy=True)}}},
+        get=lambda url: (200, {}), **fixtures)
+    diag = _line(lines, "skill:agy missing")
+    assert diag is not None and "jax-init" in diag
+    (agy_skills / "jax-init").symlink_to(other)
+    lines2, _ = jaxflow_cli.cmd_doctor(
+        repo_root=repo_root, which=_doctor_which(repo_root, _DOCTOR_BASE | {"agy"}),
+        read_settings=lambda: {"ok": True, "data": {"integrations": {"github": False, "agents": dict(
+            claude=False, codex=False, opencode=False, agy=True)}}},
+        get=lambda url: (200, {}), **fixtures)
+    diag2 = _line(lines2, "skill:agy missing")
+    assert diag2 is not None and "jax-init" in diag2
 
 
 def test_doctor_skips_agy_binary_skills_and_hooks_when_disabled(tmp_path):

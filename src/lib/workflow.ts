@@ -58,7 +58,7 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 // jaxflow run ledger (spec §2.6): kind/caller enums for run-started, verdict/result
 // for run-finished's role-conditional outcome field.
 export const RUN_KINDS = ["spec", "plan", "diff", "build", "merge"] as const;
-export const CALLERS = ["claude", "codex", "jaxos"] as const;
+export const CALLERS = ["claude", "codex", "agy", "jaxos"] as const;
 export const VERDICTS = ["approve", "approve-with-changes", "reject"] as const;
 export const RESULTS = ["success", "failure", "blocked"] as const;
 

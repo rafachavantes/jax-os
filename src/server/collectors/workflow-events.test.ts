@@ -1658,4 +1658,24 @@ describe("parseIngress - merge question contract (turn-stopped)", () => {
     expect(out).not.toHaveProperty("message_tail");
     expect(out).toMatchObject({ merge_ask: 1, merge_branch: "feat/x", merge_target: "main" });
   });
+
+  it("accepts a run-started event dispatched by agy with a canonical caller_session UUID", () => {
+    const agySession = "11111111-2222-3333-4444-555555555555";
+    const parsed = parseIngress({
+      ...RUN_STARTED,
+      role: "reviewer",
+      payload: {
+        ...RUN_STARTED.payload,
+        runtime: "codex",
+        kind: "spec",
+        caller: "agy",
+        caller_session: agySession,
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.event.payload.caller).toBe("agy");
+      expect(parsed.event.payload.caller_session).toBe(agySession);
+    }
+  });
 });
