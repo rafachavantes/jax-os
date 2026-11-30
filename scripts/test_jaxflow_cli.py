@@ -1208,6 +1208,232 @@ def test_main_accepts_from_jaxos_on_review_build_and_merge(monkeypatch):
     assert seen == [("review", "jaxos"), ("build", "jaxos"), ("merge", "jaxos")]
 
 
+def test_main_accepts_from_agy_on_review_build_and_merge(monkeypatch):
+    seen = []
+    monkeypatch.setattr(jaxflow_review, "dispatch_review", lambda args, **kw: seen.append(("review", args.from_caller)) or "r1")
+    monkeypatch.setattr(jaxflow_build, "dispatch_build", lambda args, **kw: seen.append(("build", args.from_caller)) or "b1")
+    monkeypatch.setattr(jaxflow_merge, "cmd_merge", lambda args, **kw: seen.append(("merge", args.from_caller)) or jaxflow_common.OK)
+    assert jaxflow_cli.main(["review", "--spec", "x.md", "--from", "agy"]) == jaxflow_common.OK
+    assert jaxflow_cli.main([
+        "build", "--plan", "p.md", "--phase", "P", "--branch", "feat/x", "--whitelist", "a",
+        "--verify", "true", "--from", "agy",
+    ]) == jaxflow_common.OK
+    assert jaxflow_cli.main([
+        "merge", "feat/x", "--sha", "a" * 40, "--phase", "P", "--checks", "true",
+        "--target", "main", "--from", "agy",
+    ]) == jaxflow_common.OK
+    assert seen == [("review", "agy"), ("build", "agy"), ("merge", "agy")]
+
+
+# ---- jaxflow wait (Antigravity reactive completion callbacks) ----
+
+_AGY_SESSION = "01234567-89ab-4cde-8f01-23456789abcd"
+_OTHER_AGY_SESSION = "fedcba98-7654-4321-8fed-cba987654321"
+
+
+def _seed_wait_run(db, root, *, session=_AGY_SESSION, kind="spec", caller="agy", role="reviewer"):
+    con = _fresh_db(db)
+    _insert(con, "aaaabbbbcccc", "demo", role, "run-started", {
+        "kind": kind, "caller": caller, "caller_session": session, "repo": str(root),
+    })
+    return con
+
+
+def _insert_wait_finished(db, payload):
+    con = sqlite3.connect(db)
+    _insert(con, "aaaabbbbcccc", "demo", "reviewer", "run-finished", payload)
+    con.close()
+
+
+def test_wait_prints_and_deletes_the_recorded_sessions_completion_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(jaxflow_cli, "WAIT_POLL_INTERVAL_S", 0)
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    session_dir = jaxflow_common.CALLBACKS_ROOT / _AGY_SESSION
+    session_dir.mkdir(parents=True)
+    (session_dir / "aaaabbbbcccc.line").write_text(
+        "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md\nignored\n", encoding="utf-8")
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db)
+    con.close()
+    assert got == "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md"
+    assert not (session_dir / "aaaabbbbcccc.line").exists()
+
+
+def test_wait_ignores_a_conflicting_environment_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(jaxflow_cli, "WAIT_POLL_INTERVAL_S", 0)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", _OTHER_AGY_SESSION)
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    recorded = jaxflow_common.CALLBACKS_ROOT / _AGY_SESSION
+    recorded.mkdir(parents=True)
+    (recorded / "aaaabbbbcccc.line").write_text("[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md\n", encoding="utf-8")
+    conflicting = jaxflow_common.CALLBACKS_ROOT / _OTHER_AGY_SESSION
+    conflicting.mkdir(parents=True)
+    (conflicting / "aaaabbbbcccc.line").write_text("WRONG SESSION\n", encoding="utf-8")
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db)
+    con.close()
+    assert got == "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md"
+    assert (conflicting / "aaaabbbbcccc.line").read_text(encoding="utf-8") == "WRONG SESSION\n"
+
+
+def test_wait_picks_up_a_line_written_on_a_later_poll(tmp_path, monkeypatch):
+    monkeypatch.setattr(jaxflow_cli, "WAIT_POLL_INTERVAL_S", 0)
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    session_dir = jaxflow_common.CALLBACKS_ROOT / _AGY_SESSION
+    session_dir.mkdir(parents=True)
+    calls = []
+
+    def sleep(_seconds):
+        calls.append(1)
+        if len(calls) == 2:
+            (session_dir / "aaaabbbbcccc.line").write_text("[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md\n", encoding="utf-8")
+
+    monkeypatch.setattr(jaxflow_cli.time, "sleep", sleep)
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db)
+    con.close()
+    assert len(calls) == 2
+    assert got == "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md"
+
+
+def test_wait_recovers_from_the_ledger_when_the_line_was_never_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(jaxflow_cli, "WAIT_POLL_INTERVAL_S", 0)
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    calls = []
+
+    def sleep(_seconds):
+        calls.append(1)
+        if len(calls) == 2:
+            _insert_wait_finished(db, {
+                "contract_status": "ok", "verdict": "approve", "report_path": "/report.md",
+            })
+
+    monkeypatch.setattr(jaxflow_cli.time, "sleep", sleep)
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db)
+    con.close()
+    assert len(calls) == 2
+    assert got == "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md"
+
+
+def test_wait_returns_the_ledger_line_when_the_run_already_finished(tmp_path, monkeypatch):
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    _insert_wait_finished(db, {"contract_status": "ok", "verdict": "approve", "report_path": "/report.md"})
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db, timeout=0)
+    con.close()
+    assert got == "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md"
+
+
+def test_wait_recovers_from_the_pending_delivery_spool(tmp_path, monkeypatch):
+    monkeypatch.setattr(jaxflow_cli, "WAIT_POLL_INTERVAL_S", 0)
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    calls = []
+
+    def sleep(_seconds):
+        calls.append(1)
+        if len(calls) == 2:
+            run_dir = root / ".local" / "runs" / "aaaabbbbcccc"
+            run_dir.mkdir(parents=True)
+            (run_dir / "finished.json").write_text(json.dumps({
+                "run_id": "aaaabbbbcccc", "project": "demo", "role": "reviewer",
+                "type": "run-finished",
+                "payload": {"contract_status": "ok", "verdict": "approve", "report_path": "/report.md"},
+            }), encoding="utf-8")
+
+    monkeypatch.setattr(jaxflow_cli.time, "sleep", sleep)
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db)
+    con.close()
+    assert len(calls) == 2
+    assert got == "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md · ledger pending"
+
+
+def test_wait_never_reads_or_deletes_symlinked_callback_targets(tmp_path, monkeypatch):
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    _insert_wait_finished(db, {"contract_status": "ok", "verdict": "approve", "report_path": "/report.md"})
+    external = tmp_path / "external"
+    external.mkdir()
+    secret = external / "aaaabbbbcccc.line"
+    secret.write_text("SECRET\n", encoding="utf-8")
+    callback_root = jaxflow_common.CALLBACKS_ROOT
+    callback_root.mkdir(parents=True, exist_ok=True)
+
+    # (a) the session directory itself is a symlink pointing outside CALLBACKS_ROOT
+    (callback_root / _AGY_SESSION).symlink_to(external)
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db, timeout=0)
+    assert "SECRET" not in got
+    assert secret.read_text(encoding="utf-8") == "SECRET\n"
+    assert got == "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md"
+
+    # (b) the .line file is a symlink to an external file
+    (callback_root / _AGY_SESSION).unlink()
+    (callback_root / _OTHER_AGY_SESSION).mkdir()
+    _insert(con, "bbbbccccdddd", "demo", "reviewer", "run-started", {
+        "kind": "spec", "caller": "agy", "caller_session": _OTHER_AGY_SESSION, "repo": str(root),
+    })
+    _insert(con, "bbbbccccdddd", "demo", "reviewer", "run-finished", {
+        "contract_status": "ok", "verdict": "approve", "report_path": "/report.md",
+    })
+    other_secret = external / "bbbbccccdddd.line"
+    other_secret.write_text("SECRET\n", encoding="utf-8")
+    (callback_root / _OTHER_AGY_SESSION / "bbbbccccdddd.line").symlink_to(other_secret)
+    got = jaxflow_cli.cmd_wait("bbbbccccdddd", db_path=db, timeout=0)
+    assert "SECRET" not in got
+    assert other_secret.read_text(encoding="utf-8") == "SECRET\n"
+    con.close()
+
+
+def test_wait_never_reads_a_symlinked_spool(tmp_path, monkeypatch):
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    external = tmp_path / "external.json"
+    external.write_text(json.dumps({
+        "type": "run-finished", "payload": {"contract_status": "ok", "verdict": "approve"},
+    }), encoding="utf-8")
+    run_dir = root / ".local" / "runs" / "aaaabbbbcccc"
+    run_dir.mkdir(parents=True)
+    (run_dir / "finished.json").symlink_to(external)
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db, timeout=0)
+    con.close()
+    assert "approve" not in got
+    assert got == (
+        "[JAXFLOW] spec aaaabbbbcccc wait expired — run may still be going — "
+        "use jaxflow status/result aaaabbbbcccc")
+    assert external.exists()
+
+
+def test_wait_expiry_prints_the_status_hint(tmp_path, monkeypatch):
+    db, root = tmp_path / "jaxos.db", tmp_path / "repo"
+    root.mkdir()
+    con = _seed_wait_run(db, root)
+    got = jaxflow_cli.cmd_wait("aaaabbbbcccc", db_path=db, timeout=0)
+    con.close()
+    assert got == (
+        "[JAXFLOW] spec aaaabbbbcccc wait expired — run may still be going — "
+        "use jaxflow status/result aaaabbbbcccc")
+
+
+def test_wait_refuses_an_invalid_or_unknown_run(tmp_path):
+    db = tmp_path / "jaxos.db"
+    _fresh_db(db).close()
+    with pytest.raises(ji.Refusal) as exc:
+        jaxflow_cli.cmd_wait("not-a-run", db_path=db)
+    assert exc.value.code == "run-id-invalid"
+    with pytest.raises(ji.Refusal) as exc:
+        jaxflow_cli.cmd_wait("aaaaaaaaaaaa", db_path=db)
+    assert exc.value.code == "unknown-run"
+
+
 def test_jaxos_review_dispatch_forces_no_callback_and_records_caller(monkeypatch):
     with TemporaryDirectory() as raw:
         allow_root = Path(raw) / "repos"
@@ -1621,10 +1847,12 @@ def _doctor_fixtures(tmp_path):
             "claude": tmp_path / "fake-claude-skills",
             "codex": tmp_path / "fake-codex-skills",
             "opencode": tmp_path / "fake-opencode-skills",
+            "agy": tmp_path / "fake-agy-skills",
         },
         hook_files={
             "claude": tmp_path / "fake-claude-hooks.json",
             "codex": tmp_path / "fake-codex-hooks.json",
+            "agy": tmp_path / "fake-agy-hooks.json",
         },
         env_status=lambda: {"state": "ok"},
         home=tmp_path / "home",
@@ -1728,7 +1956,7 @@ def test_doctor_cli_gh_is_missing_but_optional_when_github_integration_is_off(tm
     # wrappers plus tmux/git/rg resolve for real, under repo_root/bin, so gh is the only gap:
     only_gh_missing = jaxflow_cli.cmd_doctor(
         repo_root=repo_root,
-        which=_doctor_which(repo_root, {"jaxflow", "jaxflow-hook", "jax-init", "tmux", "git", "rg", "claude", "codex", "opencode"}),
+        which=_doctor_which(repo_root, {"jaxflow", "jaxflow-hook", "jax-init", "tmux", "git", "rg", "claude", "codex", "opencode", "agy"}),
         read_settings=lambda: {"ok": True, "data": {"integrations": {"github": False, "agents": _ALL_AGENTS_ON}}}, get=lambda url: (200, {}),
         **_doctor_fixtures(tmp_path))
     assert only_gh_missing[1] == 0
@@ -1815,7 +2043,7 @@ def _line(lines, prefix):
 
 
 def test_doctor_all_agents_off_flags_agents_any_and_checks_no_agent(tmp_path):
-    lines, code = _doctor(tmp_path, dict(claude=False, codex=False, opencode=False))
+    lines, code = _doctor(tmp_path, dict(claude=False, codex=False, opencode=False, agy=False))
     assert _line(lines, "agents:any missing — jaxflow will not run: it needs at least one agent configured")
     assert _line(lines, "agents:reviewer") is None
     assert all(_line(lines, p) is None for p in ("cli:claude", "cli:codex", "cli:opencode", "skill:claude", "hook:codex"))
@@ -1823,7 +2051,7 @@ def test_doctor_all_agents_off_flags_agents_any_and_checks_no_agent(tmp_path):
 
 
 def test_doctor_opencode_only_flags_agents_reviewer(tmp_path):
-    lines, code = _doctor(tmp_path, dict(claude=False, codex=False, opencode=True), present={"opencode"})
+    lines, code = _doctor(tmp_path, dict(claude=False, codex=False, opencode=True, agy=False), present={"opencode"})
     assert "agents:any ok" in lines
     assert _line(lines, "agents:reviewer missing — jaxflow review will not run: it needs Claude Code or Codex, builds still work")
     assert "cli:opencode ok" in lines and _line(lines, "cli:claude") is None
@@ -1831,20 +2059,20 @@ def test_doctor_opencode_only_flags_agents_reviewer(tmp_path):
 
 
 def test_doctor_one_reviewer_agent_with_its_cli_passes(tmp_path):
-    lines, code = _doctor(tmp_path, dict(claude=True, codex=False, opencode=False), present={"claude"})
+    lines, code = _doctor(tmp_path, dict(claude=True, codex=False, opencode=False, agy=False), present={"claude"})
     assert "agents:any ok" in lines and "agents:reviewer ok" in lines and "cli:claude ok" in lines
     assert _line(lines, "cli:codex") is None and _line(lines, "skill:opencode") is None
     assert code == 0
 
 
 def test_doctor_cli_of_an_enabled_agent_is_required(tmp_path):
-    lines, code = _doctor(tmp_path, dict(claude=True, codex=False, opencode=False))
+    lines, code = _doctor(tmp_path, dict(claude=True, codex=False, opencode=False, agy=False))
     assert _line(lines, "cli:claude missing")
     assert code != 0
 
 
 def test_doctor_cli_opencode_accepts_the_installer_fallback_under_the_injected_home(tmp_path):
-    agents = dict(claude=False, codex=False, opencode=True)
+    agents = dict(claude=False, codex=False, opencode=True, agy=False)
     home = tmp_path / "home"
     lines, _ = _doctor(tmp_path, agents, home=home)
     assert _line(lines, "cli:opencode missing")
@@ -1861,3 +2089,59 @@ def test_doctor_unreadable_settings_checks_all_agents_non_required_and_emits_no_
     assert _line(lines, "settings:readable missing")
     assert all(_line(lines, f"cli:{a} missing") for a in ("claude", "codex", "opencode"))
     assert _line(lines, "agents:any") is None and _line(lines, "agents:reviewer") is None
+
+
+def test_doctor_checks_agy_binary_skills_and_named_group_stop_hook_when_enabled(tmp_path):
+    repo_root = tmp_path / "checkout"
+    (repo_root / "workflow" / "skills" / "jaxflow").mkdir(parents=True)
+    fixtures = _doctor_fixtures(tmp_path)
+    agy_skills = fixtures["skill_dirs"]["agy"]
+    agy_skills.mkdir()
+    (agy_skills / "jaxflow").symlink_to(repo_root / "workflow" / "skills" / "jaxflow")
+    fixtures["hook_files"]["agy"].write_text(json.dumps({
+        "jaxflow": {"enabled": True, "Stop": [{"type": "command", "command": "jaxflow-hook agy-stop"}]},
+    }), encoding="utf-8")
+    lines, code = jaxflow_cli.cmd_doctor(
+        repo_root=repo_root, which=_doctor_which(repo_root, _DOCTOR_BASE | {"agy"}),
+        read_settings=lambda: {"ok": True, "data": {"integrations": {"github": False, "agents": dict(
+            claude=False, codex=False, opencode=False, agy=True)}}},
+        get=lambda url: (200, {}), **fixtures)
+    assert "cli:agy ok" in lines and "skill:agy ok" in lines and "hook:agy ok" in lines
+    assert "agents:any ok" in lines
+    assert _line(lines, "agents:reviewer missing")
+    assert code != 0  # agy is not a reviewer in v1
+
+
+def test_doctor_skips_agy_binary_skills_and_hooks_when_disabled(tmp_path):
+    lines, _ = _doctor(tmp_path, dict(claude=True, codex=False, opencode=False, agy=False), present={"claude"})
+    assert _line(lines, "cli:agy") is None
+    assert _line(lines, "skill:agy") is None
+    assert _line(lines, "hook:agy") is None
+
+
+def test_doctor_agy_accepts_the_local_bin_fallback_under_the_injected_home(tmp_path):
+    agents = dict(claude=False, codex=False, opencode=False, agy=True)
+    home = tmp_path / "home"
+    lines, _ = _doctor(tmp_path, agents, home=home)
+    assert _line(lines, "cli:agy missing")
+    fallback = home / ".local" / "bin" / "agy"
+    fallback.parent.mkdir(parents=True)
+    fallback.write_text("#!/bin/sh\n")
+    fallback.chmod(0o755)
+    lines, _ = _doctor(tmp_path, agents, home=home)
+    assert "cli:agy ok" in lines
+
+
+def test_doctor_ignores_an_agy_hook_group_that_is_disabled(tmp_path):
+    repo_root = tmp_path / "checkout"
+    repo_root.mkdir()
+    fixtures = _doctor_fixtures(tmp_path)
+    fixtures["hook_files"]["agy"].write_text(json.dumps({
+        "jaxflow": {"enabled": False, "Stop": [{"type": "command", "command": "jaxflow-hook agy-stop"}]},
+    }), encoding="utf-8")
+    lines, _ = jaxflow_cli.cmd_doctor(
+        repo_root=repo_root, which=_doctor_which(repo_root, _DOCTOR_BASE | {"agy"}),
+        read_settings=lambda: {"ok": True, "data": {"integrations": {"github": False, "agents": dict(
+            claude=False, codex=False, opencode=False, agy=True)}}},
+        get=lambda url: (200, {}), **fixtures)
+    assert _line(lines, "hook:agy missing")

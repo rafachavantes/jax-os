@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ import jaxflow_merge as jm
 import jaxflow_review as jv
 import jaxflow_build as jb
 import jaxflow_worker as jw
+import jaxflow_workerkit as jwk
 
 
 REVIEWER_DEFAULTS = {k: v for k, v in jset.REVIEWER_DEFAULTS.items() if k in ("claude", "codex")}
@@ -144,11 +146,13 @@ _DOCTOR_SKILL_DIRS = {
     "claude": Path.home() / ".claude" / "skills",
     "codex": Path.home() / ".codex" / "skills",
     "opencode": Path.home() / ".agents" / "skills",
+    "agy": Path.home() / ".agents" / "skills",
 }
 
 _DOCTOR_HOOK_FILES = {
     "claude": Path.home() / ".claude" / "settings.json",
     "codex": Path.home() / ".codex" / "hooks.json",
+    "agy": Path.home() / ".gemini" / "config" / "hooks.json",
 }
 
 
@@ -180,29 +184,44 @@ def _doctor_skill(harness, repo_root, skill_dirs):
 _JAXFLOW_HOOK_RE = re.compile(r"(\S*scripts/jaxflow_hook\.py)")
 
 
+def _stop_commands(data):
+    """Every Stop-hook command in either the Claude/Codex shape
+    (`{"hooks": {"Stop": [{"hooks": [{"command": ...}]}]}}`) or Antigravity's named-group
+    shape (`{"<group>": {"enabled": bool, "Stop": [{"command": ...}]}}`)."""
+    commands = []
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    stop = hooks.get("Stop") if isinstance(hooks, dict) else None
+    for entry in stop if isinstance(stop, list) else []:
+        inner = entry.get("hooks") if isinstance(entry, dict) else None
+        for h in inner if isinstance(inner, list) else []:
+            if isinstance(h, dict) and isinstance(h.get("command"), str):
+                commands.append(h["command"])
+    for group in data.values() if isinstance(data, dict) else []:
+        if not isinstance(group, dict) or group.get("enabled") is False:
+            continue
+        entries = group.get("Stop")
+        for h in entries if isinstance(entries, list) else []:
+            if isinstance(h, dict) and isinstance(h.get("command"), str):
+                commands.append(h["command"])
+    return commands
+
+
 def _doctor_hook(harness, repo_root, hook_files):
     path = hook_files[harness]
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False, f"{path} missing or unreadable"
-    cmd = ""
-    for entry in data.get("hooks", {}).get("Stop", []):
-        for h in entry.get("hooks", []):
-            cmd = h.get("command", "")
-            if cmd:
-                break
-        if cmd:
-            break
-    if "jaxflow-hook" in cmd:
-        return True, None
-    m = _JAXFLOW_HOOK_RE.search(cmd)
-    if m:
-        try:
-            Path(m.group(1)).resolve().relative_to(repo_root)
+    for cmd in _stop_commands(data):
+        if "jaxflow-hook" in cmd:
             return True, None
-        except (OSError, ValueError):
-            pass
+        m = _JAXFLOW_HOOK_RE.search(cmd)
+        if m:
+            try:
+                Path(m.group(1)).resolve().relative_to(repo_root)
+                return True, None
+            except (OSError, ValueError):
+                pass
     return False, f"no Stop hook in {path} resolves to jaxflow-hook or this checkout"
 
 
@@ -248,22 +267,25 @@ def cmd_doctor(*, env=None, which=None, repo_root=None, read_settings=None, get=
     def has_cli(name):
         if which(name):
             return True
-        if name != "opencode":
+        if name == "opencode":
+            installed = home / ".opencode" / "bin" / "opencode"  # the official installer's location
+        elif name == "agy":
+            installed = home / ".local" / "bin" / "agy"
+        else:
             return False
-        installed = home / ".opencode" / "bin" / "opencode"  # the official installer's location
         return installed.is_file() and os.access(installed, os.X_OK)
 
     for name in ("jaxflow", "jaxflow-hook", "jax-init"):
         ok, hint = _doctor_wrapper(name, which, repo_root)
         check(f"wrapper:{name}", ok, True, hint)
 
-    for harness in ("claude", "codex", "opencode"):
+    for harness in ("claude", "codex", "opencode", "agy"):
         if not agent_on(harness):
             continue
         ok, hint = _doctor_skill(harness, repo_root, skill_dirs)
         check(f"skill:{harness}", ok, False, hint)
 
-    for harness in ("claude", "codex"):
+    for harness in ("claude", "codex", "agy"):
         if not agent_on(harness):
             continue
         ok, hint = _doctor_hook(harness, repo_root, hook_files)
@@ -278,7 +300,7 @@ def cmd_doctor(*, env=None, which=None, repo_root=None, read_settings=None, get=
     check("cli:gh", bool(which("gh")), github_on,
           "install gh or turn integrations.github off in /settings")
 
-    for name in ("claude", "codex", "opencode"):
+    for name in ("claude", "codex", "opencode", "agy"):
         if agent_on(name):
             check(f"cli:{name}", has_cli(name), agents_cfg is not None,
                   f"install {name} or turn it off in /settings -> General")
@@ -377,6 +399,151 @@ def cmd_mission_show(*, get=_get):
     if not (200 <= status < 300) or not isinstance(decoded, dict) or decoded.get("ok") is not True:
         raise Refusal("mission-hub-unreachable")
     return _format_mission_show(decoded.get("data"))
+
+
+WAIT_POLL_INTERVAL_S = 1.0
+
+
+def _read_capped_no_follow(path, cap):
+    """Read a regular file without following a symlink at `path`; None on any failure."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, cap + 1)
+    finally:
+        os.close(fd)
+    return data if len(data) <= cap else None
+
+
+def _callback_line_file(caller_session, run_id):
+    """`<CALLBACKS_ROOT>/<caller_session>/<run_id>.line` only when every component is a
+    real directory/file (never a symlink) and the resolved path stays inside the root."""
+    if not (isinstance(caller_session, str) and jc.UUID_RE.fullmatch(caller_session)
+            and isinstance(run_id, str) and jc._RUN_ID_RE.fullmatch(run_id)):
+        return None
+    root = jc.CALLBACKS_ROOT
+    try:
+        root_info = root.lstat()
+        if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+            return None
+        session_dir = root / caller_session
+        session_info = session_dir.lstat()
+        if stat.S_ISLNK(session_info.st_mode) or not stat.S_ISDIR(session_info.st_mode):
+            return None
+        line = session_dir / f"{run_id}.line"
+        if line.is_symlink() or not jc._contained(line, root.resolve()):
+            return None
+        return line
+    except (OSError, RuntimeError):
+        return None
+
+
+def _spooled_finished_payload(repo, run_id):
+    """The pending-delivery spool's run-finished payload, or None. Symlink-safe and
+    contained under `<repo>/.local/runs` (the same check `_safe_run_subpath` enforces)."""
+    if not isinstance(repo, str) or not repo:
+        return None
+    try:
+        run_dir = jc._safe_run_subpath(Path(repo), "runs", run_id)
+    except (OSError, TypeError):
+        return None
+    if run_dir is None:
+        return None
+    spool = run_dir / "finished.json"
+    if spool.is_symlink():
+        return None
+    raw = _read_capped_no_follow(spool, 64 * 1024)
+    if raw is None:
+        return None
+    try:
+        event = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    payload = event.get("payload") if isinstance(event, dict) else None
+    if not isinstance(event, dict) or event.get("type") != "run-finished" or not isinstance(payload, dict):
+        return None
+    return payload
+
+
+def _finished_line(kind, run_id, role, payload, *, ledger_pending=False, fallback=None):
+    status = payload.get("contract_status")
+    result = payload.get("result")
+    verdict = payload.get("verdict")
+    if status == "cancelled":
+        outcome = "cancelled"
+    elif result is not None or verdict is not None:
+        outcome = result if role == "builder" else verdict
+    else:
+        outcome = "no verdict" if role == "reviewer" else "no result"
+    return jwk.format_callback_line(
+        kind, run_id, outcome, stage=payload.get("stage"), diagnostic=payload.get("diagnostic"),
+        contract_status=status, report_path=payload.get("report_path"),
+        ledger_pending=ledger_pending, fallback=fallback,
+    )
+
+
+def _wait_row(db_path, run_id, type_, columns):
+    con = jc._open_ro(db_path)
+    con.row_factory = sqlite3.Row
+    try:
+        return con.execute(
+            f"SELECT {columns} FROM workflow_events WHERE run_id = ? AND type = ? LIMIT 1",
+            (run_id, type_),
+        ).fetchone()
+    finally:
+        con.close()
+
+
+def cmd_wait(run_id, *, db_path=None, timeout=14280):
+    """`jaxflow wait <run_id>`: the authoritative `caller_session` comes from the run's
+    own `run-started` ledger row, never the environment. Each poll checks, in order, the
+    file-drop line, the ledger's `run-finished` row, and the pending-delivery spool, so a
+    missed or undelivered callback never stalls until `timeout`."""
+    if not (isinstance(run_id, str) and jc._RUN_ID_RE.fullmatch(run_id)):
+        raise Refusal("run-id-invalid")
+    db_path = db_path or jr.DB_PATH
+    try:
+        started = _wait_row(db_path, run_id, "run-started", "role, payload")
+    except sqlite3.Error:
+        raise Refusal("unknown-run") from None
+    if not started:
+        raise Refusal("unknown-run")
+    started_payload = json.loads(started["payload"])
+    caller_session = started_payload.get("caller_session")
+    kind = started_payload.get("kind") or started["role"]
+    repo = started_payload.get("repo")
+    fallback = started_payload.get("fallback")
+    deadline = time.monotonic() + timeout
+    while True:
+        line_file = _callback_line_file(caller_session, run_id)
+        if line_file is not None:
+            raw = _read_capped_no_follow(line_file, 4096)
+            if raw is not None:
+                try:
+                    line_file.unlink()
+                except OSError:
+                    pass
+                text = raw.decode("utf-8", errors="replace")
+                return text.splitlines()[0] if text else ""
+        try:
+            finished = _wait_row(db_path, run_id, "run-finished", "payload")
+        except sqlite3.Error:
+            finished = None
+        if finished:
+            return _finished_line(
+                kind, run_id, started["role"], json.loads(finished["payload"]), fallback=fallback)
+        spooled = _spooled_finished_payload(repo, run_id)
+        if spooled is not None:
+            return _finished_line(
+                kind, run_id, started["role"], spooled, ledger_pending=True, fallback=fallback)
+        if time.monotonic() >= deadline:
+            return (f"[JAXFLOW] {kind} {run_id} wait expired — run may still be going — "
+                    f"use jaxflow status/result {run_id}")
+        time.sleep(WAIT_POLL_INTERVAL_S)
 
 
 def cmd_status(run_id, *, run=jr.run_command, db_path=None):
@@ -681,7 +848,7 @@ def _add_from(parser, help_text):
     """The `--from` caller-identity option shared by review, build, pr open, release and merge
     (the help text differs: dispatch verbs also need the session variable)."""
     parser.add_argument(
-        "--from", dest="from_caller", choices=("claude", "codex", "jaxos"), help=help_text,
+        "--from", dest="from_caller", choices=("claude", "codex", "agy", "jaxos"), help=help_text,
     )
 
 
@@ -969,6 +1136,17 @@ def _add_run_query_parsers(sub):
     )
     cancel.add_argument("run_id", help=_RUN_ID_HELP)
     cancel.set_defaults(func=_cli_cancel)
+    wait = sub.add_parser(
+        "wait",
+        help="Block until a run finishes and print its completion line.",
+        description="Poll for a run's completion line, its ledger run-finished row, or its "
+                     "pending-delivery spool, then print the [JAXFLOW] line and exit 0. On "
+                     "timeout prints the status hint and exits 0.",
+    )
+    wait.add_argument("run_id", help=_RUN_ID_HELP)
+    wait.add_argument("--timeout", type=int, default=14280,
+                      help="Seconds to wait before printing the expiry hint (default 14280).")
+    wait.set_defaults(func=_cli_wait)
     sub.add_parser("doctor", help="Read-only health check: what is and isn't wired up.").set_defaults(func=_cli_doctor)
 
 
@@ -1053,6 +1231,11 @@ def _cli_merge(args, deps):
 
 def _cli_status(args, deps):
     print(cmd_status(args.run_id, run=deps.run))
+    return jc.OK
+
+
+def _cli_wait(args, deps):
+    print(cmd_wait(args.run_id, timeout=args.timeout))
     return jc.OK
 
 

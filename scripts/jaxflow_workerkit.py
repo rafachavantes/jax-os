@@ -447,6 +447,23 @@ def threat_model_line(mode):
     return _THREAT_MODEL_LINES.get(mode)
 
 
+def format_callback_line(kind, run_id, outcome, *, stage=None, diagnostic=None,
+                         contract_status=None, report_path=None, ledger_pending=False, fallback=None):
+    """The ONE `[JAXFLOW] ...` completion-line formatter, shared by `_send_callback` and
+    `jaxflow wait`'s ledger/spool recovery so both render byte-identical text."""
+    line = f"[JAXFLOW] {kind} {run_id} finished — {outcome}"
+    if stage is not None:
+        line += f" · {stage} — {diagnostic}"
+    if contract_status in ("missing", "invalid"):
+        line += f" [report {contract_status}]"
+    line += f" — {report_path if report_path is not None else 'no report'}"
+    if ledger_pending:
+        line += " · ledger pending"
+    if fallback:
+        line += f" (fallback: {fallback})"
+    return line
+
+
 def _send_callback(manifest, *, kind, outcome, report_path, stage=None,
                     diagnostic=None, contract_status=None, ledger_pending=False):
     """line: `[JAXFLOW] <kind> <run_id> finished — <outcome>[ · <stage> —
@@ -468,16 +485,11 @@ def _send_callback(manifest, *, kind, outcome, report_path, stage=None,
     calls this with a `run_id` it never validated). Silent no-op on `no_callback`."""
     if manifest.get("no_callback"):
         return
-    line = f"[JAXFLOW] {kind} {manifest['run_id']} finished — {outcome}"
-    if stage is not None:
-        line += f" · {stage} — {diagnostic}"
-    if contract_status in ("missing", "invalid"):
-        line += f" [report {contract_status}]"
-    line += f" — {report_path if report_path is not None else 'no report'}"
-    if ledger_pending:
-        line += " · ledger pending"
-    if manifest.get("fallback"):
-        line += f" (fallback: {manifest['fallback']})"
+    line = format_callback_line(
+        kind, manifest["run_id"], outcome, stage=stage, diagnostic=diagnostic,
+        contract_status=contract_status, report_path=report_path,
+        ledger_pending=ledger_pending, fallback=manifest.get("fallback"),
+    )
     if manifest.get("caller") == "codex":
         session = manifest.get("caller_session")
         failure = None
