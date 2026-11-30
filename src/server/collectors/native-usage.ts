@@ -25,6 +25,7 @@ import {
   nextPendingDir,
   persistOpenCodeBatch,
   pruneNativeUsage,
+  refreshUsageRollups,
   registerNativeFile,
   selectIngestionCandidates,
   setDiscoveryCurrentDir,
@@ -2312,6 +2313,13 @@ export async function runNativeUsagePass(deps: NativeCollectorDeps): Promise<voi
     if (deps.projects) await resolveUsageProjects(deps.db, deps.projects);
   } catch {
     /* never fail a collection pass over project resolution */
+  }
+  // Roll-up maintenance is best-effort and independent of the blocks above: a failure
+  // leaves the previous roll-ups in place and is retried on the next pass.
+  try {
+    refreshUsageRollups(deps.db, deps.now());
+  } catch {
+    /* never fail a collection pass over a roll-up refresh */
   }
 }
 

@@ -19,7 +19,8 @@ import {
   markFileFailure,
   NO_PROJECT_FILTER,
   pruneNativeUsage,
-  queryNativeUsage,
+  queryNativeUsage as queryRollup,
+  recomputeAllUsageDays,
   registerNativeFile,
   selectIngestionCandidates,
   setSourceStatus,
@@ -40,6 +41,12 @@ import {
 
 const NOW = Date.parse("2026-11-18T12:00:00Z") / 1000;
 const DAY = 86400;
+
+// Every snapshot read happens after an explicit recompute of the test's raw rows.
+function queryNativeUsage(db: Database.Database, opts: Parameters<typeof queryRollup>[1]) {
+  recomputeAllUsageDays(db);
+  return queryRollup(db, opts);
+}
 
 function claude(raw: Record<string, unknown>): NativeUsageItem {
   const line = JSON.stringify({
@@ -133,7 +140,7 @@ describe("migration 15 native usage tables", () => {
     const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[])
       .map((i) => i.name);
     expect(indexes).toContain("native_usage_items_context_ref");
-    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.pragma("user_version", { simple: true })).toBe(18);
     db.close();
   });
 });
@@ -173,7 +180,7 @@ describe("migration 16 and model attribution", () => {
     }));
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.pragma("user_version", { simple: true })).toBe(18);
     const cols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
     expect(cols).toContain("cwd");
     expect(cols).toContain("raw_model");
@@ -454,7 +461,7 @@ describe("migration 17 project columns", () => {
     ).get();
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(17);
+    expect(db.pragma("user_version", { simple: true })).toBe(18);
     expect(db.prepare(
       "SELECT harness, item_id, session_id, agent, model, ts, day, cwd, raw_model FROM native_usage_items",
     ).get()).toEqual(itemBefore);
@@ -757,10 +764,13 @@ describe("queryNativeUsage", () => {
     upsertNativeUsageItem(db, old);
     upsertNativeUsageItem(db, boundary);
     upsertNativeUsageItem(db, recent);
-    expect(queryNativeUsage(db, { period: 90, now: NOW }).history.cutoffDay).toBe("2026-08-20");
+    expect(queryNativeUsage(db, { period: 90, now: NOW }).history.cutoffDay).toBe("2026-08-18");
     pruneNativeUsage(db, NOW);
     const snap = queryNativeUsage(db, { period: 90, now: NOW });
+    expect(snap.history.cutoffDay).toBe("2026-08-18");
     expect(snap.totalTokens).toBe(4);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_days WHERE day = '2026-08-18'").get())
+      .toEqual({ n: 1 });
     expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_items").get()).toEqual({ n: 2 });
     db.close();
   });
@@ -850,7 +860,7 @@ describe("byProject slices and the project filter", () => {
     db.close();
   });
 
-  it("lists project options from the fixed 90-day window and appends the sentinel only when null rows exist", () => {
+  it("lists project options from all stored days and appends the sentinel only when null rows exist", () => {
     const db = openDb(":memory:");
     upsertNativeUsageItem(db, claude({ sessionId: "s1", message: { id: "p1", usage: { input_tokens: 1, output_tokens: 1 } } }));
     upsertNativeUsageItem(db, claude({ sessionId: "s2", message: { id: "p2", usage: { input_tokens: 1, output_tokens: 1 } } }));
@@ -863,7 +873,7 @@ describe("byProject slices and the project filter", () => {
     db.prepare("UPDATE native_usage_items SET project = 'alpha' WHERE item_id = 'p2'").run();
     db.prepare("UPDATE native_usage_items SET project = 'gamma' WHERE item_id = 'old'").run();
     const snap = queryNativeUsage(db, { period: 7, now: NOW });
-    expect(snap.filters.projects).toEqual(["alpha", "beta", NO_PROJECT_FILTER]);
+    expect(snap.filters.projects).toEqual(["alpha", "beta", "gamma", NO_PROJECT_FILTER]);
     expect(snap.filters.agents).toEqual(["Claude Code"]);
     expect(snap.filters.models).toEqual([UNKNOWN_MODEL_FILTER]);
     db.close();
@@ -1273,8 +1283,13 @@ function legacySnapshot(db: ReturnType<typeof openDb>, opts: LegacyQuery) {
     daily,
     byModel: [...models.entries()]
       .map(([name, grouped]) => legacySlice(name, grouped))
-      .sort((a, b) => b.tokens - a.tokens || (a.name === UNKNOWN_MODEL_FILTER ? 1 : b.name === UNKNOWN_MODEL_FILTER ? -1 : 0)),
-    byAgent: [...agents.entries()].map(([name, grouped]) => legacySlice(name, grouped)).sort((a, b) => b.tokens - a.tokens),
+      .sort((a, b) =>
+        b.tokens - a.tokens ||
+        (a.name === UNKNOWN_MODEL_FILTER ? 1 : b.name === UNKNOWN_MODEL_FILTER ? -1 : 0) ||
+        (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+    byAgent: [...agents.entries()]
+      .map(([name, grouped]) => legacySlice(name, grouped))
+      .sort((a, b) => b.tokens - a.tokens || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
     sessions: { lead: lead.size, child: child.size },
     mixedProjectionSessions: f1.sessions,
     excludedV1Items: f1.items,
@@ -1357,7 +1372,7 @@ function seedAggregationFixture(db: ReturnType<typeof openDb>): void {
 }
 
 describe("scoped projection diagnostics and reduced SQL aggregation", () => {
-  it("keeps the old day-index order for equal-token slices across days", () => {
+  it("orders equal-token slices by name", () => {
     const db = openDb(":memory:");
     for (const [id, agent, model, daysAgo] of [["late", "Z-late", "zeta", 0], ["early", "A-early", "alpha", 1]] as const) {
       upsertNativeUsageItem(db, opencode({ session_id: id, message_id: id, agent, model_id: model,
@@ -1391,7 +1406,7 @@ describe("scoped projection diagnostics and reduced SQL aggregation", () => {
     db.close();
   });
 
-  it("keeps the frozen first-occurrence order for equal-token slices, including filters", () => {
+  it("orders equal-token slices by name, including filters", () => {
     const db = openDb(":memory:");
     // Seeded reverse-alphabetically: alphabetical group order would invert the ties.
     const tie = (agent: string, model: string | null, input: number, id: string) =>
@@ -1424,9 +1439,9 @@ describe("scoped projection diagnostics and reduced SQL aggregation", () => {
       );
     }
     expect(queryNativeUsage(db, { period: 30, now: NOW }).byModel.map((s) => s.name))
-      .toEqual(["provider-x/m1", "provider-x/zeta", "provider-x/alpha", UNKNOWN_MODEL_FILTER, "provider-x/m2"]);
+      .toEqual(["provider-x/m1", "provider-x/alpha", "provider-x/zeta", UNKNOWN_MODEL_FILTER, "provider-x/m2"]);
     expect(queryNativeUsage(db, { period: 30, now: NOW }).byAgent.map((s) => s.name))
-      .toEqual(["agent-z", "Z", "A", "agent-c", "agent-a"]);
+      .toEqual(["agent-z", "A", "Z", "agent-c", "agent-a"]);
     db.close();
   });
 
@@ -1501,7 +1516,7 @@ describe("scoped projection diagnostics and reduced SQL aggregation", () => {
     let transferred = 0;
     (db as unknown as { prepare: typeof db.prepare }).prepare = ((sql: string) => {
       const statement = original(sql);
-      if (/GROUP BY/i.test(sql) && /native_usage_items/i.test(sql)) {
+      if (/GROUP BY/i.test(sql) && /native_usage_days/i.test(sql)) {
         const all = statement.all.bind(statement);
         statement.all = ((...args: unknown[]) => {
           const rows = all(...args) as unknown[];
@@ -1515,6 +1530,7 @@ describe("scoped projection diagnostics and reduced SQL aggregation", () => {
     // measured row transfer stays far below the item count (groups, not items).
     const snap = queryNativeUsage(db, { period: 7, now: NOW });
     expect(snap.totalTokens).toBe(2000 * 120);
+    expect(transferred).toBeGreaterThan(0);
     expect(transferred).toBeLessThan(100);
     expect(db.prepare).not.toBe(original);
     db.close();

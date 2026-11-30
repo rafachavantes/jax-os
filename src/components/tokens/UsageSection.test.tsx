@@ -50,6 +50,11 @@ function snapshot(over: Partial<NativeUsageSnapshot> = {}): NativeUsageSnapshot 
       { name: "alpha", allInput: 120, allOutput: 33, tokens: 153, cost: null, currency: null, items: 1 },
       { name: "__none__", allInput: 10, allOutput: 5, tokens: 15, cost: null, currency: null, items: 1 },
     ],
+    projectTotals: [
+      { name: "alpha", allInput: 120, allOutput: 33, tokens: 153 },
+      { name: "__none__", allInput: 10, allOutput: 5, tokens: 15 },
+    ],
+    projectTotalsSince: "2026-08-31",
     sessions: { lead: 2, child: 0 },
     sources: [
       { source: "claude", state: "available", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
