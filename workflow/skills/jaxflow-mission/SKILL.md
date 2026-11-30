@@ -60,7 +60,7 @@ obey them, jaxflow does not enforce them, and `--checks` runs arbitrary shell, s
 |---|---|
 | Land anything on a production target (`dual-branch-pr` production `main`, `release/*` heads, `jaxflow release`) | `merge-contract.md` already needs a distinct agreement; autonomy never supplies it. |
 | Deploy | Includes any LIVE/production deployment. |
-| Edit shared config: `~/.jax-os/agent-settings.json`, hooks, `~/.claude/settings.json` | |
+| Edit shared config: `~/.jax-os/agent-settings.json`, hooks, `~/.claude/settings.json`; Antigravity's `~/.gemini/config/AGENTS.md` and `~/.gemini/config/hooks.json` | |
 | Change the acceptance criteria of a plan or spec | Rewording a finding's fix is fine; moving the bar is not. |
 | Choose new work outside the milestones | |
 | Delete unmerged branches | |
