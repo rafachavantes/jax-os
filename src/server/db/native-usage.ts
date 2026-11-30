@@ -1053,6 +1053,83 @@ const CANONICAL = `(i.harness <> 'opencode' OR i.projection = 'v2' OR NOT EXISTS
    WHERE v2.harness = 'opencode' AND v2.projection = 'v2' AND v2.session_id = i.session_id
 ))`;
 
+// The old diagnostic predicate, moved verbatim: a v1 candidate counts only when its
+// session has v2 rows anywhere and no v2 row mirrors its own message. Both lookups are
+// global, never limited to the recomputed range or dimensions.
+const V1_GAP = `(i.harness = 'opencode' AND i.projection = 'v1'
+  AND substr(i.item_id, -3) = '|v1'
+  AND EXISTS (
+    SELECT 1 FROM native_usage_items v2
+     WHERE v2.harness = 'opencode' AND v2.projection = 'v2' AND v2.session_id = i.session_id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM native_usage_items mirror
+     WHERE mirror.harness = 'opencode' AND mirror.projection = 'v2'
+       AND mirror.session_id = i.session_id
+       AND mirror.item_id = substr(i.item_id, 1, length(i.item_id) - 3) || '|v2'
+  ))`;
+
+// THE recompute primitive: in one transaction, delete every row of BOTH roll-up tables
+// whose day falls in the inclusive range, then re-insert the aggregates of the raw rows
+// in that range. The delete is by range, so a day emptied of raw rows is cleared too.
+export function recomputeUsageRange(
+  db: Database.Database,
+  fromDay: string,
+  toDay: string,
+): void {
+  if (fromDay > toDay) return;
+  const deleteDays = db.prepare("DELETE FROM native_usage_days WHERE day >= ? AND day <= ?");
+  const deleteSessions = db.prepare(
+    "DELETE FROM native_usage_session_days WHERE day >= ? AND day <= ?",
+  );
+  const insertDays = db.prepare(
+    `INSERT INTO native_usage_days
+       (day, project, agent, model, cost_currency, cost_present, items,
+        all_input, all_output, cache_read, cache_write, reasoning, cost_sum, identity_conflict)
+     SELECT i.day, COALESCE(i.project, ''), i.agent, COALESCE(i.model, ''), COALESCE(i.cost_currency, ''),
+            CASE WHEN i.cost_amount IS NULL THEN 0 ELSE 1 END,
+            COUNT(*), SUM(i.all_input), SUM(i.all_output),
+            SUM(i.cache_read), SUM(i.cache_write), SUM(i.reasoning),
+            SUM(i.cost_amount),
+            MAX(i.identity_conflict)
+       FROM native_usage_items i
+      WHERE i.day >= ? AND i.day <= ? AND ${CANONICAL}
+      GROUP BY 1, 2, 3, 4, 5, 6`,
+  );
+  const insertSessions = db.prepare(
+    `INSERT INTO native_usage_session_days
+       (day, harness, session_id, child_id, is_child, canonical, project, agent, model, v1_gap_items)
+     SELECT day, harness, session_id, child_id, MAX(is_child), MAX(canonical), project, agent, model, SUM(gap)
+       FROM (
+         SELECT i.day AS day, i.harness AS harness, i.session_id AS session_id, i.child_id AS child_id,
+                i.is_child AS is_child, COALESCE(i.project, '') AS project, i.agent AS agent,
+                COALESCE(i.model, '') AS model,
+                CASE WHEN ${CANONICAL} THEN 1 ELSE 0 END AS canonical,
+                CASE WHEN ${V1_GAP} THEN 1 ELSE 0 END AS gap
+           FROM native_usage_items i
+          WHERE i.day >= ? AND i.day <= ?
+       )
+      WHERE canonical = 1 OR gap = 1
+      GROUP BY day, harness, session_id, child_id, project, agent, model`,
+  );
+  db.transaction(() => {
+    deleteDays.run(fromDay, toDay);
+    deleteSessions.run(fromDay, toDay);
+    insertDays.run(fromDay, toDay);
+    insertSessions.run(fromDay, toDay);
+  })();
+}
+
+// Test-only helper for fresh databases: it ignores frozen_through_day, so it is not a
+// repair tool and must never run on a database that has frozen days.
+export function recomputeAllUsageDays(db: Database.Database): void {
+  const row = db
+    .prepare("SELECT MIN(day) AS min, MAX(day) AS max FROM native_usage_items")
+    .get() as { min: string | null; max: string | null };
+  if (row.min === null || row.max === null) return;
+  recomputeUsageRange(db, row.min, row.max);
+}
+
 type TotalRow = {
   items: number;
   all_input: number | null;
