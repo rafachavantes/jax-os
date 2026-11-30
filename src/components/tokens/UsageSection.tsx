@@ -1,11 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useReducer, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { RelativeTime } from "@/components/RelativeTime";
 import { useTokensApi } from "@/lib/useTokensApi";
-import { isCollectionStale, isUnresolvedModel } from "@/lib/usage-display";
+import {
+  initialRangeSelection,
+  isCollectionStale,
+  isUnresolvedModel,
+  nextRangeSelection,
+  type RangeAction,
+  type RangeSelection,
+} from "@/lib/usage-display";
 import {
   type NativeUsageSnapshot,
   type RangeKey,
@@ -32,13 +39,30 @@ const STATE_STYLE: Record<SourceState, string> = {
   disabled: "bg-surface-3 text-muted",
 };
 
-export function usagePath(range: RangeKey, agent: string, model: string, project = ""): string {
-  const params = new URLSearchParams({ range });
+export function usagePath(
+  range: RangeKey,
+  agent: string,
+  model: string,
+  project = "",
+  from = "",
+  to = "",
+): string {
+  const params = from && to ? new URLSearchParams({ from, to }) : new URLSearchParams({ range });
   if (agent) params.set("agent", agent);
   if (model) params.set("model", model);
   if (project) params.set("project", project);
   return `usage?${params.toString()}`;
 }
+
+export const requestPath = (
+  applied: RangeSelection["applied"],
+  agent: string,
+  model: string,
+  project: string,
+) =>
+  applied.kind === "dates"
+    ? usagePath("7d", agent, model, project, applied.from, applied.to)
+    : usagePath(applied.preset, agent, model, project);
 
 function BurnChart({ daily, locale }: { daily: NativeUsageSnapshot["daily"]; locale: string }) {
   const max = Math.max(1, ...daily.map((d) => d.tokens));
@@ -157,11 +181,15 @@ function CoverageRow({ source }: { source: SourceCoverage }) {
 export function UsageSection() {
   const t = useTranslations("tokens.usage");
   const locale = useLocale();
-  const [range, setRange] = useState<RangeKey>("7d");
+  const today = new Date().toISOString().slice(0, 10); // UTC day, same basis as the server
+  const [sel, dispatch] = useReducer(
+    (s: RangeSelection, a: RangeAction) => nextRangeSelection(s, a, today),
+    initialRangeSelection,
+  );
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
   const [project, setProject] = useState("");
-  const path = usagePath(range, agent, model, project);
+  const path = requestPath(sel.applied, agent, model, project);
   const { data, isError, dataUpdatedAt } = useTokensApi<NativeUsageSnapshot>(path, 60_000);
   const snapshot = data?.ok ? data.data : undefined;
   const sources = snapshot?.sources ?? [];
@@ -183,13 +211,33 @@ export function UsageSection() {
           {RANGE_KEYS.map((r) => (
             <button
               key={r}
-              onClick={() => setRange(r)}
-              className={`h-[30px] rounded-full px-4 text-xs font-semibold ${range === r ? "bg-brand text-on-brand" : "text-muted"}`}
+              onClick={() => dispatch({ type: "pickPreset", preset: r })}
+              className={`h-[30px] rounded-full px-4 text-xs font-semibold ${sel.applied.kind === "preset" && sel.applied.preset === r ? "bg-brand text-on-brand" : "text-muted"}`}
             >
               {t(`period.${r}`)}
             </button>
           ))}
         </div>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
+          {t("dateFrom")}
+          <input
+            type="date"
+            value={sel.from}
+            max={today}
+            onChange={(event) => dispatch({ type: "setFrom", value: event.target.value })}
+            className="h-[30px] rounded-md border border-line bg-surface px-2 text-xs text-body-ink"
+          />
+        </label>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
+          {t("dateTo")}
+          <input
+            type="date"
+            value={sel.to}
+            max={today}
+            onChange={(event) => dispatch({ type: "setTo", value: event.target.value })}
+            className="h-[30px] rounded-md border border-line bg-surface px-2 text-xs text-body-ink"
+          />
+        </label>
         <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
           {t("agent")}
           <select

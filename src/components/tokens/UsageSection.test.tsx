@@ -24,7 +24,8 @@ vi.mock("@/lib/useTokensApi", () => ({
   },
 }));
 
-import { UsageSection, usagePath } from "./UsageSection";
+import { initialRangeSelection, nextRangeSelection } from "@/lib/usage-display";
+import { requestPath, UsageSection, usagePath } from "./UsageSection";
 
 function snapshot(over: Partial<NativeUsageSnapshot> = {}): NativeUsageSnapshot {
   return {
@@ -313,5 +314,54 @@ describe("UsageSection", () => {
     expect(html).toContain("utcNote");
     expect(html).toContain("mixedProjection");
     expect(html).toContain("cacheNote");
+  });
+
+  it("adds the custom dates to the query path without a range preset", () => {
+    expect(usagePath("7d", "", "", "", "2026-11-01", "2026-11-10")).toBe("usage?from=2026-11-01&to=2026-11-10");
+    expect(usagePath("7d", "Claude Code", "", "", "2026-11-01", "2026-11-10"))
+      .toBe("usage?from=2026-11-01&to=2026-11-10&agent=Claude+Code");
+    expect(usagePath("30d", "", "", "", "2026-11-01", "")).toBe("usage?range=30d");
+  });
+
+  it("derives the request path from the applied range selection", () => {
+    const today = "2026-11-18";
+    const start = nextRangeSelection(initialRangeSelection, { type: "setFrom", value: "2026-11-01" }, today);
+    const pair = nextRangeSelection(start, { type: "setTo", value: "2026-11-10" }, today);
+    expect(requestPath(pair.applied, "", "", "")).toBe("usage?from=2026-11-01&to=2026-11-10");
+
+    const cleared = nextRangeSelection(pair, { type: "setTo", value: "" }, today);
+    expect(requestPath(cleared.applied, "", "", "")).toBe("usage?from=2026-11-01&to=2026-11-10");
+
+    const preset = nextRangeSelection(cleared, { type: "pickPreset", preset: "30d" }, today);
+    expect(requestPath(preset.applied, "", "", "")).toBe("usage?range=30d");
+  });
+
+  it("requests the default preset on the first render", () => {
+    harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+    harness.paths.length = 0;
+    expect(() => render()).not.toThrow();
+    expect(harness.paths.at(-1)).toBe("usage?range=7d");
+  });
+
+  it("renders two empty date inputs bounded to today", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-11-18T12:00:00Z"));
+    try {
+      harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+      const html = render();
+      expect(html.match(/type="date"/g)).toHaveLength(2);
+      expect(html.match(/max="2026-11-18"/g)).toHaveLength(2);
+      expect(html).toContain("dateFrom");
+      expect(html).toContain("dateTo");
+      expect(html).not.toContain('value="2026');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("highlights only the active preset", () => {
+    harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+    const html = render();
+    expect(html.match(/bg-brand text-on-brand/g)).toHaveLength(1);
   });
 });
