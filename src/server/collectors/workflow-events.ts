@@ -1,5 +1,5 @@
 import {
-    CALLERS, CAPSULE_STATUSES, CHILD_LOG_REASONS, CONTRACT_STATUSES, CONTROL_CHARS_RE, EMITTERS, EVENT_MATRIX, EVENT_TYPES, GITHUB_PR_URL_RE, isCodexEmitter, LIMITS, PANE_RE, PHASE_TITLE_RE, PROJECT_LABEL, STAGES,
+    CALLERS, CAPSULE_STATUSES, CHILD_LOG_REASONS, CONTRACT_STATUSES, CONTROL_CHARS_RE, EMITTERS, EVENT_MATRIX, EVENT_TYPES, GITHUB_PR_URL_RE, isAgyEmitter, isCodexEmitter, LIMITS, PANE_RE, PHASE_TITLE_RE, PROJECT_LABEL, STAGES,
     ROLES, RUN_KINDS, RUNTIMES, RESULTS, SHA40, SOURCES, SOURCE_BY_EMITTER, TMUX_INCARNATION_RE, TMUX_TARGET, TOKEN,
   TOOL_USE_ID, UUID_RE, VERDICTS, type AnswerRequest, type Emitter, type EventType, type Role, type WorkflowEventInput,
   type Source, type WorkflowEventRow, validMissionText,
@@ -575,6 +575,12 @@ export function parseIngress(body: unknown): ParseResult {
           pane = paneRaw;
         }
         if (!harness_session || !UUID_RE.test(harness_session)) fail("codex event requires a canonical session uuid");
+      } else if (isAgyEmitter(emitter)) {
+        // Antigravity binds conversation UUID <-> pane with the exact tmux incarnation, so BOTH
+        // the pane and the canonical UUID are required identity (never cwd or a fallback).
+        if (typeof paneRaw !== "string" || !PANE_RE.test(paneRaw)) fail("pane required");
+        pane = paneRaw;
+        if (!harness_session || !UUID_RE.test(harness_session)) fail("agy event requires a canonical session uuid");
       } else {
         if (typeof paneRaw !== "string" || !PANE_RE.test(paneRaw)) fail("pane required");
         pane = paneRaw;

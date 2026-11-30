@@ -120,10 +120,12 @@ export function deriveCapsule(
   // caller=codex and the same project — a legacy run with a missing caller is never proof. Claude
   // keeps its legacy pairing (missing caller still counts) but never pairs with a codex-dispatched
   // run: a UUID-shaped harness_session on a Claude emitter must not collide with a Codex identity.
-  if (ev.harness_session && (ev.emitter === "claude-stop" || ev.emitter === "codex-stop")) {
+  if (ev.harness_session && (ev.emitter === "claude-stop" || ev.emitter === "codex-stop" || ev.emitter === "agy-stop")) {
     const callerClause = ev.emitter === "codex-stop"
       ? "AND json_extract(s.payload, '$.caller') = 'codex' AND s.project = ?"
-      : "AND (json_extract(s.payload, '$.caller') IS NULL OR json_extract(s.payload, '$.caller') = 'claude')";
+      : ev.emitter === "agy-stop"
+        ? "AND json_extract(s.payload, '$.caller') = 'agy'"
+        : "AND (json_extract(s.payload, '$.caller') IS NULL OR json_extract(s.payload, '$.caller') = 'claude')";
     const params = ev.emitter === "codex-stop" ? [ev.harness_session, ev.project] : [ev.harness_session];
     // Rung 4 — ANY run from this session still in flight, not just the newest one. Taking only
     // the newest `run-started` let a finished newer run mask an older one that is still going,

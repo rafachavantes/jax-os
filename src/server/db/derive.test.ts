@@ -414,3 +414,92 @@ describe("deriveCapsule rung 7 — integrations.classifier gate", () => {
     db.close();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Antigravity (agy) stop-state derivation
+// ---------------------------------------------------------------------------
+
+const AGY_UUID = "01234567-89ab-4cde-8f01-23456789abcd";
+const AGY_STOP: WorkflowEventInput = {
+  run_id: null, project: "p1", role: "lead", type: "turn-stopped",
+  source: "behavioral", emitter: "agy-stop", payload: { message_tail: "prose" },
+  pane: "%1", tmux_incarnation: INC, harness_session: AGY_UUID,
+};
+const agyRun = (over: Record<string, unknown> = {}) => ({
+  run_id: "r-agy", project: "p1", role: "builder" as const, type: "run-started" as const,
+  source: "deterministic" as const, emitter: "wrapper" as const,
+  payload: { phase: "B", runtime: "codex", caller: "agy", caller_session: AGY_UUID }, ...over,
+});
+
+describe("deriveCapsule — agy-stop rungs", () => {
+  it("rung 1b: a merge question is needs_input", () => {
+    const db = openDb(":memory:");
+    const d = deriveCapsule(db, { ...AGY_STOP, source: "deterministic", payload: {
+      capsule_status: "needs_input", capsule_rule: "merge-question", capsule_attempts: 0,
+      merge_ask: 1, merge_branch: "feat/x", merge_target: "main", merge_head_sha: null } });
+    expect(d).toEqual({ capsule_status: "needs_input", capsule_rule: "merge-question", source: "deterministic" });
+    db.close();
+  });
+
+  it("rung 1: a tag is believed", () => {
+    const db = openDb(":memory:");
+    expect(deriveCapsule(db, { ...AGY_STOP, source: "deterministic", payload: { capsule_status: "done", capsule_rule: "tag" } }))
+      .toEqual({ capsule_status: "done", capsule_rule: "tag", source: "deterministic" });
+    db.close();
+  });
+
+  it("rung 2: an open agy question on the same pane yields needs_input", () => {
+    const db = openDb(":memory:");
+    setAfk(db, true);
+    insertEvent(db, { ...AGY_STOP, type: "question", source: "deterministic", emitter: "agy-pretool",
+      payload: { tool_use_id: "t1", questions: [{ question: "q?" }] } });
+    expect(deriveCapsule(db, AGY_STOP)).toMatchObject({ capsule_status: "needs_input", capsule_rule: "question_open" });
+    db.close();
+  });
+
+  it("rung 4: only a caller=agy run from the same conversation is in flight", () => {
+    const db = openDb(":memory:");
+    insertEvent(db, agyRun());
+    expect(deriveCapsule(db, AGY_STOP)).toMatchObject({ capsule_status: "waiting", capsule_rule: "run_in_flight" });
+    db.close();
+
+    const claudeRun = openDb(":memory:");
+    insertEvent(claudeRun, agyRun({ payload: { phase: "B", runtime: "codex", caller: "claude", caller_session: AGY_UUID } }));
+    expect(deriveCapsule(claudeRun, AGY_STOP, classifierOn).capsule_rule).toBe("deferred");
+    claudeRun.close();
+
+    const otherSession = openDb(":memory:");
+    insertEvent(otherSession, agyRun({ payload: { phase: "B", runtime: "codex", caller: "agy", caller_session: "fedcba98-7654-4321-8fed-cba987654321" } }));
+    expect(deriveCapsule(otherSession, AGY_STOP, classifierOn).capsule_rule).toBe("deferred");
+    otherSession.close();
+  });
+
+  it("rung 5: a finish newer than the latest agy turn-started on the pane yields done", () => {
+    const db = openDb(":memory:");
+    insertEvent(db, { ...AGY_STOP, type: "turn-started", source: "deterministic", emitter: "agy-userprompt", payload: {} });
+    insertEvent(db, agyRun());
+    insertEvent(db, { ...agyRun(), type: "run-finished", payload: { phase: "B", exit_code: 0, contract_status: "ok", report_path: "/x", summary: "s", head_sha: null } });
+    expect(deriveCapsule(db, AGY_STOP)).toMatchObject({ capsule_status: "done", capsule_rule: "run_finished" });
+    db.close();
+  });
+
+  it("rung 5: an agy turn-started NEWER than the finish blocks it", () => {
+    const db = openDb(":memory:");
+    insertEvent(db, agyRun());
+    insertEvent(db, { ...agyRun(), type: "run-finished", payload: { phase: "B", exit_code: 0, contract_status: "ok", report_path: "/x", summary: "s", head_sha: null } });
+    insertEvent(db, { ...AGY_STOP, type: "turn-started", source: "deterministic", emitter: "agy-userprompt", payload: {} });
+    expect(deriveCapsule(db, AGY_STOP, classifierOn).capsule_rule).toBe("deferred");
+    db.close();
+  });
+
+  it("rung 7: an untagged tail defers (classifier on) or settles classifier-off (off)", () => {
+    const db = openDb(":memory:");
+    expect(deriveCapsule(db, AGY_STOP, classifierOn)).toEqual({
+      capsule_status: "unknown", capsule_rule: "deferred", source: "behavioral",
+    });
+    expect(deriveCapsule(db, AGY_STOP, classifierOff)).toEqual({
+      capsule_status: "unknown", capsule_rule: "classifier-off", source: "behavioral",
+    });
+    db.close();
+  });
+});

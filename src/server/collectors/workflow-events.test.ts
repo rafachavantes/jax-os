@@ -1679,3 +1679,37 @@ describe("parseIngress - merge question contract (turn-stopped)", () => {
     }
   });
 });
+
+describe("parseIngress — Antigravity (agy) identity", () => {
+  const UUID = "01234567-89ab-4cde-8f01-23456789abcd";
+  const envelope = { project: "p1", role: "lead", pane: "%1", harness_session: UUID };
+
+  it("accepts all five agy emitters with a pane and a canonical UUID", () => {
+    expect(parseIngress({ ...envelope, type: "question", source: "deterministic", emitter: "agy-pretool",
+      payload: { tool_use_id: "tc_1", questions: [{ question: "Merge?", options: [{ label: "Yes" }] }] } }).ok).toBe(true);
+    expect(parseIngress({ ...envelope, type: "question-resolved", source: "deterministic", emitter: "agy-posttool",
+      payload: { tool_use_id: "tc_1" } }).ok).toBe(true);
+    expect(parseIngress({ ...envelope, type: "turn-started", source: "deterministic", emitter: "agy-userprompt", payload: {} }).ok).toBe(true);
+    expect(parseIngress({ ...envelope, type: "tool-used", source: "deterministic", emitter: "agy-toolused", payload: { tool: "run_command" } }).ok).toBe(true);
+    expect(parseIngress({ ...envelope, type: "turn-stopped", source: "deterministic", emitter: "agy-stop",
+      payload: { capsule_status: "needs_input", capsule_rule: "merge-question", capsule_attempts: 0, merge_ask: 1,
+        merge_branch: "feat/x", merge_target: "main", merge_head_sha: null } }).ok).toBe(true);
+    expect(parseIngress({ ...envelope, type: "turn-stopped", source: "deterministic", emitter: "agy-stop",
+      payload: { capsule_status: "done", capsule_rule: "tag" } }).ok).toBe(true);
+    expect(parseIngress({ ...envelope, type: "turn-stopped", source: "behavioral", emitter: "agy-stop",
+      payload: { message_tail: "prose" } }).ok).toBe(true);
+  });
+
+  it("requires BOTH a pane and a canonical UUID harness_session", () => {
+    const stop = { project: "p1", role: "lead", type: "turn-stopped", source: "behavioral", emitter: "agy-stop",
+      payload: { message_tail: "prose" }, pane: "%1", harness_session: UUID };
+    const { pane: _pane, ...noPane } = stop;
+    expect(parseIngress(noPane)).toMatchObject({ ok: false, error: "pane required" });
+    const { harness_session: _session, ...noSession } = stop;
+    expect(parseIngress(noSession)).toMatchObject({ ok: false, error: "agy event requires a canonical session uuid" });
+    for (const bad of ["not-a-uuid", UUID.toUpperCase(), "01234567-89ab-4cde-8f01-23456789abc"]) {
+      expect(parseIngress({ ...stop, harness_session: bad })).toMatchObject({ ok: false });
+    }
+    expect(parseIngress({ ...stop, pane: "not-a-pane" })).toMatchObject({ ok: false });
+  });
+});
