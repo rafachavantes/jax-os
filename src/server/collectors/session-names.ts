@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 
 // Session cards (spec §9): the display name of an agent conversation, from the runtime's own
 // local registry. Both sources are undocumented local files (spec §16) — every read is
@@ -86,6 +87,26 @@ export function readSessionNames(homeDir: string): Map<string, string> {
     for (const [id, name] of parseCodexSessionIndex(text)) names.set(id, name);
   } catch {
     // No index yet: no names, no warning.
+  }
+
+  // Antigravity: independent, read-only local DB — any error just yields no agy names.
+  try {
+    const db = new Database(join(homeDir, ".gemini", "antigravity-cli", "conversation_summaries.db"), {
+      readonly: true, fileMustExist: true, timeout: 200,
+    });
+    try {
+      const rows = db.prepare("SELECT conversation_id, title FROM conversation_summaries WHERE title != ''")
+        .all() as { conversation_id: unknown; title: unknown }[];
+      for (const row of rows) {
+        if (typeof row.conversation_id !== "string" || !row.conversation_id) continue;
+        const name = sanitizeSessionName(row.title);
+        if (name) names.set(row.conversation_id, name);
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // No conversation DB yet: no names, no warning.
   }
 
   return names;

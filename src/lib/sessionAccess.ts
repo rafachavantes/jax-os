@@ -13,7 +13,7 @@ export type ResolvedSessionAccess = {
   selector: SessionAccessSelector;
   expected: ExpectedSessionTarget;
   sessionName: string;
-  runtime: "claude" | "codex" | "unknown";
+  runtime: "claude" | "codex" | "agy" | "unknown";
   observedAt: string;
   roUrl: string;
 };

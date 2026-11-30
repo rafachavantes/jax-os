@@ -35,7 +35,7 @@ function data(items: Partial<Record<InventoryExecutor, InventoryItem[]>>, failed
     failed.includes(executor)
       ? { ok: false, error: "inventory-format-unsupported", items: [] }
       : { ok: true, items: items[executor] ?? [] };
-  return { executors: { claude: bucket("claude"), codex: bucket("codex"), opencode: bucket("opencode") } };
+  return { executors: { claude: bucket("claude"), codex: bucket("codex"), opencode: bucket("opencode"), agy: bucket("agy") } };
 }
 
 describe("pure opencode specifier rules (spec §3)", () => {
@@ -115,12 +115,25 @@ describe("getToolsData projects the native snapshot (single production read)", (
         claude: { ok: true, items: [] },
         codex: { ok: false, error: "inventory-format-unsupported", items: [] },
         opencode: { ok: true, items: [], loadingSources: ["opencode.jsonc"] },
+        agy: { ok: true, items: [] },
       },
     } as unknown as InventoryData;
     const tools = getToolsData(withSources, "/nope");
     expect((tools.codex as AppError).error).toBe("inventory-format-unsupported");
     expect((tools.opencode as AppTools).loadingSources).toEqual(["opencode.jsonc"]);
     expect((tools.claude as AppTools).plugins).toEqual([]);
+  });
+
+  it("projects read-only Antigravity plugins and skills", () => {
+    const items = [
+      item({ kind: "plugin", executor: "agy", registration: "alpha", name: "alpha-plugin", origin: "config", state: "disabled" }),
+      item({ kind: "skill", executor: "agy", registration: "/x/shared", name: "shared", origin: "independent" }),
+    ];
+    const agy = getToolsData(data({ agy: items }), "/nope").agy as AppTools;
+    expect(agy.plugins).toEqual([
+      { name: "alpha-plugin", marketplace: null, version: null, enabled: false, group: "yours", skills: [] },
+    ]);
+    expect(agy.skills).toEqual([{ name: "shared", source: "dir" }]);
   });
 
   it("preserves same-name plugins from different executors as separate rows", () => {

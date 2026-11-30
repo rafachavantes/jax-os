@@ -59,11 +59,45 @@ export function buildAnswerActions(
   return actions;
 }
 
-async function assertLivePane(pane: string, tmuxIncarnation: string, run: ExecFile): Promise<void> {
+async function assertLivePane(
+  pane: string,
+  tmuxIncarnation: string,
+  run: ExecFile,
+  commandGuard?: (cmd: string) => boolean,
+): Promise<void> {
   if (!PANE_RE.test(pane)) throw new Error("pane target is not live");
   const live = await listLivePanes(run);
-  if (!live.paneIds.has(pane) || live.incarnation !== tmuxIncarnation) {
+  if (!live.paneIds.has(pane) || live.incarnation !== tmuxIncarnation || live.paneDead?.get(pane) === true) {
     throw new Error("pane target is not live");
+  }
+  if (commandGuard && !commandGuard(live.paneCommands.get(pane) ?? "")) {
+    throw new Error("pane target is not live");
+  }
+}
+
+// Antigravity freeform reply: one literal send-keys line (newlines normalized to spaces so the
+// TUI cannot submit early), a pause, then Enter. The command guard keeps a stale conversation's
+// reply from being typed into whatever runtime now owns the pane.
+export async function injectFreeformText(
+  pane: string,
+  text: string,
+  tmuxIncarnation: string,
+  commandGuard: (cmd: string) => boolean,
+  run: ExecFile = systemExec,
+  pause: Pause = systemPause,
+): Promise<void> {
+  await assertLivePane(pane, tmuxIncarnation, run, commandGuard);
+  const clean = text.replace(/[\r\n]+/g, " ");
+  try {
+    await run("tmux", ["send-keys", "-t", pane, "-l", "--", clean]);
+  } catch {
+    throw new Error("tmux answer injection failed");
+  }
+  await pause(KEY_INTERVAL_MS);
+  try {
+    await run("tmux", ["send-keys", "-t", pane, "Enter"]);
+  } catch {
+    throw new Error("tmux answer injection failed");
   }
 }
 
@@ -74,8 +108,9 @@ export async function injectAnswers(
   tmuxIncarnation: string,
   run: ExecFile = systemExec,
   pause: Pause = systemPause,
+  commandGuard?: (cmd: string) => boolean,
 ): Promise<void> {
-  await assertLivePane(pane, tmuxIncarnation, run);
+  await assertLivePane(pane, tmuxIncarnation, run, commandGuard);
   for (const action of buildAnswerActions(questions, answers)) {
     const args = action.kind === "literal"
       ? ["send-keys", "-t", pane, "-l", "--", action.value]
@@ -124,6 +159,15 @@ function parseNativeLiveLine(line: string): NativeLiveRow | null {
 export function isCodexCommand(cmd: string): boolean {
   const base = cmd.split("/").pop()?.toLowerCase() ?? "";
   return base === "codex" || base.startsWith("codex");
+}
+
+export function isAgyCommand(cmd: string): boolean {
+  return (cmd.split("/").pop()?.toLowerCase() ?? "") === "agy";
+}
+
+export function isClaudeCommand(cmd: string): boolean {
+  const base = cmd.split("/").pop()?.toLowerCase() ?? "";
+  return base === "claude" || base.startsWith("claude");
 }
 
 // tmux's own wording for "no server running at all" or a missing socket — the only genuinely

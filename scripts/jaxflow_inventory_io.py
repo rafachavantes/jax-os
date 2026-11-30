@@ -205,10 +205,12 @@ def _home_roots():
         "codex_dir": str(home / ".codex"),
         "opencode_dir": str(home / ".config" / "opencode"),
         "jax_os": str(jenv.jaxos_home()),
+        "agy_dir": str(home / ".gemini" / "config"),
+        "agents_dir": str(home / ".agents"),
     }
 
 
-_ROOTS_KEYS = ("claude_dir", "codex_dir", "opencode_dir", "jax_os")
+_ROOTS_KEYS = ("claude_dir", "codex_dir", "opencode_dir", "jax_os", "agy_dir", "agents_dir")
 
 
 def _roots(payload):
@@ -244,6 +246,10 @@ def _codex_config_path(roots):
     return Path(roots["codex_dir"]) / "config.toml"
 
 
+def _agy_config_path(roots):
+    return Path(roots["agy_dir"]) / "config.json"
+
+
 def _source_bytes(roots, executor):
     """The native source bytes a managed toggle's restore must still match."""
     if executor == "claude":
@@ -254,6 +260,8 @@ def _source_bytes(roots, executor):
         oc = Path(roots["opencode_dir"])
         raw = _read_bytes(oc / "opencode.jsonc")
         return _read_bytes(oc / "opencode.json") if raw is None else raw
+    if executor == "agy":
+        return _read_bytes(_agy_config_path(roots))
     return None
 
 
@@ -689,9 +697,55 @@ def _scan_local_plugins(roots, source_path):
     return items
 
 
+def _snapshot_agy(roots):
+    """Read-only Antigravity inventory: shared/local skills plus config plugins. EVERY item
+    carries empty capabilities — preview/prepare/apply refuse this executor."""
+    items = []
+    for root in (Path(roots["agents_dir"]) / "skills", Path(roots["agy_dir"]) / "skills"):
+        items.extend(_scan_skill_dirs("agy", root, roots))
+    config = _parse_json(_read_text(_agy_config_path(roots)))
+    config = config if type(config) is dict else {}
+    plugins_cfg = config.get("plugins")
+    if plugins_cfg is not None and type(plugins_cfg) is not dict:
+        raise Refusal("inventory-format-unsupported")
+    plugin_root = Path(roots["agy_dir"]) / "plugins"
+    if plugin_root.is_dir():
+        for child in _children(plugin_root):
+            if child.name.startswith(".") or not child.is_dir():
+                continue
+            manifest = _read_text(child / "plugin.json")
+            if manifest is None:
+                continue  # a stray directory without a manifest is not a plugin
+            doc = _parse_json(manifest)
+            if type(doc) is not dict:
+                raise Refusal("inventory-format-unsupported")
+            override = (plugins_cfg or {}).get(child.name)
+            if override is not None and type(override) is not dict:
+                raise Refusal("inventory-format-unsupported")
+            enabled = override.get("enabled") if type(override) is dict else None
+            if enabled is not None and type(enabled) is not bool:
+                raise Refusal("inventory-format-unsupported")
+            if enabled is None:
+                enabled = doc.get("disabled") is not True
+            name = doc.get("name")
+            if type(name) is not str or not name:
+                name = child.name
+            description = doc.get("description")
+            items.append(_item(
+                "agy", "plugin", child.name, name,
+                path=str(child), origin="config",
+                description=description if type(description) is str else "",
+                state="enabled" if enabled else "disabled",
+                capabilities={},
+            ))
+    for item in items:
+        item["capabilities"] = {}
+    return items
+
+
 def snapshot(roots):
     executors = {}
-    for name, fn in (("claude", _snapshot_claude), ("codex", _snapshot_codex), ("opencode", _snapshot_opencode)):
+    for name, fn in (("claude", _snapshot_claude), ("codex", _snapshot_codex), ("opencode", _snapshot_opencode), ("agy", _snapshot_agy)):
         try:
             data = fn(roots)
             if isinstance(data, tuple):
@@ -778,6 +832,8 @@ def _executor_source_path(roots, executor):
         oc = Path(roots["opencode_dir"])
         jsonc = oc / "opencode.jsonc"
         return jsonc if jsonc.exists() else oc / "opencode.json"
+    if executor == "agy":
+        return _agy_config_path(roots)
     return None
 
 
@@ -1151,6 +1207,8 @@ def preview(roots, item_id, change, provenance=None):
     if change not in ACTIONS:
         raise Refusal("inventory-unsupported")
     item, _executor = _find_item(roots, item_id)
+    if item["executor"] == "agy":
+        raise Refusal("inventory-unsupported")
     revision = _revision_for(roots, item)
     effect = None
     recovery = None
@@ -1346,6 +1404,8 @@ def prepare(roots, item_id, change, expected_revision, provenance=None, operatio
     if type(expected_revision) is not str or not HEX64_RE.fullmatch(expected_revision):
         raise Refusal("inventory-malformed")
     item, executor = _find_item(roots, item_id)
+    if executor == "agy":
+        raise Refusal("inventory-unsupported")
     before = _revision_for(roots, item)
     if before != expected_revision:
         raise Refusal("inventory-source-changed")
@@ -1403,7 +1463,7 @@ def revision(roots, item_id, executor=None):
         raise Refusal("inventory-malformed")
     settings = None
     if executor is not None:
-        if executor not in ("claude", "codex", "opencode"):
+        if executor not in ("claude", "codex", "opencode", "agy"):
             raise Refusal("inventory-malformed")
         snap = snapshot(roots)
         bucket = snap["executors"][executor]
@@ -1425,6 +1485,8 @@ def revision(roots, item_id, executor=None):
 
 
 def _apply_effect(roots, item, executor, change, expected_revision, operation_id, provenance):
+    if executor == "agy":
+        raise Refusal("inventory-unsupported")
     if change == "enable" and item["kind"] == "skill":
         # a managed restore REQUIRES recorded provenance: no fabricated Enable
         prov = provenance if type(provenance) is dict else {}

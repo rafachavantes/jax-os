@@ -4532,3 +4532,144 @@ describe("lastKnownPaneContext (M5)", () => {
     db.close();
   });
 });
+
+describe("Antigravity (agy) sessions, claims and answerability", () => {
+  const AGY_A = "01234567-89ab-4cde-8f01-23456789abcd";
+  const AGY_B = "fedcba98-7654-4321-8fed-cba987654321";
+  const agyRow = (
+    session: string,
+    type: WorkflowEventInput["type"],
+    emitter: WorkflowEventInput["emitter"],
+    payload: Record<string, unknown> = {},
+  ): WorkflowEventInput => ({
+    run_id: null, project: "p1", role: "lead", type,
+    source: type === "turn-stopped" ? "behavioral" : "deterministic",
+    emitter, payload, pane: "%1", tmux_incarnation: INCARNATION, harness_session: session,
+  });
+  const live = (cmd: string, dead = false): LiveSnapshot => ({
+    paneIds: new Set(["%1"]), incarnation: INCARNATION,
+    paneCommands: new Map([["%1", cmd]]),
+    paneDead: new Map([["%1", dead]]),
+  });
+
+  it("runtimeFromEmitter maps agy-* to agy", () => {
+    expect(runtimeFromEmitter("agy-stop")).toBe("agy");
+    expect(runtimeFromEmitter("agy-userprompt")).toBe("agy");
+    expect(runtimeFromEmitter("claude-stop")).toBe("claude");
+    expect(runtimeFromEmitter("codex-stop")).toBe("codex");
+  });
+
+  it("isWorking cross-invalidates an agy turn on claude/codex but preserves a generic shell", () => {
+    for (const [cmd, working] of [["claude", false], ["/home/user/.local/bin/claude", false], ["codex", false], ["bash", true], ["zsh", true], ["agy", true]] as const) {
+      const db = openDb(":memory:");
+      insertEvent(db, agyRow(AGY_A, "turn-started", "agy-userprompt"), NOW);
+      expect(isWorking(db, { pane: "%1", tmuxIncarnation: INCARNATION }, live(cmd))).toBe(working);
+      db.close();
+    }
+  });
+
+  it("isWorking invalidates a Claude turn on an agy command", () => {
+    const db = openDb(":memory:");
+    insertEvent(db, { ...agyRow(AGY_A, "turn-started", "claude-userprompt") }, NOW);
+    expect(isWorking(db, { pane: "%1", tmuxIncarnation: INCARNATION }, live("agy"))).toBe(false);
+    expect(isWorking(db, { pane: "%1", tmuxIncarnation: INCARNATION }, live("bash"))).toBe(true);
+    db.close();
+  });
+
+  it("claimAnswer preserves the source emitter instead of hardcoding claude-pretool", () => {
+    const db = openDb(":memory:");
+    const agyQuestion = insertEvent(db, {
+      run_id: null, project: "p1", role: "lead", type: "question", source: "deterministic", emitter: "agy-pretool",
+      payload: { tool_use_id: "tu-agy", questions: [{ question: "Ship it?", options: [{ label: "yes" }, { label: "no" }] }] },
+      pane: "%1", tmux_incarnation: INCARNATION, harness_session: null,
+    }, NOW);
+    const agyClaim = claimAnswer(db, { question_event_id: agyQuestion.id, reply: "1: 1" }, NOW);
+    expect(agyClaim.ok && agyClaim.claim.emitter).toBe("agy-pretool");
+
+    const claudeQuestion = insertEvent(db, {
+      run_id: null, project: "p1", role: "lead", type: "question", source: "deterministic", emitter: "claude-pretool",
+      payload: { tool_use_id: "tu-claude", questions: [{ question: "Ship it?", options: [{ label: "yes" }, { label: "no" }] }] },
+      pane: "%2", tmux_incarnation: INCARNATION, harness_session: null,
+    }, NOW);
+    const claudeClaim = claimAnswer(db, { question_event_id: claudeQuestion.id, reply: "1: 1" }, NOW);
+    expect(claudeClaim.ok && claudeClaim.claim.emitter).toBe("claude-pretool");
+    db.close();
+  });
+
+  it("claimFreeformAnswer on agy-stop succeeds while the conversation owns the pane", () => {
+    const db = openDb(":memory:");
+    const stop = insertEvent(db, agyRow(AGY_A, "turn-stopped", "agy-stop", { message_tail: "ship it?" }), NOW);
+    const claimed = claimFreeformAnswer(db, { question_event_id: stop.id, reply: "yes" }, NOW);
+    expect(claimed.ok).toBe(true);
+    if (claimed.ok) {
+      expect(claimed.claim.pane).toBe("%1");
+      expect(claimed.claim.tmux_incarnation).toBe(INCARNATION);
+    }
+    db.close();
+  });
+
+  it("claimFreeformAnswer on agy-stop rejects a stale reply once another conversation took the pane", () => {
+    const db = openDb(":memory:");
+    const stop = insertEvent(db, agyRow(AGY_A, "turn-stopped", "agy-stop", { message_tail: "ship it?" }), NOW);
+    insertEvent(db, agyRow(AGY_B, "turn-started", "agy-userprompt"), new Date(NOW.getTime() + 60_000));
+    expect(claimFreeformAnswer(db, { question_event_id: stop.id, reply: "yes" }, NOW)).toEqual({
+      ok: false, reason: "pane-reassigned",
+    });
+    db.close();
+  });
+
+  it("claimFreeformAnswer on agy-stop requires pane and tmux incarnation on the row", () => {
+    const db = openDb(":memory:");
+    const stop = insertEvent(db, { ...agyRow(AGY_A, "turn-stopped", "agy-stop", { message_tail: "ship it?" }), pane: null, tmux_incarnation: null }, NOW);
+    expect(claimFreeformAnswer(db, { question_event_id: stop.id, reply: "yes" }, NOW)).toEqual({
+      ok: false, reason: "not-answerable",
+    });
+    db.close();
+  });
+
+  it("lastCapsule for agy-stop is answerable only while the conversation owns a live agy pane", () => {
+    const db = openDb(":memory:");
+    upsertSession(db, { project: "p1", session: "jax-p1-lead", pane: "%1", role: "lead", tmux_incarnation: INCARNATION }, NOW);
+    insertEvent(db, agyRow(AGY_A, "turn-stopped", "agy-stop", { capsule_status: "needs_input", capsule_rule: "tag" }), NOW);
+    expect(getProjectPanes(db, "p1", live("agy"))[0].capsule?.answerable).toBe(true);
+    expect(getProjectPanes(db, "p1", live("agy", true))[0].capsule?.answerable).toBe(false);
+    expect(getProjectPanes(db, "p1", live("bash"))[0].capsule?.answerable).toBe(false);
+    expect(getProjectPanes(db, "p1", live("claude"))[0].capsule?.answerable).toBe(false);
+
+    insertEvent(db, agyRow(AGY_B, "turn-started", "agy-userprompt"), new Date(NOW.getTime() + 60_000));
+    expect(getProjectPanes(db, "p1", live("agy"))[0].capsule?.answerable).toBe(false);
+    db.close();
+  });
+
+  it("lastCapsule pairs a caller=agy run with the agy conversation and never a claude run", () => {
+    const db = openDb(":memory:");
+    upsertSession(db, { project: "p1", session: "jax-p1-lead", pane: "%1", role: "lead", tmux_incarnation: INCARNATION }, NOW);
+    insertEvent(db, agyRow(AGY_A, "turn-stopped", "agy-stop", {
+      capsule_status: "needs_input", capsule_rule: "merge-question", capsule_attempts: 0, merge_ask: 1,
+      merge_branch: "feat/x", merge_target: "main", merge_head_sha: null,
+    }), NOW);
+    insertEvent(db, {
+      run_id: "r-agy", project: "p1", role: "builder", type: "run-started", source: "deterministic", emitter: "wrapper",
+      payload: { phase: "B", runtime: "codex", caller: "agy", caller_session: AGY_A },
+    }, new Date(NOW.getTime() + 60_000));
+    expect(getProjectPanes(db, "p1", live("agy"))[0].capsule).toMatchObject({
+      status: "waiting", answerable: true,
+    });
+    db.close();
+
+    const db2 = openDb(":memory:");
+    upsertSession(db2, { project: "p1", session: "jax-p1-lead", pane: "%1", role: "lead", tmux_incarnation: INCARNATION }, NOW);
+    insertEvent(db2, agyRow(AGY_A, "turn-stopped", "agy-stop", {
+      capsule_status: "needs_input", capsule_rule: "merge-question", capsule_attempts: 0, merge_ask: 1,
+      merge_branch: "feat/x", merge_target: "main", merge_head_sha: null,
+    }), NOW);
+    insertEvent(db2, {
+      run_id: "r-claude", project: "p1", role: "builder", type: "run-started", source: "deterministic", emitter: "wrapper",
+      payload: { phase: "B", runtime: "codex", caller: "claude", caller_session: AGY_A },
+    }, new Date(NOW.getTime() + 60_000));
+    expect(getProjectPanes(db2, "p1", live("agy"))[0].capsule).toMatchObject({
+      status: "needs_input", mergeAsk: 1,
+    });
+    db2.close();
+  });
+});

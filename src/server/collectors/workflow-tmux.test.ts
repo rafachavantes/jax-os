@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WorkflowQuestionAnswer, WorkflowQuestionShape } from "../../lib/workflow";
-import { buildAnswerActions, capturePaneTail, injectAnswers, isCodexCommand, listLivePanes, KEY_INTERVAL_MS, LIVE_PANES_FORMAT } from "./workflow-tmux";
+import { buildAnswerActions, capturePaneTail, injectAnswers, injectFreeformText, isAgyCommand, isClaudeCommand, isCodexCommand, listLivePanes, KEY_INTERVAL_MS, LIVE_PANES_FORMAT } from "./workflow-tmux";
 
 const PANE = "%1";
 const INCARNATION = "234790:1787586213";
@@ -364,5 +364,76 @@ describe("capturePaneTail (Sessions mosaic spec §7 Decision 10)", () => {
   it("rejects on a timed-out run the same way (round-2 F2)", async () => {
     const run = vi.fn(async () => { throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }); });
     await expect(capturePaneTail("%1", 4, run)).rejects.toMatchObject({ code: "ETIMEDOUT" });
+  });
+});
+
+describe("Antigravity runtime command association and freeform injection", () => {
+  const AGY_SHAPES: WorkflowQuestionShape[] = [{ multiSelect: false, option_count: 1 }];
+  const AGY_ANSWERS: WorkflowQuestionAnswer[] = [{ question_number: 1, kind: "options", values: [1] }];
+
+  it("isAgyCommand matches only agy; isClaudeCommand matches only the claude family", () => {
+    expect(isAgyCommand("agy")).toBe(true);
+    expect(isAgyCommand("/home/user/.local/bin/agy")).toBe(true);
+    expect(isAgyCommand("claude")).toBe(false);
+    expect(isAgyCommand("bash")).toBe(false);
+    expect(isClaudeCommand("claude")).toBe(true);
+    expect(isClaudeCommand("/home/user/.local/bin/claude")).toBe(true);
+    expect(isClaudeCommand("claude-code")).toBe(true);
+    expect(isClaudeCommand("agy")).toBe(false);
+    expect(isClaudeCommand("bash")).toBe(false);
+  });
+
+  const liveRun = (cmd: string) => vi.fn(async (_file: string, args: string[]) =>
+    args[0] === "list-panes" ? `${PANE} 234790 1787586213 ${cmd}\n` : "");
+
+  it("injectAnswers with isAgyCommand succeeds on a live agy pane", async () => {
+    const run = liveRun("agy");
+    await expect(injectAnswers(PANE, AGY_SHAPES, AGY_ANSWERS, INCARNATION, run, async () => {}, isAgyCommand))
+      .resolves.toBeUndefined();
+    expect(run.mock.calls.some(([, args]) => args[0] === "send-keys")).toBe(true);
+  });
+
+  it("injectAnswers with isAgyCommand refuses a live claude/bash pane and a dead agy pane before sending", async () => {
+    for (const cmd of ["claude", "bash"]) {
+      const run = liveRun(cmd);
+      await expect(injectAnswers(PANE, AGY_SHAPES, AGY_ANSWERS, INCARNATION, run, async () => {}, isAgyCommand))
+        .rejects.toThrow("pane target is not live");
+      expect(run.mock.calls.some(([, args]) => args[0] === "send-keys")).toBe(false);
+    }
+    const dead = vi.fn(async (_file: string, args: string[]) =>
+      args[0] === "list-panes" ? `${PANE} 234790 1787586213 999 1 agy\n` : "");
+    await expect(injectAnswers(PANE, AGY_SHAPES, AGY_ANSWERS, INCARNATION, dead, async () => {}, isAgyCommand))
+      .rejects.toThrow("pane target is not live");
+    expect(dead.mock.calls.some(([, args]) => args[0] === "send-keys")).toBe(false);
+  });
+
+  it("injectFreeformText normalizes newlines and sends literal text then Enter with one pause", async () => {
+    const calls: string[][] = [];
+    const pauses: number[] = [];
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      calls.push(args);
+      if (args[0] === "list-panes") return `${PANE} 234790 1787586213 agy\n`;
+      return "";
+    });
+    const pause = vi.fn(async (ms: number) => { pauses.push(ms); });
+    await injectFreeformText(PANE, "[Jax OS · Alex] line one\r\nline two\nline three", INCARNATION, isAgyCommand, run, pause);
+    expect(calls[1]).toEqual(["send-keys", "-t", PANE, "-l", "--", "[Jax OS · Alex] line one line two line three"]);
+    expect(calls[2]).toEqual(["send-keys", "-t", PANE, "Enter"]);
+    expect(pauses).toEqual([KEY_INTERVAL_MS]);
+  });
+
+  it("injectFreeformText refuses dead, missing, wrong-incarnation and wrong-command panes before sending", async () => {
+    const fixtures = [
+      "%9 234790 1787586213 agy\n", // missing pane
+      `${PANE} 999999 1787599999 agy\n`, // wrong incarnation
+      `${PANE} 234790 1787586213 claude\n`, // wrong runtime
+      `${PANE} 234790 1787586213 999 1 agy\n`, // dead
+    ];
+    for (const fixture of fixtures) {
+      const run = vi.fn(async (_file: string, args: string[]) => args[0] === "list-panes" ? fixture : "");
+      await expect(injectFreeformText(PANE, "ship it", INCARNATION, isAgyCommand, run, async () => {}))
+        .rejects.toThrow("pane target is not live");
+      expect(run.mock.calls.some(([, args]) => args[0] === "send-keys")).toBe(false);
+    }
   });
 });

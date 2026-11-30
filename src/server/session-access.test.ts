@@ -418,3 +418,13 @@ describe("takenSessionAccess", () => {
       .toThrow(SessionAccessError);
   });
 });
+
+describe("resolveSessionAccess — Antigravity card", () => {
+  it("resolves an agy card to runtime agy with the same live pane/incarnation checks", async () => {
+    const snapshot = { rows: [row()], serverIncarnation: "1234:1700000000" };
+    const resolved = await resolveSessionAccess(cardSelector, undefined, deps(snapshot, [pane({ runtime: "agy" })]));
+    expect(resolved.runtime).toBe("agy");
+    await expect(resolveSessionAccess(cardSelector, undefined, deps(snapshot, [pane({ runtime: "agy", live: false })])))
+      .rejects.toMatchObject({ code: "unavailable" });
+  });
+});

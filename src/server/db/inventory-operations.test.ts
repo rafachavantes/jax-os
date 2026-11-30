@@ -82,6 +82,7 @@ function invData(items: InventoryItem[]): InventoryData {
       claude: { ok: true, items },
       codex: { ok: true, items: [] },
       opencode: { ok: true, items: [] },
+      agy: { ok: true, items: [] },
     },
   };
 }
@@ -170,6 +171,7 @@ describe("inventory operations over the mutations table", () => {
         claude: { ok: false, error: "inventory-format-unsupported", items: [] },
         codex: { ok: true, items: [] },
         opencode: { ok: true, items: [] },
+      agy: { ok: true, items: [] },
       },
     };
     expect(joinInventoryOperations(db, failed).recovery?.[0]).toMatchObject({ operationId: OP, executor: "claude", unavailable: true });

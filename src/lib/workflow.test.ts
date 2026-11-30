@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  CALLERS, CAPSULE_RULES, DEFAULT_FORWARD_TYPES, EVENT_MATRIX, EVENT_TYPES, FORWARDABLE_EVENT_TYPES, GITHUB_PR_URL_RE, LIMITS, MISSION_MILESTONE_NUMERIC_RE, RUN_ID_RE,
-  validMissionText, validOptionalFocus, validPhaseToken, validRefName, validSingleLineCommand,
+  CALLERS, CAPSULE_RULES, DEFAULT_FORWARD_TYPES, EMITTERS, EVENT_MATRIX, EVENT_TYPES, FORWARDABLE_EVENT_TYPES, GITHUB_PR_URL_RE, LIMITS, MISSION_MILESTONE_NUMERIC_RE, RUN_ID_RE, SOURCE_BY_EMITTER,
+  isAgyEmitter, validMissionText, validOptionalFocus, validPhaseToken, validRefName, validSingleLineCommand,
 } from "./workflow";
 
 describe("Phase 2 shared vocabulary", () => {
@@ -132,5 +132,27 @@ describe("pr-opened hub event type", () => {
     expect(GITHUB_PR_URL_RE.test("https://gitlab.com/acme/x/pull/1")).toBe(false);
     expect(GITHUB_PR_URL_RE.test("https://github.com/acme/x/issues/1")).toBe(false);
     expect(GITHUB_PR_URL_RE.test("not a url")).toBe(false);
+  });
+});
+
+describe("Antigravity (agy) workflow vocabulary", () => {
+  const AGY_EMITTERS = ["agy-pretool", "agy-posttool", "agy-stop", "agy-userprompt", "agy-toolused"] as const;
+
+  it("registers the five agy emitters and isAgyEmitter only accepts those", () => {
+    for (const emitter of AGY_EMITTERS) {
+      expect(EMITTERS).toContain(emitter);
+      expect(isAgyEmitter(emitter)).toBe(true);
+      expect(SOURCE_BY_EMITTER[emitter]).toBe("deterministic");
+    }
+    expect(isAgyEmitter("claude-stop")).toBe(false);
+    expect(isAgyEmitter("codex-stop")).toBe(false);
+  });
+
+  it("allows agy emitters in the matching event-matrix rows", () => {
+    expect(EVENT_MATRIX.question.emitters).toEqual(["claude-pretool", "agy-pretool"]);
+    expect(EVENT_MATRIX["question-resolved"].emitters).toEqual(["claude-posttool", "agy-posttool"]);
+    expect(EVENT_MATRIX["turn-stopped"].emitters).toEqual(["claude-stop", "codex-stop", "agy-stop"]);
+    expect(EVENT_MATRIX["turn-started"].emitters).toEqual(["claude-userprompt", "codex-userprompt", "agy-userprompt"]);
+    expect(EVENT_MATRIX["tool-used"].emitters).toEqual(["claude-toolused", "codex-toolused", "agy-toolused"]);
   });
 });

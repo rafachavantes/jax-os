@@ -580,6 +580,7 @@ function SessionLines({ sessions, activeRuns, builder, destination }: { sessions
 const RUNTIME_AVATAR: Record<string, { letter: string; cls: string }> = {
   claude: { letter: "C", cls: "bg-brand" }, "claude-code": { letter: "C", cls: "bg-brand" },
   codex: { letter: "X", cls: "bg-info" }, opencode: { letter: "O", cls: "bg-muted" },
+  agy: { letter: "A", cls: "bg-accent" },
 };
 
 function RuntimeAvatar({ builder }: { builder: string }) {

@@ -20,6 +20,7 @@ export const EMITTERS = [
   "claude-stop", "codex-stop", "codex-permission",
   "claude-userprompt", "codex-userprompt", "jaxos",
   "claude-toolused", "codex-toolused", "claude-subagentstart", "codex-subagentstart", "claude-subagentstop", "codex-subagentstop",
+  "agy-pretool", "agy-posttool", "agy-stop", "agy-userprompt", "agy-toolused",
 ] as const;
 export type Emitter = (typeof EMITTERS)[number];
 
@@ -50,6 +51,15 @@ export const CODEX_EMITTERS = [
 export type CodexEmitter = (typeof CODEX_EMITTERS)[number];
 export const isCodexEmitter = (emitter: Emitter): emitter is CodexEmitter =>
   (CODEX_EMITTERS as readonly string[]).includes(emitter);
+
+// Antigravity (agy) emitters: pane-bound like Claude, but the conversation UUID is required
+// identity as well. All agy identity queries constrain to these emitters.
+export const AGY_EMITTERS = [
+  "agy-pretool", "agy-posttool", "agy-stop", "agy-userprompt", "agy-toolused",
+] as const;
+export type AgyEmitter = (typeof AGY_EMITTERS)[number];
+export const isAgyEmitter = (emitter: Emitter): emitter is AgyEmitter =>
+  (AGY_EMITTERS as readonly string[]).includes(emitter);
 
 // Canonical session UUID (lowercase, hyphenated — the shape Codex emits). Shared by the hook,
 // the ingress validator, and the Codex collector.
@@ -91,6 +101,11 @@ export const SOURCE_BY_EMITTER: Record<Emitter, Source> = {
   "codex-subagentstart": "deterministic",
   "claude-subagentstop": "deterministic",
   "codex-subagentstop": "deterministic",
+  "agy-pretool": "deterministic",
+  "agy-posttool": "deterministic",
+  "agy-stop": "deterministic",
+  "agy-userprompt": "deterministic",
+  "agy-toolused": "deterministic",
 };
 
 export type MatrixRow = {
@@ -106,8 +121,8 @@ export type MatrixRow = {
 export const EVENT_MATRIX: Record<EventType, MatrixRow> = {
   "run-started": { emitters: ["wrapper"], roles: ["builder", "reviewer"], runScoped: true, policy: "local" },
   "run-finished": { emitters: ["wrapper"], roles: ["builder", "reviewer"], runScoped: true, policy: "forward" },
-  question: { emitters: ["claude-pretool"], roles: ["lead", "adhoc"], runScoped: false, policy: "forward" },
-  "question-resolved": { emitters: ["claude-posttool"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
+  question: { emitters: ["claude-pretool", "agy-pretool"], roles: ["lead", "adhoc"], runScoped: false, policy: "forward" },
+  "question-resolved": { emitters: ["claude-posttool", "agy-posttool"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
   "attention-needed": {
     emitters: ["claude-notification", "codex-permission", "jaxos"], roles: ["lead", "adhoc"], runScoped: false, policy: "forward",
     suppressWhileQuestionPending: true,
@@ -115,8 +130,8 @@ export const EVENT_MATRIX: Record<EventType, MatrixRow> = {
   // live correction (approved 2026-09-10): stops are LOCAL telemetry for both emitters —
   // never forwarded to the notification channel. Ingestion, classification, timelines and session correlation are
   // unchanged; listPending additionally excludes any legacy pending stop row (workflows.ts).
-  "turn-stopped": { emitters: ["claude-stop", "codex-stop"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
-  "turn-started": { emitters: ["claude-userprompt", "codex-userprompt"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
+  "turn-stopped": { emitters: ["claude-stop", "codex-stop", "agy-stop"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
+  "turn-started": { emitters: ["claude-userprompt", "codex-userprompt", "agy-userprompt"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
   "question-answered": { emitters: ["jaxos"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
   "merge-approved": { emitters: ["wrapper"], roles: ["lead"], runScoped: false, policy: "forward" },
   // reserved for the "mission" entity — placeholder emitters/roles
@@ -132,7 +147,7 @@ export const EVENT_MATRIX: Record<EventType, MatrixRow> = {
   // Phase 3 (spec §6, Decision 1): dashboard-only telemetry — local, never forwarded, same
   // roles/scoping as turn-started. HOOK_TELEMETRY_TYPES below is what the 30-day prune and the
   // timeline exclusion key on, so the three stay ONE list.
-  "tool-used": { emitters: ["claude-toolused", "codex-toolused"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
+  "tool-used": { emitters: ["claude-toolused", "codex-toolused", "agy-toolused"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
   "subagent-started": { emitters: ["claude-subagentstart", "codex-subagentstart"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
   "subagent-stopped": { emitters: ["claude-subagentstop", "codex-subagentstop"], roles: ["lead", "adhoc"], runScoped: false, policy: "local" },
   // Usage attribution: one silent row per managed OpenCode launch. Local only — it must

@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { openDb } from "../../../../server/db";
 import { claimAnswer, claimFreeformAnswer, failAnswerFinalization, finishAnswer, insertEvent, questionOwnsPane, upsertSession } from "../../../../server/db/workflows";
-import { injectAnswers } from "../../../../server/collectors/workflow-tmux";
+import { injectAnswers, injectFreeformText, isAgyCommand } from "../../../../server/collectors/workflow-tmux";
 import type { WorkflowEventInput } from "../../../../lib/workflow";
 import { handleAnswerPost, type AnswerRouteDeps } from "./handler";
 
@@ -27,12 +27,12 @@ const askRow = (project: string, session: string | null) => row(project, session
 const ask = (project: string, session: string) => askRow(project, session);
 
 // tmux stand-in: pane %1 is live under `liveInc`; every send-keys is recorded.
-function tmux(liveInc = INC) {
+function tmux(liveInc = INC, cmd = "claude") {
   const [pid, start] = liveInc.split(":");
   const calls: string[][] = [];
   const run = vi.fn(async (_file: string, args: string[]) => {
     calls.push(args);
-    if (args[0] === "list-panes") return `%1 ${pid} ${start} claude\n`;
+    if (args[0] === "list-panes") return `%1 ${pid} ${start} ${cmd}\n`;
     return "";
   });
   return { run, sendKeys: () => calls.filter((a) => a[0] === "send-keys") };
@@ -46,6 +46,7 @@ function deps(db: Db, run: ReturnType<typeof tmux>["run"]) {
     readGeneralSettings: (() => ({ ok: true, data: { ownerName: "" } })) as unknown as AnswerRouteDeps["readGeneralSettings"],
     loadEventType: (x, id) => (x.prepare("SELECT type FROM workflow_events WHERE id = ?").get(id) as { type: string } | undefined)?.type ?? null,
     claimAnswer, claimFreeformAnswer, injectAnswers: inject,
+    injectFreeformText: (pane, text, inc, guard) => injectFreeformText(pane, text, inc, guard, run, async () => {}),
     codexQueueMessage: vi.fn(async () => {}), isAnswerWatcherAlive: vi.fn(() => false), writeAnswerLine: vi.fn(),
     finishAnswer, failAnswerFinalization,
   };
@@ -193,6 +194,64 @@ describe("questionOwnsPane — the shared rule (spec §8.1 conditions 1 and 3)",
     insertEvent(db, row("proj-a", SA, "turn-started", "claude-userprompt"), at(1));
     expect(questionOwnsPane(db, { ...q("proj-a", SA), ref: { pane: "%2", tmuxIncarnation: INC } })).toBe(false);
     expect(questionOwnsPane(db, { ...q("proj-a", SA), ref: { pane: "%1", tmuxIncarnation: NEW_INC } })).toBe(false);
+    db.close();
+  });
+});
+
+describe("freeform answer — the agy conversation must still own the exact pane", () => {
+  const stopRow = (project: string, session: string) =>
+    row(project, session, "turn-stopped", "agy-stop", { message_tail: "ship it?" });
+
+  async function answerFreeform(db: Db, eventId: number, t = tmux(INC, "agy")) {
+    const { d } = deps(db, t.run);
+    const res = await handleAnswerPost(new Request("http://localhost/api/workflow/answer", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event_id: eventId, reply: "ship it" }),
+    }), d);
+    const claims = (db.prepare("SELECT COUNT(*) AS n FROM workflow_answer_claims").get() as { n: number }).n;
+    const mutations = (db.prepare("SELECT COUNT(*) AS n FROM mutations").get() as { n: number }).n;
+    return { body: await res.json(), sendKeys: t.sendKeys(), claims, mutations };
+  }
+
+  it("delivers the prefixed text with Enter while the agy conversation owns a live agy pane", async () => {
+    const db = openDb(":memory:");
+    upsertSession(db, { project: "proj-a", session: "work", pane: "%1", role: "lead", tmux_incarnation: INC }, at(0));
+    insertEvent(db, row("proj-a", SA, "turn-started", "agy-userprompt"), at(1));
+    const stop = insertEvent(db, stopRow("proj-a", SA), at(2));
+    const r = await answerFreeform(db, stop.id);
+    expect(r.body).toMatchObject({ ok: true, data: { question_event_id: stop.id, kind: "freeform" } });
+    expect(r.sendKeys).toEqual([
+      ["send-keys", "-t", "%1", "-l", "--", "[Jax OS] ship it"],
+      ["send-keys", "-t", "%1", "Enter"],
+    ]);
+    expect(r.claims).toBe(1);
+    expect(r.mutations).toBe(1);
+    db.close();
+  });
+
+  it("rejects a stale reply after another conversation took the pane, before any input", async () => {
+    const db = openDb(":memory:");
+    upsertSession(db, { project: "proj-a", session: "work", pane: "%1", role: "lead", tmux_incarnation: INC }, at(0));
+    insertEvent(db, row("proj-a", SA, "turn-started", "agy-userprompt"), at(1));
+    const stop = insertEvent(db, stopRow("proj-a", SA), at(2));
+    insertEvent(db, row("proj-a", SB, "turn-started", "agy-userprompt"), at(3));
+    const r = await answerFreeform(db, stop.id);
+    expect(r.body).toEqual({ ok: false, error: "pane-reassigned" });
+    expect(r.sendKeys).toEqual([]);
+    expect(r.claims).toBe(0);
+    expect(r.mutations).toBe(0);
+    db.close();
+  });
+
+  it("fails the click without typing when the pane switched to another runtime", async () => {
+    const db = openDb(":memory:");
+    upsertSession(db, { project: "proj-a", session: "work", pane: "%1", role: "lead", tmux_incarnation: INC }, at(0));
+    insertEvent(db, row("proj-a", SA, "turn-started", "agy-userprompt"), at(1));
+    const stop = insertEvent(db, stopRow("proj-a", SA), at(2));
+    const r = await answerFreeform(db, stop.id, tmux(INC, "claude"));
+    expect(r.body).toEqual({ ok: false, error: "pane target is not live" });
+    expect(r.sendKeys).toEqual([]);
+    expect(r.claims).toBe(1); // claimed, then finalized failed — the mutation records the failed attempt
+    expect(r.mutations).toBe(1);
     db.close();
   });
 });
