@@ -12,7 +12,7 @@ vi.mock("../../server/settings", () => ({
     ok: true,
     data: {
       vaultPath: settingsHarness.vaultPath,
-      integrations: { vault: settingsHarness.vault, linear: settingsHarness.linear, agents: { claude: true, codex: true, opencode: true } },
+      integrations: { vault: settingsHarness.vault, linear: settingsHarness.linear, agents: { claude: true, codex: true, opencode: true, agy: true } },
     },
   }),
 }));
@@ -50,7 +50,7 @@ vi.mock("../../server/collectors/rules", async (importOriginal) => {
 });
 
 vi.mock("../../server/db/rules", () => ({
-  getRuleDocs: vi.fn(() => ({ global: "g\n", claude: "c\n", codex: "x\n", opencode: "o\n" })),
+  getRuleDocs: vi.fn(() => ({ global: "g\n", claude: "c\n", codex: "x\n", opencode: "o\n", agy: "a\n" })),
 }));
 
 let testDb: Database.Database;
@@ -665,7 +665,7 @@ describe("file and tmux mutation lifecycle", () => {
     });
   });
 
-  const RULE_DOCS = { global: "g\n", claude: "c\n", codex: "x\n", opencode: "o\n" };
+  const RULE_DOCS = { global: "g\n", claude: "c\n", codex: "x\n", opencode: "o\n", agy: "a\n" };
   const REVS = { global: rev("g\n"), exception: rev("c\n") };
 
   it("rules apply: composition and invalid app happen before insert", async () => {

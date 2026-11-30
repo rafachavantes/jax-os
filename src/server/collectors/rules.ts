@@ -59,18 +59,25 @@ function readSeedOrNull(path: string): string | null {
 // inventory.ts already make for their scripts.
 const STARTER_DIR = join(process.cwd(), "workflow", "templates", "global-rules");
 
-// The bundle (always present — an ENOENT here is a packaging bug) plus the
-// installer's own files, still optional (D3 paths). Passed into
-// seedRuleDocsIfNeeded by getDb(); tests inject fixture strings instead.
+// The bundled starter files only (always present — an ENOENT here is a packaging
+// bug). Used by the partial-table upgrade backfill, which must never read the
+// installer's legacy CLAUDE.md/AGENTS.md.
+export function readStarterSources(): RuleDocs {
+  return {
+    global: readFileSync(join(STARTER_DIR, "canonical.md"), "utf8"),
+    claude: readFileSync(join(STARTER_DIR, "claude.md"), "utf8"),
+    codex: readFileSync(join(STARTER_DIR, "codex.md"), "utf8"),
+    opencode: readFileSync(join(STARTER_DIR, "opencode.md"), "utf8"),
+    agy: readFileSync(join(STARTER_DIR, "agy.md"), "utf8"),
+  };
+}
+
+// The bundle plus the installer's own files, still optional (D3 paths). Passed
+// into seedRuleDocsIfNeeded by getDb(); tests inject fixture strings instead.
 export function readSeedSources(env: NodeJS.ProcessEnv = process.env): SeedSources {
   const paths = rulePaths(env);
   return {
-    starter: {
-      global: readFileSync(join(STARTER_DIR, "canonical.md"), "utf8"),
-      claude: readFileSync(join(STARTER_DIR, "claude.md"), "utf8"),
-      codex: readFileSync(join(STARTER_DIR, "codex.md"), "utf8"),
-      opencode: readFileSync(join(STARTER_DIR, "opencode.md"), "utf8"),
-    },
+    starter: readStarterSources(),
     existing: {
       claudeRaw: readSeedOrNull(paths.claude),
       codexRaw: readSeedOrNull(paths.codex),
@@ -98,6 +105,7 @@ export function rulePaths(env: NodeJS.ProcessEnv = process.env): Record<AppKey, 
     claude: join(claudeHome, "CLAUDE.md"),
     codex: join(codexHome, "AGENTS.md"),
     opencode: join(homedir(), ".config", "opencode", "AGENTS.md"),
+    agy: join(homedir(), ".gemini", "config", "AGENTS.md"),
   };
 }
 
@@ -141,13 +149,14 @@ const systemRulesFsDeps: RulesFsDeps = { readRuleFile: (app) => readRuleFileRaw(
 // tools.ts's getToolsData/safeBuild).
 export function getRulesData(docs: RuleDocs, deps: RulesFsDeps = systemRulesFsDeps): RulesData {
   const canonical = docs.global;
-  const exceptions: Record<AppKey, string> = { claude: docs.claude, codex: docs.codex, opencode: docs.opencode };
+  const exceptions: Record<AppKey, string> = { claude: docs.claude, codex: docs.codex, opencode: docs.opencode, agy: docs.agy };
   const apps = {} as Record<AppKey, AppRuleInfo>;
   const sourceRevisions: RuleSourceRevisions = {
     global: sourceRevision(docs.global),
     claude: sourceRevision(docs.claude),
     codex: sourceRevision(docs.codex),
     opencode: sourceRevision(docs.opencode),
+    agy: sourceRevision(docs.agy),
   };
   for (const app of APP_KEYS) {
     const expected = compose(exceptions[app], canonical);

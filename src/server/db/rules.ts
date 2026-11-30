@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { insertMutation } from "./mutations";
-import { sourceRevision } from "../collectors/rules";
+import { readStarterSources, sourceRevision } from "../collectors/rules";
 import { norm, type RuleDocs } from "../../lib/rules";
 
 export type RuleSlot = keyof RuleDocs;
@@ -15,7 +15,7 @@ export type SetRuleDocOutcome = { ok: true; revision: string } | { ok: false; re
 export function getRuleDocs(db: Database.Database): RuleDocs {
   const rows = db.prepare("SELECT slot, content FROM rule_docs").all() as { slot: RuleSlot; content: string }[];
   const map = Object.fromEntries(rows.map((r) => [r.slot, r.content])) as Partial<RuleDocs>;
-  const missing = (["global", "claude", "codex", "opencode"] as const).filter((slot) => map[slot] === undefined);
+  const missing = (["global", "claude", "codex", "opencode", "agy"] as const).filter((slot) => map[slot] === undefined);
   if (missing.length > 0) throw new Error(`rule_docs not initialized (seed never ran — missing: ${missing.join(", ")})`);
   return map as RuleDocs;
 }
@@ -74,6 +74,7 @@ export function computeSeed(
     claude: exception(starter.claude),
     codex: exception(starter.codex),
     opencode: exception(starter.opencode),
+    agy: exception(starter.agy),
   };
 }
 
@@ -91,15 +92,40 @@ export type SeedSources = {
 // the only remaining "leave the table empty" case is a genuinely unexpected
 // read error, which still isn't seeded through; the next boot retries
 // automatically since table emptiness is the only guard, no marker file.
-export function seedRuleDocsIfNeeded(db: Database.Database, readSources: () => SeedSources): void {
-  const count = (db.prepare("SELECT COUNT(*) AS c FROM rule_docs").get() as { c: number }).c;
-  if (count > 0) return;
-  const { starter, existing } = readSources();
-  const seed = computeSeed(starter, existing);
+const RULE_SLOTS = ["global", "claude", "codex", "opencode", "agy"] as const;
+
+export function seedRuleDocsIfNeeded(
+  db: Database.Database,
+  readSources: () => SeedSources,
+  readStarter: () => RuleDocs = readStarterSources,
+): void {
+  const present = new Set(
+    (db.prepare("SELECT slot FROM rule_docs").all() as { slot: string }[]).map((r) => r.slot),
+  );
+  const missing = RULE_SLOTS.filter((slot) => !present.has(slot));
+  // Already complete: return BEFORE any disk read (an unmounted legacy CLAUDE.md
+  // must never make an already-seeded install fail).
+  if (missing.length === 0) return;
   const now = new Date().toISOString();
+  if (present.size === 0) {
+    // Fresh install: preserve the existing legacy-file import behavior.
+    const { starter, existing } = readSources();
+    const seed = computeSeed(starter, existing);
+    db.transaction(() => {
+      for (const slot of RULE_SLOTS) {
+        db.prepare("INSERT INTO rule_docs (slot, content, updated_at) VALUES (?, ?, ?)").run(slot, seed[slot], now);
+      }
+    })();
+    return;
+  }
+  // Partial-table upgrade: backfill only the missing slot(s) from the bundled
+  // starter, never reading the owner's legacy CLAUDE.md/AGENTS.md.
+  const starter = readStarter();
   db.transaction(() => {
-    for (const slot of ["global", "claude", "codex", "opencode"] as const) {
-      db.prepare("INSERT INTO rule_docs (slot, content, updated_at) VALUES (?, ?, ?)").run(slot, seed[slot], now);
+    for (const slot of missing) {
+      const raw = starter[slot];
+      const content = slot === "global" || raw !== "" ? norm(raw) : "";
+      db.prepare("INSERT OR IGNORE INTO rule_docs (slot, content, updated_at) VALUES (?, ?, ?)").run(slot, content, now);
     }
   })();
 }

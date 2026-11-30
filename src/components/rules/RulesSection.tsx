@@ -175,7 +175,7 @@ export function previewAfterAgents<P extends { app: AppKey }>(p: P | null, agent
   return p && !agents[p.app] ? null : p;
 }
 
-const APP_ORDER: AppKey[] = ["claude", "codex", "opencode"];
+const APP_ORDER: AppKey[] = ["claude", "codex", "opencode", "agy"];
 const STATUS_TAG: Record<"synced" | "drifted" | "missing", "tagSuccess" | "tagWarning" | "tag"> = {
   synced: "tagSuccess",
   drifted: "tagWarning",
