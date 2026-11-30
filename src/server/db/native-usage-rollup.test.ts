@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { MIGRATIONS, migrate, openDb } from "./index";
-import { recomputeAllUsageDays, recomputeUsageRange } from "./native-usage";
+import { pruneNativeUsage, recomputeAllUsageDays, recomputeUsageRange } from "./native-usage";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z") / 1000;
 const DAY = 86400;
@@ -323,6 +323,131 @@ describe("recomputeUsageRange", () => {
     recomputeUsageRange(db, "2026-11-14", "2026-11-16");
     expect(dayRows(db)).toEqual(all);
     expect(all).toHaveLength(3);
+    db.close();
+  });
+});
+
+describe("pruneNativeUsage freeze", () => {
+  const CUTOFF = "2026-08-20";
+  const OUTGOING = "2026-08-10";
+  const KEPT = "2026-11-10";
+
+  function stateRow(db: Database.Database): unknown {
+    return db.prepare("SELECT * FROM native_usage_rollup_state WHERE id = 1").get();
+  }
+
+  it("freezes outgoing days into both roll-up tables before deleting their raw rows", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: OUTGOING, itemId: "out", input: 100, output: 20 });
+    raw(db, { day: KEPT, itemId: "kept", input: 7, output: 3 });
+    pruneNativeUsage(db, NOW);
+    expect(db.prepare("SELECT item_id FROM native_usage_items").all()).toEqual([{ item_id: "kept" }]);
+    expect(dayRows(db)).toEqual([
+      expect.objectContaining({ day: OUTGOING, items: 1, all_input: 100, all_output: 20 }),
+    ]);
+    expect(sessionRows(db)).toEqual([
+      expect.objectContaining({ day: OUTGOING, session_id: "s1", canonical: 1 }),
+    ]);
+    expect(stateRow(db)).toEqual({ id: 1, full_refresh_day: null, frozen_through_day: CUTOFF });
+    db.close();
+  });
+
+  it("reflects a raw row changed after the last full refresh", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: OUTGOING, itemId: "out", input: 100, output: 20 });
+    raw(db, { day: KEPT, itemId: "kept", input: 7, output: 3 });
+    recomputeAllUsageDays(db);
+    db.prepare("UPDATE native_usage_items SET all_input = all_input + 100").run();
+    pruneNativeUsage(db, NOW);
+    expect(dayRows(db)).toEqual([
+      expect.objectContaining({ day: OUTGOING, all_input: 200 }),
+      expect.objectContaining({ day: KEPT, all_input: 7 }),
+    ]);
+    db.close();
+  });
+
+  it("rolls back everything when a later statement fails after the freeze rewrote the roll-ups", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: OUTGOING, itemId: "out", input: 100, output: 20 });
+    raw(db, { day: KEPT, itemId: "kept", input: 7, output: 3 });
+    recomputeAllUsageDays(db);
+    db.prepare("UPDATE native_usage_days SET all_input = 1").run();
+    db.prepare(
+      `INSERT INTO native_usage_rollup_state (id, full_refresh_day, frozen_through_day)
+       VALUES (1, '2026-11-17', '2026-08-01')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO native_usage_contexts (file_identity, turn_id, root_turn_id, model, conflict, created_at)
+       VALUES ('old.jsonl', 'turn-1', 'turn-1', 'm', 0, ?)`,
+    ).run(NOW - 200 * DAY);
+    const snapshot = () => ({
+      days: dayRows(db),
+      sessions: sessionRows(db),
+      raw: db.prepare("SELECT * FROM native_usage_items ORDER BY harness, item_id").all(),
+      state: stateRow(db),
+      contexts: db.prepare("SELECT * FROM native_usage_contexts ORDER BY file_identity").all(),
+    });
+    const before = snapshot();
+
+    db.exec("CREATE TEMP TRIGGER boom BEFORE DELETE ON native_usage_items BEGIN SELECT RAISE(ABORT, 'boom'); END");
+    expect(() => pruneNativeUsage(db, NOW)).toThrow();
+    expect(snapshot()).toEqual(before);
+    expect(before.days).not.toEqual([]);
+    db.close();
+  });
+
+  it("ignores a late raw row for a frozen day", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: OUTGOING, itemId: "out", input: 100, output: 0 });
+    pruneNativeUsage(db, NOW);
+    expect(dayRows(db)).toEqual([expect.objectContaining({ day: OUTGOING, all_input: 100 })]);
+
+    raw(db, { day: OUTGOING, itemId: "late", input: 5, output: 0 });
+    pruneNativeUsage(db, NOW + DAY);
+    expect(db.prepare("SELECT item_id FROM native_usage_items WHERE day = ?").all(OUTGOING)).toEqual([]);
+    expect(dayRows(db)).toEqual([expect.objectContaining({ day: OUTGOING, all_input: 100 })]);
+    expect(stateRow(db)).toEqual({ id: 1, full_refresh_day: null, frozen_through_day: "2026-08-21" });
+    db.close();
+  });
+
+  it("ignores a replayed identical item for a frozen day", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: OUTGOING, itemId: "out", session: "s1", model: "m1", input: 100, output: 0 });
+    pruneNativeUsage(db, NOW);
+    raw(db, { day: OUTGOING, itemId: "replay", session: "s1", model: "m1", input: 100, output: 0 });
+    pruneNativeUsage(db, NOW + DAY);
+    expect(dayRows(db)).toEqual([
+      expect.objectContaining({ day: OUTGOING, items: 1, all_input: 100 }),
+    ]);
+    db.close();
+  });
+
+  it("never moves the marker backwards", () => {
+    const db = openDb(":memory:");
+    db.prepare(
+      "INSERT INTO native_usage_rollup_state (id, frozen_through_day) VALUES (1, '2026-09-01')",
+    ).run();
+    raw(db, { day: OUTGOING, itemId: "out", input: 100 });
+    pruneNativeUsage(db, NOW);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_items").get()).toEqual({ n: 0 });
+    expect(dayRows(db)).toEqual([]);
+    expect(stateRow(db)).toEqual({ id: 1, full_refresh_day: null, frozen_through_day: "2026-09-01" });
+    db.close();
+  });
+
+  it("advances an existing marker and preserves the full-refresh day when nothing is outgoing", () => {
+    const db = openDb(":memory:");
+    db.prepare(
+      `INSERT INTO native_usage_days (day, project, agent, model, cost_currency, cost_present, items, all_input, all_output)
+       VALUES ('2026-11-10', '', 'agent', 'model', '', 0, 1, 5, 5)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO native_usage_rollup_state (id, full_refresh_day, frozen_through_day)
+       VALUES (1, '2026-11-17', '2026-08-01')`,
+    ).run();
+    pruneNativeUsage(db, NOW);
+    expect(dayRows(db)).toEqual([expect.objectContaining({ day: "2026-11-10", all_input: 5 })]);
+    expect(stateRow(db)).toEqual({ id: 1, full_refresh_day: "2026-11-17", frozen_through_day: CUTOFF });
     db.close();
   });
 });

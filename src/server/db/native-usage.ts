@@ -973,6 +973,17 @@ export function getSourceStatuses(db: Database.Database): SourceCoverage[] {
 export function pruneNativeUsage(db: Database.Database, now: number): { itemsDeleted: number } {
   const cutoffDay = utcDay(now - 90 * 86400);
   return db.transaction(() => {
+    const frozenRow = db
+      .prepare("SELECT frozen_through_day FROM native_usage_rollup_state WHERE id = 1")
+      .get() as { frozen_through_day: string | null } | undefined;
+    const frozen = frozenRow?.frozen_through_day ?? null;
+    if (frozen === null || frozen < cutoffDay) {
+      recomputeUsageRange(db, frozen ?? "0000-00-00", utcDay(now - 91 * 86400));
+      db.prepare(
+        `INSERT INTO native_usage_rollup_state (id, frozen_through_day) VALUES (1, ?)
+         ON CONFLICT (id) DO UPDATE SET frozen_through_day = excluded.frozen_through_day`,
+      ).run(cutoffDay);
+    }
     const deleted = db.prepare("DELETE FROM native_usage_items WHERE day < ?").run(cutoffDay);
     db.prepare(
       `DELETE FROM native_usage_contexts
