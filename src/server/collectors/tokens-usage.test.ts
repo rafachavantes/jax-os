@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../db";
 import { recomputeAllUsageDays, upsertNativeUsageItem } from "../db/native-usage";
 import { parseClaudeLine, parseOpenCodeRow } from "./native-usage";
-import { getTokensUsage, isRange, RANGES } from "./tokens-usage";
+import { getTokensUsage, isRange, parseDayRange, RANGES } from "./tokens-usage";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z") / 1000;
 
@@ -61,6 +61,79 @@ describe("tokens usage facade", () => {
     expect(filtered.totalTokens).toBe(15);
     expect(filtered.byProject.map((s) => s.name)).toEqual(["alpha"]);
     expect(getTokensUsage(db, { range: "7d" }, NOW).totalTokens).toBe(168);
+    db.close();
+  });
+});
+
+describe("parseDayRange", () => {
+  const TODAY = "2026-11-18";
+
+  it("is null when no dates are given", () => {
+    expect(parseDayRange(null, null, NOW)).toBeNull();
+    expect(parseDayRange("", "", NOW)).toBeNull();
+  });
+
+  it("accepts a valid inclusive range including today", () => {
+    expect(parseDayRange("2026-11-10", "2026-11-18", NOW)).toEqual({ from: "2026-11-10", to: "2026-11-18" });
+    expect(parseDayRange(TODAY, TODAY, NOW)).toEqual({ from: TODAY, to: TODAY });
+  });
+
+  it("rejects every invalid form", () => {
+    for (const [from, to] of [
+      ["2026-11-17", null],
+      [null, "2026-11-17"],
+      ["2026-02-30", "2026-03-05"],
+      ["2026-13-01", "2026-13-02"],
+      ["2026-11-1", "2026-11-18"],
+      ["20261110", "2026-11-18"],
+      ["2026-11-18", "2026-11-10"],
+      ["2026-11-10", "2026-11-19"],
+      ["abc", "def"],
+    ] as const) {
+      expect(parseDayRange(from, to, NOW)).toBeUndefined();
+    }
+  });
+
+  it("checks calendar validity against the injected now", () => {
+    const in2028 = Date.parse("2028-03-02T00:00:00Z") / 1000;
+    expect(parseDayRange("2028-02-29", "2028-03-01", in2028)).toEqual({ from: "2028-02-29", to: "2028-03-01" });
+    expect(parseDayRange("2027-02-29", "2027-03-01", in2028)).toBeUndefined();
+  });
+});
+
+describe("tokens usage facade custom dates", () => {
+  it("reads a custom day range", () => {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, claudeItem("m1"));
+    recomputeAllUsageDays(db);
+    const snap = getTokensUsage(db, { from: "2026-11-17", to: "2026-11-17" }, NOW);
+    expect(snap.totalTokens).toBe(15);
+    expect(snap.period).toBe(1);
+    expect(snap.startDay).toBe("2026-11-17");
+    expect(snap.endDay).toBe("2026-11-17");
+    db.close();
+  });
+
+  it("lets dates win over a range preset", () => {
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, claudeItem("m1"));
+    recomputeAllUsageDays(db);
+    const snap = getTokensUsage(db, { range: "7d", from: "2026-11-01", to: "2026-11-05" }, NOW);
+    expect(snap.totalTokens).toBe(0);
+    expect(snap.startDay).toBe("2026-11-05");
+    expect(snap.endDay).toBe("2026-11-05");
+    expect(snap.period).toBe(1);
+
+    const clamped = getTokensUsage(db, { from: "0001-01-01", to: "2026-11-18" }, NOW);
+    expect(clamped.startDay).toBe("2026-11-17");
+    expect(clamped.daily).toHaveLength(2);
+    db.close();
+  });
+
+  it("keeps the preset defaults", () => {
+    const db = openDb(":memory:");
+    expect(getTokensUsage(db, { range: "30d" }, NOW).period).toBe(30);
+    expect(getTokensUsage(db, {}, NOW).period).toBe(7);
     db.close();
   });
 });
