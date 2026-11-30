@@ -41,6 +41,15 @@ describe("isCliPresent", () => {
     expect(isCliPresent("opencode", env(join(root, "empty"), home))).toBe(true);
   });
 
+  it("agy: a PATH miss falls back to $HOME/.local/bin/agy, and is not used for other CLIs", () => {
+    const root = tmp();
+    const home = join(root, "home");
+    expect(isCliPresent("agy", env(join(root, "empty"), home))).toBe(false);
+    bin(join(home, ".local", "bin"), "agy");
+    expect(isCliPresent("agy", env(join(root, "empty"), home))).toBe(true);
+    expect(isCliPresent("claude", env(join(root, "empty"), home))).toBe(false);
+  });
+
   it("opencode: neither PATH nor the installer fallback -> absent; the fallback is NOT used for other CLIs", () => {
     const root = tmp();
     const home = join(root, "home");

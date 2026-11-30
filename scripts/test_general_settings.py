@@ -17,14 +17,14 @@ EXPECTED = {
     "monitoredUnits": {"user": ["example.service"], "system": ["tailscaled.service"]},
     "integrations": {
         "linear": True, "ttyd": False, "webhook": True,
-        "agents": {"claude": True, "codex": False, "opencode": False},
+        "agents": {"claude": True, "codex": False, "opencode": False, "agy": False},
         "classifier": True, "github": False, "vault": False,
     },
 }
 
 
 EXPECTED_V2 = {**EXPECTED, "integrations": {**EXPECTED["integrations"],
-                                           "agents": {"claude": True, "codex": True, "opencode": False}}}
+                                           "agents": {"claude": True, "codex": True, "opencode": False, "agy": False}}}
 
 
 def test_the_shared_fixture_parses_to_the_exact_expected_object():
@@ -37,7 +37,7 @@ def test_missing_input_returns_every_default():
         "vaultPath": None, "monitoredUnits": {"user": [], "system": []},
         "integrations": {
             "linear": False, "ttyd": False, "webhook": False,
-            "agents": {"claude": False, "codex": False, "opencode": False},
+            "agents": {"claude": False, "codex": False, "opencode": False, "agy": False},
             "classifier": False, "github": False, "vault": False,
         },
     }
@@ -70,7 +70,7 @@ def test_v2_fixture_parses_to_the_exact_expected_object():
 
 def test_legacy_opencode_go_maps_to_agents_opencode():
     got = gs.parse_settings({"integrations": {"subscriptions": {"opencodeGo": True}}})
-    assert got["integrations"]["agents"] == {"claude": False, "codex": False, "opencode": True}
+    assert got["integrations"]["agents"] == {"claude": False, "codex": False, "opencode": True, "agy": False}
 
 
 def test_both_keys_present_agents_wins_and_subscriptions_is_ignored():
@@ -78,13 +78,22 @@ def test_both_keys_present_agents_wins_and_subscriptions_is_ignored():
         "agents": {"codex": True},
         "subscriptions": {"claude": True, "codex": False, "opencodeGo": True},
     }})
-    assert got["integrations"]["agents"] == {"claude": False, "codex": True, "opencode": False}
+    assert got["integrations"]["agents"] == {"claude": False, "codex": True, "opencode": False, "agy": False}
     assert "subscriptions" not in got["integrations"]
 
 
 def test_each_agent_key_defaults_to_false_independently():
     got = gs.parse_settings({"integrations": {"agents": {"claude": True}}})
-    assert got["integrations"]["agents"] == {"claude": True, "codex": False, "opencode": False}
+    assert got["integrations"]["agents"] == {"claude": True, "codex": False, "opencode": False, "agy": False}
+
+
+def test_agy_parses_alongside_the_other_three_agent_keys():
+    got = gs.parse_settings({"integrations": {"agents": {
+        "claude": True, "codex": False, "opencode": True, "agy": True,
+    }}})
+    assert got["integrations"]["agents"] == {
+        "claude": True, "codex": False, "opencode": True, "agy": True,
+    }
 
 
 @pytest.mark.parametrize("raw", [

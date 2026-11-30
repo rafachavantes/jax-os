@@ -17,7 +17,7 @@ const DEFAULT_SETTINGS: GeneralSettings = {
   monitoredUnits: { user: [], system: [] },
   integrations: {
     linear: false, ttyd: false, webhook: false,
-    agents: { claude: false, codex: false, opencode: false },
+    agents: { claude: false, codex: false, opencode: false, agy: false },
     classifier: false, github: false, vault: false,
   },
 };
@@ -26,10 +26,12 @@ type Integrations = GeneralSettings["integrations"];
 
 // one switch per agent. `credentialKey` is the read-only meter status field of the
 // settings route (its API field names did not change: the OpenCode GO field is still `opencodeGo`).
-const AGENT_ROWS: { flag: string; labelKey: string; agent: keyof Integrations["agents"]; credentialKey: "claude" | "codex" | "opencodeGo" }[] = [
+// Antigravity has no meter yet (PR 3 adds the Gemini quota), so its row omits the field and the badge.
+const AGENT_ROWS: { flag: string; labelKey: string; agent: keyof Integrations["agents"]; credentialKey?: "claude" | "codex" | "opencodeGo" }[] = [
   { flag: "agentClaude", labelKey: "general.agentClaudeLabel", agent: "claude", credentialKey: "claude" },
   { flag: "agentCodex", labelKey: "general.agentCodexLabel", agent: "codex", credentialKey: "codex" },
   { flag: "agentOpenCode", labelKey: "general.agentOpenCodeLabel", agent: "opencode", credentialKey: "opencodeGo" },
+  { flag: "agentAgy", labelKey: "general.agentAgyLabel", agent: "agy" },
 ];
 
 const INTEGRATION_ROWS: {
@@ -147,14 +149,16 @@ export function GeneralSettingsSection() {
       <p className={css.hint}>{t("general.agentsHint")}</p>
       {AGENT_ROWS.map((row) => {
         const on = current.integrations.agents[row.agent];
-        const metered = credentialsConfigured?.[row.credentialKey];
+        const metered = row.credentialKey ? credentialsConfigured?.[row.credentialKey] : undefined;
         return (
           <div key={row.flag} className={css.integrationRow} data-integration={row.flag}>
             <span>
               {t(row.labelKey)}{" "}
-              <span data-credential-status={metered ? "configured" : "missing"} className={css.optional}>
-                {metered ? t("general.meterConfiguredStatus") : t("general.meterMissingStatus")}
-              </span>
+              {row.credentialKey ? (
+                <span data-credential-status={metered ? "configured" : "missing"} className={css.optional}>
+                  {metered ? t("general.meterConfiguredStatus") : t("general.meterMissingStatus")}
+                </span>
+              ) : null}
             </span>
             <Switch checked={on} aria-label={t(row.labelKey)}
               onChange={() => setDraft({ ...current, integrations: { ...current.integrations, agents: { ...current.integrations.agents, [row.agent]: !on } } })} />

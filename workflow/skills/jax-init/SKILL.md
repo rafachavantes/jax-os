@@ -127,15 +127,17 @@ legacy exact text remains valid for those choices:
 Project conventions may override only commit subjects, PR titles, implementation branch naming, PR merge method, and generated delivery commit subject; omitted conventions retain Jax defaults and all other guarantees remain binding.
 ```
 
-- **Host identity first.** The host is the harness executing this skill (Claude or Codex),
-  not its provider or model. Only if that is unavailable, use a single unambiguous
-  `CLAUDECODE` versus `CODEX_THREAD_ID` marker; both or neither stops with the identity
-  conflict. Do not guess and do not add a flag.
+- **Host identity first.** The host is the harness executing this skill (Claude, Codex,
+  or Antigravity), not its provider or model. Only if that is unavailable, use a single
+  unambiguous marker among `CLAUDECODE`, `CODEX_THREAD_ID`, and
+  `ANTIGRAVITY_AGENT`/`ANTIGRAVITY_CONVERSATION_ID`; more than one, or none, stops with
+  the identity conflict. Do not guess and do not add a flag.
 - Read `integrations.agents` from existing settings and check `enabled` managed
   destinations plus the actual current harness:
   `$CLAUDE_CONFIG_DIR/CLAUDE.md` else `~/.claude/CLAUDE.md`;
   `$CODEX_HOME/AGENTS.md` else `~/.codex/AGENTS.md`;
-  `~/.config/opencode/AGENTS.md`. Never inspect a disabled runtime merely because its
+  `~/.config/opencode/AGENTS.md`;
+  `~/.gemini/config/AGENTS.md`. Never inspect a disabled runtime merely because its
   file exists (the current tech lead is always checked).
 - Normalize line endings and paragraph wrapping only when matching; wording must match,
   not merely its meaning.
@@ -239,7 +241,8 @@ never suggest replacing an adopted repo's existing governance.
   adopting a repo with history.
 - Never change, replace, chain, copy, or directly execute a company hook.
 - Never run an install or build command.
-- Never edit `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or
-  `~/.config/opencode/AGENTS.md` -- that is Jax Rules' job only.
+- Never edit `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+  `~/.config/opencode/AGENTS.md`, or `~/.gemini/config/AGENTS.md` -- that is Jax Rules'
+  job only.
 - Never push without an explicit "yes" to the Remote question.
 - Never invent a retry loop after a refusal -- show the reason and stop.

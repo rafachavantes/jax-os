@@ -453,6 +453,8 @@ def test_detect_builder_reads_env_markers():
     assert ji._detect_builder({}) == "tech-lead"
     assert ji._detect_builder({"CLAUDECODE": "1"}) == "claude-code"
     assert ji._detect_builder({"CODEX_THREAD_ID": "x"}) == "codex"
+    assert ji._detect_builder({"ANTIGRAVITY_AGENT": "1"}) == "agy"
+    assert ji._detect_builder({"ANTIGRAVITY_CONVERSATION_ID": "01234567-89ab-4cde-8f01-23456789abcd"}) == "agy"
 
 def test_contained_rejects_sibling_prefix_and_accepts_self_and_descendant(tmp_path):
     root = tmp_path / "repos"

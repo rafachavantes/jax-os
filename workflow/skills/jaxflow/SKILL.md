@@ -15,14 +15,19 @@ through `jaxflow`.
 the run ledger only — they need no git repo, no caller identity, and touch no status file.
 
 - **Run it from inside a git repo.** Anywhere else refuses `not-a-git-toplevel`.
-- **Caller identity.** jaxflow reads `CLAUDECODE` / `CODEX_THREAD_ID` from the environment
-  to know which tech lead is calling. `--from claude|codex` is REQUIRED whenever BOTH are
-  set (the nested case — a Codex session dispatched from inside Claude Code inherits both
-  markers) or NEITHER is; otherwise it refuses `caller-unknown`. The named side also needs
-  its session-id variable set (`CLAUDE_CODE_SESSION_ID` for claude, `CODEX_THREAD_ID` for
-  codex) or it refuses `caller-session-missing`. `CLAUDECODE=1` only marks the environment;
-  `CLAUDE_CODE_SESSION_ID` carries the id recorded as the run's `caller_session`. On the
-  Codex side `CODEX_THREAD_ID` does both jobs.
+- **Caller identity.** jaxflow reads `CLAUDECODE` / `CODEX_THREAD_ID` /
+  `ANTIGRAVITY_AGENT` (or `ANTIGRAVITY_CONVERSATION_ID`) from the environment to know
+  which tech lead is calling. `--from claude|codex|agy` is REQUIRED whenever MORE THAN ONE
+  marker is set (the nested case — a Codex session dispatched from inside Claude Code
+  inherits both markers) or NONE is; otherwise it refuses `caller-unknown`. The named side
+  also needs its session-id variable set (`CLAUDE_CODE_SESSION_ID` for claude,
+  `CODEX_THREAD_ID` for codex, `ANTIGRAVITY_CONVERSATION_ID` for agy) or it refuses
+  `caller-session-missing`; `agy`'s value must be a UUID or it refuses
+  `caller-session-invalid` before anything is created. `CLAUDECODE=1` only marks the
+  environment; `CLAUDE_CODE_SESSION_ID` carries the id recorded as the run's
+  `caller_session`. On the Codex side `CODEX_THREAD_ID` does both jobs. On the Antigravity
+  side `ANTIGRAVITY_AGENT` marks the environment and `ANTIGRAVITY_CONVERSATION_ID`
+  carries the id.
 - **`--phase` on `review`/`build` is a token**, not a title: `[A-Za-z0-9._-]`, 1–64 chars,
   no spaces. Anything else refuses `malformed phase`. (`merge --phase` is the opposite — a
   free-text commit subject; see that section.)
@@ -39,6 +44,13 @@ the run ledger only — they need no git repo, no caller identity, and touch no 
   suppresses both routes. Queue needs an installed CLI that supports that command and an
   accessible existing session; acceptance does not prove receipt. Delivery failure is
   best-effort (worker stderr, then `status`/`result`) with no retry or fallback.
+  Antigravity callers receive the same `.line` drop as Claude and must NOT poll: after a
+  dispatch prints its `<run_id>`, launch `jaxflow wait <run_id>` as a background
+  `run_command` task (short `WaitMsBeforeAsync`, ~500 ms). Antigravity's native background
+  task wakes the session when the command exits with the `[JAXFLOW] ...` line. `wait`
+  trusts the run's recorded `caller_session`, never the environment, and also recovers
+  from the ledger's `run-finished` row and the pending-delivery spool when the `.line`
+  was missed.
 - **`.jax-os/status.md`** is rewritten as a by-product of a finished run and of `merge`,
   always in the CONTROL repo — a run dispatched from inside a linked worktree updates the
   control repo's card, never the worktree's (`build`, `review` and `merge` all share this).
@@ -58,12 +70,13 @@ jaxflow review --spec <path>   # or --plan <path> — exactly one of --spec/--pl
 ```
 
 Runs immediately in the background (a new tmux session) and prints a `run_id`. The reviewer
-runtime is fixed cross-runtime: Claude callers use Codex, and Codex callers use Claude.
+runtime is fixed cross-runtime: Claude callers use Codex, Codex callers use Claude, and
+Antigravity callers use Codex (falling back to Claude when Codex is switched off).
 If that opposite agent is switched off in `/settings` -> General, the review runs on the other reviewer runtime (a fresh sealed session, so still cold) and says so: dispatch prints `reviewer_runtime: <runtime> (fallback: <agent> off)`, `jaxflow result <id>` prints it first (before any diagnostics, tally or report), and the finish callback ends with `(fallback: <agent> off)`. A malformed or unreadable `settings.json` refuses `review` and `build` (`settings-malformed` / `settings-unreadable`).
 Model and effort default to the saved reviewer settings from `/settings` Agents; `--model` and
 `--effort` remain per-call overrides. Other optional flags are `--focus "<text>"` (extra
 reviewer instructions), `--phase <token>` (defaults to the target file's stem),
-`--no-callback` (suppress the `[JAXFLOW] ...` line), and `--from claude|codex`.
+`--no-callback` (suppress the `[JAXFLOW] ...` line), and `--from claude|codex|agy`.
 
 Every reviewer handoff also carries one `threat-model:` line, injected automatically from
 the project's own `AGENTS.md` `## Threat model` section (`mode: internal-single-user` or
@@ -498,7 +511,14 @@ jaxflow status <run_id>   # unknown | running | dead | finished(ok|failed|cancel
 jaxflow result <run_id>   # prints the report path + content once finished; a cancelled
                           # run instead prints `cancelled — <summary>` (no report)
 jaxflow cancel <run_id>   # kills the session and posts a cancelled terminal row
+jaxflow wait <run_id> [--timeout <seconds>]   # blocks until the completion line is
+                          # available, then prints it and exits 0; on timeout prints the
+                          # status hint. Antigravity's reactive callback (background it).
 ```
+
+`wait` refuses `run-id-invalid` for a malformed id and `unknown-run` when no `run-started`
+row exists. It is read-only on the ledger and deletes only its own `.line` file; symlinked
+callback and spool paths are ignored, never followed.
 
 `result` refuses `report-path-mismatch` when the path the ledger recorded is not the exact
 path this run's own dispatch would have written (a resolved-but-different string included),
@@ -540,6 +560,7 @@ a few refusals inherited from the underlying engine are printed as plain English
 
 - Never dispatch a review with `--spec`/`--plan` pointing outside `~/repos`.
 - Never create a build's worktree yourself — `jaxflow build` reserves its own.
-- Never poll `status` in a tight loop — dispatch, then wait for the callback line.
+- Never poll `status` in a tight loop — dispatch, then wait for the callback line
+  (`jaxflow wait <run_id>` on Antigravity).
 - Never invoke `scripts/jaxflow.py --run-worker` directly; it is `jaxflow`'s own internal
   entry point for the background tmux session, not a user-facing verb.

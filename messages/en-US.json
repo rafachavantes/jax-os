@@ -809,7 +809,8 @@
     "apps": {
       "claude": "Claude Code",
       "codex": "Codex",
-      "opencode": "OpenCode"
+      "opencode": "OpenCode",
+      "agy": "Antigravity"
     },
     "sections": {
       "skills": "Skills ({count})",
@@ -867,6 +868,7 @@
       "agentClaudeLabel": "Claude Code",
       "agentCodexLabel": "Codex",
       "agentOpenCodeLabel": "OpenCode",
+      "agentAgyLabel": "Antigravity",
       "meterConfiguredStatus": "meter: configured",
       "meterMissingStatus": "meter: not configured",
       "integrationsHeading": "Integrations",
@@ -1208,7 +1210,8 @@
     "apps": {
       "claude": "Claude Code",
       "codex": "Codex",
-      "opencode": "OpenCode"
+      "opencode": "OpenCode",
+      "agy": "Antigravity"
     },
     "status": {
       "synced": "synced",
@@ -1306,6 +1309,7 @@
         "claude": "Claude Code",
         "codex": "Codex",
         "opencode": "OpenCode",
+        "agy": "Antigravity",
         "metrics": "Metrics collector",
         "host-probes": "Host probes",
      "env-file": "Secure env file"

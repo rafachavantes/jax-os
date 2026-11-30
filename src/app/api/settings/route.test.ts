@@ -8,7 +8,7 @@ const DEFAULTS = {
   monitoredUnits: { user: [], system: [] },
   integrations: {
     linear: false, ttyd: false, webhook: false,
-    agents: { claude: false, codex: false, opencode: false },
+    agents: { claude: false, codex: false, opencode: false, agy: false },
     classifier: false, github: false, vault: false,
   },
 };

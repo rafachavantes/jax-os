@@ -21,7 +21,7 @@ import type { RawRead } from "../../../server/collectors/rules";
 import type { RuleDocs } from "../../../lib/rules";
 
 const CLAUDE_RAW = "<!-- BEGIN JAX RULES -->\n## Jax OS\ncontent\n<!-- END JAX RULES -->\n";
-const SEED: RuleDocs = { global: CLAUDE_RAW, claude: "", codex: "prefix\n", opencode: "" };
+const SEED: RuleDocs = { global: CLAUDE_RAW, claude: "", codex: "prefix\n", opencode: "", agy: "" };
 
 function seed() {
   seedRuleDocsIfNeeded(testDb, () => ({ starter: SEED, existing: { claudeRaw: null, codexRaw: null } }));
@@ -36,7 +36,7 @@ const request = (payload: unknown) =>
 
 const okRead: RawRead = { raw: "disk\n", buf: Buffer.from("disk\n") };
 
-function getRequest(deps: { getDocs: () => RuleDocs; readRuleFile: (app: "claude" | "codex" | "opencode") => RawRead }) {
+function getRequest(deps: { getDocs: () => RuleDocs; readRuleFile: (app: "claude" | "codex" | "opencode" | "agy") => RawRead }) {
   const req = new Request("http://127.0.0.1/api/rules");
   Object.defineProperty(req, "jaxDeps", { value: deps });
   return req;
@@ -59,6 +59,7 @@ describe("rules GET sourceRevisions", () => {
       claude: sourceRevision(""),
       codex: sourceRevision("prefix\n"),
       opencode: sourceRevision(""),
+      agy: sourceRevision(""),
     });
     expect(body.data.apps.claude.diskHash).toBeTruthy();
   });
@@ -135,7 +136,7 @@ describe("rules apply — temporary-root source/disk boundaries", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const AGENTS_ON = { ok: true, data: { integrations: { agents: { claude: true, codex: true, opencode: true } } } };
+  const AGENTS_ON = { ok: true, data: { integrations: { agents: { claude: true, codex: true, opencode: true, agy: true } } } };
 
   function applyRequest(payload: unknown, opts: { settings?: unknown; apply?: unknown } = {}) {
     const req = new Request("http://127.0.0.1/api/rules/apply", {
@@ -213,7 +214,7 @@ describe("rules apply — temporary-root source/disk boundaries", () => {
   });
 
   it.each([
-    ["a disabled app", { ok: true, data: { integrations: { agents: { claude: false, codex: true, opencode: true } } } }, "agent-disabled"],
+    ["a disabled app", { ok: true, data: { integrations: { agents: { claude: false, codex: true, opencode: true, agy: false } } } }, "agent-disabled"],
     ["malformed settings", { ok: false, error: "settings-malformed" }, "settings-malformed"],
     ["unreadable settings", { ok: false, error: "settings-unreadable" }, "settings-unreadable"],
   ])("%s: refused before any mutation; the apply function is never called and nothing is written", async (_n, settings, error) => {
@@ -230,9 +231,18 @@ describe("rules apply — temporary-root source/disk boundaries", () => {
     expect(rows()).toBe(before);
   });
 
+  it("applies the agy slot when agents.agy is on", async () => {
+    const agyTarget = join(root, "agy.md");
+    writeFileSync(agyTarget, "old\n");
+    const settings = { ok: true, data: { integrations: { agents: { claude: false, codex: false, opencode: false, agy: true } } } };
+    const res = await applyPost(applyRequest({ app: "agy", diskHash: hashOrAbsent("old\n"), applySourceRevisions: revisions() }, { settings }));
+    expect(res.status).toBe(200);
+    expect(readFileSync(agyTarget, "utf8")).toBe(CLAUDE_RAW);
+  });
+
   it("an enabled app is applied even when another agent is off", async () => {
     writeFileSync(target(), "old\n");
-    const settings = { ok: true, data: { integrations: { agents: { claude: true, codex: false, opencode: false } } } };
+    const settings = { ok: true, data: { integrations: { agents: { claude: true, codex: false, opencode: false, agy: false } } } };
     const res = await applyPost(applyRequest({ app: "claude", diskHash: hashOrAbsent("old\n"), applySourceRevisions: revisions() }, { settings }));
     expect(res.status).toBe(200);
   });

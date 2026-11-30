@@ -36,11 +36,11 @@ describe("vaultUsable (diff review e52d9e6dc555 F2)", () => {
 
 describe("agentsOf (fail OPEN)", () => {
   it("returns the saved agents when the result is ok", () => {
-    const r = { ok: true, data: { integrations: { agents: { claude: false, codex: true, opencode: false } } } } as never;
-    expect(agentsOf(r)).toEqual({ claude: false, codex: true, opencode: false });
+    const r = { ok: true, data: { integrations: { agents: { claude: false, codex: true, opencode: false, agy: false } } } } as never;
+    expect(agentsOf(r)).toEqual({ claude: false, codex: true, opencode: false, agy: false });
   });
   it("is all on while loading, when not ok, or for a payload with no integrations (never hide on unknown)", () => {
-    const on = { claude: true, codex: true, opencode: true };
+    const on = { claude: true, codex: true, opencode: true, agy: true };
     expect(agentsOf(undefined)).toEqual(on);
     expect(agentsOf({ ok: false, error: "settings-malformed" })).toEqual(on);
     expect(agentsOf({ ok: true, data: { editor_revision: "x" } } as never)).toEqual(on);

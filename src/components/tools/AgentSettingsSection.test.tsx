@@ -85,7 +85,7 @@ function api(over: Partial<ToolsDraftApi> = {}): ToolsDraftApi {
   };
 }
 
-function render(current: ToolsDraftApi, locale: "pt-BR" | "en-US" = "pt-BR", agents?: { claude: boolean; codex: boolean; opencode: boolean }) {
+function render(current: ToolsDraftApi, locale: "pt-BR" | "en-US" = "pt-BR", agents?: { claude: boolean; codex: boolean; opencode: boolean; agy?: boolean }) {
   harness.api = current;
   harness.settings = agents ? { data: { ok: true, data: { integrations: { agents } } } } : { data: undefined };
   harness.query = {
@@ -232,7 +232,7 @@ describe("Agent model inputs and reviewer mapping", () => {
 });
 
 describe("Agents tab follows the agent switches", () => {
-  const A = (claude: boolean, codex: boolean, opencode: boolean) => ({ claude, codex, opencode });
+  const A = (claude: boolean, codex: boolean, opencode: boolean) => ({ claude, codex, opencode, agy: false });
 
   it("OpenCode off: the builder section is replaced by one muted line", () => {
     const html = render(api(), "pt-BR", A(true, true, false));
@@ -275,6 +275,26 @@ describe("Agents tab follows the agent switches", () => {
 
   it("neither Claude nor Codex on: a single note and no reviewer rows", () => {
     const html = render(api(), "pt-BR", A(false, false, true));
+    expect(html).toContain(pt.tools.reviewersNone);
+    expect(html).not.toContain("Modelo do revisor");
+  });
+
+  it("Antigravity on with both reviewer agents on: an Antigravity lead row resolving to Codex", () => {
+    const html = render(api(), "pt-BR", { ...A(true, true, true), agy: true });
+    expect(html).toMatch(/Lead Antigravity <span[^>]*>→<\/span> <strong>Revisor Codex<\/strong>/);
+    expect(html).toContain("Execução: Codex");
+    expect(html).not.toContain("data-testid=\"reviewer-fallback\"");
+  });
+
+  it("Antigravity on with Codex off: resolves to the Claude fallback", () => {
+    const html = render(api(), "pt-BR", { ...A(true, false, true), agy: true });
+    expect(html).toMatch(/Lead Antigravity <span[^>]*>→<\/span> <strong>Revisor Claude<\/strong>/);
+    expect(html).toContain("data-testid=\"reviewer-fallback\"");
+  });
+
+  it("only Antigravity on: a safe no-reviewer state with no model/effort controls", () => {
+    const html = render(api(), "pt-BR", { ...A(false, false, false), agy: true });
+    expect(html).toContain("Antigravity");
     expect(html).toContain(pt.tools.reviewersNone);
     expect(html).not.toContain("Modelo do revisor");
   });

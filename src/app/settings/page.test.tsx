@@ -67,7 +67,7 @@ const settingsWith = (opencode: boolean) => ({
   data: {
     ownerName: "", locale: "en-US", reposRoot: "/x", vaultPath: null, monitoredUnits: { user: [], system: [] },
     integrations: { linear: false, ttyd: false, webhook: false,
-      agents: { claude: true, codex: true, opencode }, classifier: false, github: false, vault: false },
+      agents: { claude: true, codex: true, opencode, agy: false }, classifier: false, github: false, vault: false },
   },
 });
 

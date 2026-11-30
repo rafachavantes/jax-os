@@ -18,14 +18,14 @@ import jaxflow_settings as jset
 from jaxflow_settings import (
     SETTINGS_CAP, builder_environment, configuration_claim, decode_settings,
     read_effective_opencode_config, read_settings, require_source_revisions,
-    resolve_profile, select_builder, select_reviewer,
+    resolve_profile, reviewer_fallback, select_builder, select_reviewer,
 )
 from jaxflow_settings_io import apply, snapshot
 
 FIXTURES = Path(__file__).resolve().parents[1] / "workflow" / "fixtures"
 FIXTURE = FIXTURES / "agent-settings-v1.json"
 CORPUS = FIXTURES / "agent-settings-validation.json"
-ALL_ON = {"claude": True, "codex": True, "opencode": True}
+ALL_ON = {"claude": True, "codex": True, "opencode": True, "agy": True}
 
 
 @pytest.fixture
@@ -273,6 +273,21 @@ def test_symlink_permission_and_not_file(tmp_path):
     with pytest.raises(Refusal) as exc:
         read_settings(huge)
     assert exc.value.code == "agent-settings-too-large"
+
+
+def test_antigravity_caller_routes_to_codex_with_claude_fallback():
+    assert select_reviewer(None, "agy", model=None, effort=None, agents=ALL_ON) == {
+        "runtime": "codex", "model": "gpt-5.6-luna", "effort": "xhigh", "fallback": None,
+    }
+    assert reviewer_fallback("agy", "claude") == "codex off"
+    assert select_reviewer(
+        None, "agy", model=None, effort=None, agents={**ALL_ON, "codex": False},
+    ) == {
+        "runtime": "claude", "model": "sonnet", "effort": "xhigh", "fallback": "codex off",
+    }
+    with pytest.raises(Refusal) as exc:
+        select_reviewer(None, "agy", model=None, effort=None, agents={**ALL_ON, "claude": False, "codex": False})
+    assert exc.value.code == "no-reviewer-agent"
 
 
 def test_legacy_and_reviewer_overrides(fixture_settings):
@@ -1241,7 +1256,7 @@ def test_select_reviewer_accepts_jaxos_like_claude(fixture_settings):
 import jaxflow_settings
 
 _MODEL_DEFAULTS = json.loads((Path(__file__).resolve().parents[1] / "workflow" / "fixtures" / "model-defaults-v1.json").read_text())
-_OPPOSITE_RUNTIME = {"claude": "codex", "codex": "claude", "jaxos": "codex"}
+_OPPOSITE_RUNTIME = {"claude": "codex", "codex": "claude", "agy": "codex", "jaxos": "codex"}
 
 
 def test_reviewer_defaults_derives_from_the_fixture_and_the_opposite_runtime_table():
@@ -1255,9 +1270,11 @@ def test_reviewer_defaults_derives_from_the_fixture_and_the_opposite_runtime_tab
     ("claude", None, "codex", None),
     ("codex", None, "claude", None),
     ("jaxos", None, "codex", None),
+    ("agy", None, "codex", None),
     ("claude", "codex", "claude", "codex off"),
     ("codex", "claude", "codex", "claude off"),
     ("jaxos", "codex", "claude", "codex off"),
+    ("agy", "codex", "claude", "codex off"),
 ])
 def test_select_reviewer_opposite_else_the_other_reviewer_runtime(fixture_settings, caller, off, runtime, fallback):
     agents = {**ALL_ON, **({off: False} if off else {})}

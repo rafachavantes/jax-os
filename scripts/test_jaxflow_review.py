@@ -3434,3 +3434,16 @@ def test_merge_help_documents_checks_reuse_and_recheck(capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert "--recheck" in out
     assert "unless an up-to-date diff review already proved the same command on this exact SHA" in out
+
+
+def test_send_callback_for_agy_writes_the_claude_style_line_without_codex_queue(monkeypatch):
+    def forbidden(argv, **kwargs):
+        raise AssertionError(f"codex queue invoked for an agy caller: {argv}")
+
+    monkeypatch.setattr("subprocess.run", forbidden)
+    session = "01234567-89ab-4cde-8f01-23456789abcd"
+    manifest = dict(run_id="aaaabbbbcccc", caller="agy", caller_session=session)
+    jaxflow_workerkit._send_callback(manifest, kind="spec", outcome="approve", report_path="/report.md")
+    line_path = jaxflow_common.CALLBACKS_ROOT / session / "aaaabbbbcccc.line"
+    assert line_path.read_text(encoding="utf-8") == (
+        "[JAXFLOW] spec aaaabbbbcccc finished — approve — /report.md\n")

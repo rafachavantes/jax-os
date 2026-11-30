@@ -402,16 +402,29 @@ function ProfileCard({
 function Reviewers({ agents }: { agents: Agents }) {
   const t = useTranslations("tools");
   const { draft, setDraft } = useToolsDraft();
-  const leads = (["claude", "codex"] as const).filter((lead) => agents[lead]);
+  const leads = (["claude", "codex", "agy"] as const).filter((lead) => agents[lead]);
   if (leads.length === 0) return <p className={`${css.hint} mb-3.5`}>{t("reviewersNone")}</p>;
   return (
     <section className={`${css.card} ${css.reviewers}`}>
       {leads.map((lead) => {
         const opposite = lead === "claude" ? "codex" : "claude";
         // the opposite agent reviews when it is on; otherwise the lead reviews itself ("fallback").
-        const reviewer = agents[opposite] ? opposite : lead;
-        const fallback = reviewer === lead;
-        const leadLabel = lead === "claude" ? "Claude" : "Codex";
+        // Antigravity is never a reviewer in v1: Codex reviews its runs, else Claude, else none.
+        const reviewer = lead === "agy"
+          ? (agents.codex ? "codex" : agents.claude ? "claude" : null)
+          : agents[opposite] ? opposite : lead;
+        const leadLabel = lead === "claude" ? "Claude" : lead === "codex" ? "Codex" : "Antigravity";
+        if (reviewer === null) {
+          return (
+            <div key={lead} className={css.reviewerRow}>
+              <div>
+                <h3>{leadLabel}</h3>
+                <small>{t("reviewersNone")}</small>
+              </div>
+            </div>
+          );
+        }
+        const fallback = lead === "agy" ? reviewer !== "codex" : reviewer === lead;
         const reviewerLabel = reviewer === "claude" ? "Claude" : "Codex";
         const efforts = reviewer === "claude" ? CLAUDE_REVIEWER_EFFORTS : CODEX_REVIEWER_EFFORTS;
         const spec = draft.reviewers[reviewer];

@@ -184,10 +184,12 @@ describe("ruleOutline (Task 1 — conservative H2 outline)", () => {
 });
 
 describe("slotVisible", () => {
-  const agents = { claude: false, codex: true, opencode: true };
+  const agents = { claude: false, codex: true, opencode: true, agy: true };
   it("global is always visible; an app slot follows its agent", () => {
-    expect(slotVisible("global", { claude: false, codex: false, opencode: false })).toBe(true);
+    expect(slotVisible("global", { claude: false, codex: false, opencode: false, agy: false })).toBe(true);
     expect(slotVisible("claude", agents)).toBe(false);
     expect(slotVisible("codex", agents)).toBe(true);
+    expect(slotVisible("agy", { claude: true, codex: true, opencode: true, agy: false })).toBe(false);
+    expect(slotVisible("agy", agents)).toBe(true);
   });
 });

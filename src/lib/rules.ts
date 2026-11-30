@@ -4,8 +4,8 @@
 // src/server/collectors/tools.ts already uses (a client component may never
 // value-import a module that pulls in node:fs/os/crypto at module scope).
 
-export type AppKey = "claude" | "codex" | "opencode";
-export const APP_KEYS: readonly AppKey[] = ["claude", "codex", "opencode"];
+export type AppKey = "claude" | "codex" | "opencode" | "agy";
+export const APP_KEYS: readonly AppKey[] = ["claude", "codex", "opencode", "agy"];
 
 // a rule slot / destination exists only while its agent is on ("global" always does).
 export function slotVisible(slot: "global" | AppKey, agents: Record<AppKey, boolean>): boolean {
@@ -13,7 +13,7 @@ export function slotVisible(slot: "global" | AppKey, agents: Record<AppKey, bool
 }
 
 export type RuleStatus = "synced" | "drifted" | "missing";
-export type RuleDocs = { global: string; claude: string; codex: string; opencode: string };
+export type RuleDocs = { global: string; claude: string; codex: string; opencode: string; agy: string };
 
 // One SHA-256 per stored source slot (Task 1 §4). The GET response carries
 // these; canonical/exception POSTs must echo the revision they read. Distinct

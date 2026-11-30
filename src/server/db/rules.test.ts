@@ -8,6 +8,7 @@ const STARTER: RuleDocs = {
   claude: "starter claude\n",
   codex: "starter codex\n",
   opencode: "starter opencode\n",
+  agy: "starter agy\n",
 };
 const IMPORT_HEAD = "## Your existing rules (imported)";
 
@@ -35,15 +36,16 @@ describe("computeSeed (D2)", () => {
 
   it("exceptions always equal the starter exception files regardless of existing content", () => {
     const seed = computeSeed(STARTER, { claudeRaw: "my old rules\n", codexRaw: "unrelated\n" });
-    expect({ claude: seed.claude, codex: seed.codex, opencode: seed.opencode }).toEqual({
+    expect({ claude: seed.claude, codex: seed.codex, opencode: seed.opencode, agy: seed.agy }).toEqual({
       claude: STARTER.claude,
       codex: STARTER.codex,
       opencode: STARTER.opencode,
+      agy: STARTER.agy,
     });
   });
 
   it("keeps \"\" as the no-exception sentinel instead of norm-ing it to \"\\n\"", () => {
-    const emptyExceptions: RuleDocs = { ...STARTER, claude: "", codex: "", opencode: "" };
+    const emptyExceptions: RuleDocs = { ...STARTER, claude: "", codex: "", opencode: "", agy: "" };
     expect(computeSeed(emptyExceptions, { claudeRaw: null, codexRaw: null })).toEqual(emptyExceptions);
   });
 
@@ -74,6 +76,31 @@ describe("seedRuleDocsIfNeeded", () => {
     setRuleDoc(db, "global", "hand-edited\n", { ts: "t", kind: "rules-edit", ok: true });
     seedRuleDocsIfNeeded(db, noExisting);
     expect(getRuleDocs(db).global).toBe("hand-edited\n");
+  });
+
+  it("all five slots present: returns without reading ANY source at all", () => {
+    const db = memDb();
+    seedRuleDocsIfNeeded(db, noExisting);
+    const readSources = vi.fn(() => { throw new Error("must not read disk"); });
+    seedRuleDocsIfNeeded(db, readSources);
+    expect(readSources).not.toHaveBeenCalled();
+  });
+
+  it("legacy four rows: backfills only agy from the bundled starter, never reading the owner's legacy files", () => {
+    const db = memDb();
+    seedRuleDocsIfNeeded(db, noExisting);
+    db.prepare("DELETE FROM rule_docs WHERE slot = 'agy'").run();
+    setRuleDoc(db, "global", "kept canonical\n", { ts: "t", kind: "rules-edit", ok: true });
+    const readSources = vi.fn(() => { throw new Error("legacy CLAUDE.md/AGENTS.md must not be read"); });
+    const readStarter = () => ({ ...STARTER, agy: "upgraded starter agy\n" });
+    seedRuleDocsIfNeeded(db, readSources, readStarter);
+    const docs = getRuleDocs(db);
+    expect(readSources).not.toHaveBeenCalled();
+    expect(docs.agy).toBe("upgraded starter agy\n");
+    expect(docs.global).toBe("kept canonical\n");
+    expect(docs.claude).toBe(STARTER.claude);
+    expect(docs.codex).toBe(STARTER.codex);
+    expect(docs.opencode).toBe(STARTER.opencode);
   });
 });
 

@@ -19,7 +19,7 @@ import jax_init as ji
 
 
 
-_ALL_AGENTS_ON = {"claude": True, "codex": True, "opencode": True}
+_ALL_AGENTS_ON = {"claude": True, "codex": True, "opencode": True, "agy": True}
 
 
 def _agents_setting(monkeypatch, **overrides):

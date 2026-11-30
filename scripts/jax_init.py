@@ -471,6 +471,8 @@ def _detect_builder(env):
         return "claude-code"
     if env.get("CODEX_THREAD_ID"):
         return "codex"
+    if env.get("ANTIGRAVITY_AGENT") or env.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
     return "tech-lead"
 
 def _iso8601(dt: datetime) -> str:

@@ -47,7 +47,7 @@ export function useGeneralSettings() {
 }
 
 export type Agents = GeneralSettings["integrations"]["agents"];
-const ALL_AGENTS_ON: Agents = { claude: true, codex: true, opencode: true };
+const ALL_AGENTS_ON: Agents = { claude: true, codex: true, opencode: true, agy: true };
 
 // every client gate fails OPEN. While the settings query is loading, not ok, or the
 // payload is not a settings payload at all, nothing is hidden: never hide configuration on unknown.

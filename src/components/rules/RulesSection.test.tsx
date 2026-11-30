@@ -51,6 +51,7 @@ const REV = {
   claude: "b".repeat(64),
   codex: "c".repeat(64),
   opencode: "d".repeat(64),
+  agy: "e".repeat(64),
 };
 
 const CANON = "# Title\n\npreamble\n\n## Alpha\nalpha body\n\n## Beta\nbeta body\n";
@@ -58,11 +59,12 @@ const CANON = "# Title\n\npreamble\n\n## Alpha\nalpha body\n\n## Beta\nbeta body
 function makeData(overrides: Partial<RulesData> = {}): RulesData {
   return {
     canonical: CANON,
-    exceptions: { claude: "", codex: "", opencode: "" },
+    exceptions: { claude: "", codex: "", opencode: "", agy: "" },
     apps: {
       claude: { path: "~/.claude/CLAUDE.md", status: "synced", disk: CANON, diskHash: "h1" },
       codex: { path: "~/.codex/AGENTS.md", status: "drifted", disk: "x", diskHash: "h2" },
       opencode: { path: "~/.config/opencode/AGENTS.md", status: "missing", disk: null, diskHash: "absent" },
+      agy: { path: "~/.gemini/config/AGENTS.md", status: "synced", disk: CANON, diskHash: "h3" },
     },
     sourceRevisions: REV,
     ...overrides,
@@ -89,17 +91,18 @@ describe("RulesSection pure derivations", () => {
     expect(isDraftStale(changed, "global", clean)).toBe(false);
   });
 
-  it("narrowApplyRevisions maps the four GET slots to the two-key apply pair", () => {
+  it("narrowApplyRevisions maps the five GET slots to the two-key apply pair", () => {
     expect(narrowApplyRevisions(makeData(), "codex")).toEqual({ global: REV.global, exception: REV.codex });
   });
 
   it("captureApplyPreview fixes saved content + revisions and distinguishes missing/empty/unreadable", () => {
     const data = makeData({
-      exceptions: { claude: "exc\n", codex: "", opencode: "" },
+      exceptions: { claude: "exc\n", codex: "", opencode: "", agy: "" },
       apps: {
         claude: { path: "/c", status: "drifted", disk: "", diskHash: "emptyhash" },
         codex: { path: "/x", status: "missing", disk: null, diskHash: "absent" },
         opencode: { path: "/o", error: "EACCES" },
+        agy: { path: "/a", status: "missing", disk: null, diskHash: "absent" },
       },
     });
     const empty = captureApplyPreview(data, "claude");
@@ -280,8 +283,8 @@ describe("ruleStatusForOp (dialog-scoped operation identity)", () => {
 
 describe("RulesSection — agent switches", () => {
   afterEach(() => { harness.settings = { data: undefined }; });
-  const withAgents = (claude: boolean, codex: boolean, opencode: boolean) =>
-    ({ data: { ok: true, data: { integrations: { agents: { claude, codex, opencode } } } } });
+  const withAgents = (claude: boolean, codex: boolean, opencode: boolean, agy = false) =>
+    ({ data: { ok: true, data: { integrations: { agents: { claude, codex, opencode, agy } } } } });
 
   it("hides the exception slot AND the destination card of an agent that is off", () => {
     harness.query = { data: { ok: true, data: makeData() }, isError: false, dataUpdatedAt: 0, error: undefined };
@@ -290,13 +293,22 @@ describe("RulesSection — agent switches", () => {
     expect(html).not.toContain("apps.claude");
     expect(html).toContain("apps.codex");
     expect(html).toContain("apps.opencode");
+    expect(html).not.toContain("apps.agy");
   });
 
-  it("fails open while the settings are unknown: all three agents are shown", () => {
+  it("shows the agy slot and destination when agents.agy is on", () => {
+    harness.query = { data: { ok: true, data: makeData() }, isError: false, dataUpdatedAt: 0, error: undefined };
+    harness.settings = withAgents(false, false, false, true);
+    const html = renderToStaticMarkup(createElement(RulesSection));
+    expect(html).toContain("apps.agy");
+    expect(html).toContain("~/.gemini/config/AGENTS.md");
+  });
+
+  it("fails open while the settings are unknown: all four agents are shown", () => {
     harness.query = { data: { ok: true, data: makeData() }, isError: false, dataUpdatedAt: 0, error: undefined };
     harness.settings = { data: undefined };
     const html = renderToStaticMarkup(createElement(RulesSection));
-    for (const app of ["claude", "codex", "opencode"]) expect(html).toContain(`apps.${app}`);
+    for (const app of ["claude", "codex", "opencode", "agy"]) expect(html).toContain(`apps.${app}`);
   });
 });
 

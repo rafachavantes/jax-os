@@ -11,6 +11,7 @@ describe("rulePaths (env overrides, D3)", () => {
       claude: join(homedir(), ".claude", "CLAUDE.md"),
       codex: join(homedir(), ".codex", "AGENTS.md"),
       opencode: join(homedir(), ".config", "opencode", "AGENTS.md"),
+      agy: join(homedir(), ".gemini", "config", "AGENTS.md"),
     });
   });
 
@@ -19,6 +20,7 @@ describe("rulePaths (env overrides, D3)", () => {
     expect(paths.claude).toBe("/tmp/x/CLAUDE.md");
     expect(paths.codex).toBe(join(homedir(), ".codex", "AGENTS.md"));
     expect(paths.opencode).toBe(join(homedir(), ".config", "opencode", "AGENTS.md"));
+    expect(paths.agy).toBe(join(homedir(), ".gemini", "config", "AGENTS.md"));
   });
 
   it("CODEX_HOME overrides only the codex path", () => {
@@ -26,11 +28,12 @@ describe("rulePaths (env overrides, D3)", () => {
     expect(paths.codex).toBe("/tmp/y/AGENTS.md");
     expect(paths.claude).toBe(join(homedir(), ".claude", "CLAUDE.md"));
     expect(paths.opencode).toBe(join(homedir(), ".config", "opencode", "AGENTS.md"));
+    expect(paths.agy).toBe(join(homedir(), ".gemini", "config", "AGENTS.md"));
   });
 });
 
 describe("readSeedSources", () => {
-  it("reads the four bundled starter files from workflow/templates/global-rules", () => {
+  it("reads the five bundled starter files from workflow/templates/global-rules", () => {
     const empty = mkdtempSync(join(tmpdir(), "jax-rules-starter-"));
     try {
       const sources = readSeedSources({ CLAUDE_CONFIG_DIR: empty, CODEX_HOME: empty } as unknown as NodeJS.ProcessEnv);
@@ -39,6 +42,7 @@ describe("readSeedSources", () => {
       expect(sources.starter.claude).toBe(readFileSync(join(dir, "claude.md"), "utf8"));
       expect(sources.starter.codex).toBe(readFileSync(join(dir, "codex.md"), "utf8"));
       expect(sources.starter.opencode).toBe(readFileSync(join(dir, "opencode.md"), "utf8"));
+      expect(sources.starter.agy).toBe(readFileSync(join(dir, "agy.md"), "utf8"));
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }
@@ -111,7 +115,7 @@ describe("readRuleFileRaw — lstat-first missing/symlink/error distinction (§7
 });
 
 describe("getRulesData — per-app isolation + status wiring (§7 tests 3, 11; §4)", () => {
-  const docs: RuleDocs = { global: "canon\n", claude: "", codex: "", opencode: "" };
+  const docs: RuleDocs = { global: "canon\n", claude: "", codex: "", opencode: "", agy: "" };
 
   it("one app's read error leaves the other two apps' data intact (route isolation)", () => {
     const data = getRulesData(docs, {
@@ -120,6 +124,7 @@ describe("getRulesData — per-app isolation + status wiring (§7 tests 3, 11; �
     expect(data.apps.codex).toMatchObject({ error: "boom" });
     expect(data.apps.claude).toMatchObject({ status: "synced" });
     expect(data.apps.opencode).toMatchObject({ status: "synced" });
+    expect(data.apps.agy).toMatchObject({ status: "synced" });
     expect(data.canonical).toBe("canon\n");
   });
 
@@ -136,9 +141,9 @@ describe("getRulesData — per-app isolation + status wiring (§7 tests 3, 11; �
   });
 
   it("exceptions object mirrors the injected docs, keyed per app", () => {
-    const withExc: RuleDocs = { global: "canon\n", claude: "", codex: "exc\n", opencode: "" };
+    const withExc: RuleDocs = { global: "canon\n", claude: "", codex: "exc\n", opencode: "", agy: "" };
     const data = getRulesData(withExc, { readRuleFile: () => ({ raw: null, buf: null }) });
-    expect(data.exceptions).toEqual({ claude: "", codex: "exc\n", opencode: "" });
+    expect(data.exceptions).toEqual({ claude: "", codex: "exc\n", opencode: "", agy: "" });
   });
 });
 

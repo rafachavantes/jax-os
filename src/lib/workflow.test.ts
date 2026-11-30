@@ -14,7 +14,7 @@ describe("Phase 2 shared vocabulary", () => {
   });
 
   it("CALLERS gains jaxos; RUN_ID_RE is a 12-hex jaxflow run id", () => {
-    expect(CALLERS).toEqual(["claude", "codex", "jaxos"]);
+    expect(CALLERS).toEqual(["claude", "codex", "agy", "jaxos"]);
     expect(RUN_ID_RE.test("a1b2c3d4e5f6")).toBe(true);
     expect(RUN_ID_RE.test("A1B2C3D4E5F6")).toBe(false);
     expect(RUN_ID_RE.test("a1b2c3d4e5f")).toBe(false);
