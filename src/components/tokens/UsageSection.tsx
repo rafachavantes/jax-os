@@ -65,16 +65,26 @@ export const requestPath = (
     : usagePath(applied.preset, agent, model, project);
 
 function BurnChart({ daily, locale }: { daily: NativeUsageSnapshot["daily"]; locale: string }) {
+  const n = daily.length;
   const max = Math.max(1, ...daily.map((d) => d.tokens));
-  const week = daily.length <= 7;
-  const labelEvery = Math.ceil(daily.length / 7);
+  const week = n <= 7;
+  const labelEvery = Math.ceil(n / 7);
   const dateOpts: Intl.DateTimeFormatOptions = week
     ? { weekday: "short", timeZone: "UTC" }
     : { day: "2-digit", month: "2-digit", timeZone: "UTC" };
-  return (
-    <div className="flex h-[150px] items-end gap-[3px]">
+  const gap = n <= 31 ? "gap-[3px]" : n <= 90 ? "gap-px" : "gap-0";
+  const axisOpts: Intl.DateTimeFormatOptions = {
+    day: "2-digit",
+    month: "2-digit",
+    timeZone: "UTC",
+    ...(n > 180 ? { year: "2-digit" as const } : {}),
+  };
+  const axisLabel = (date: string) =>
+    new Date(`${date}T00:00:00Z`).toLocaleDateString(locale, axisOpts);
+  const bars = (
+    <div className={`flex h-[150px] items-end ${gap}`}>
       {daily.map((d, i) => {
-        const last = i === daily.length - 1;
+        const last = i === n - 1;
         return (
           <div key={d.date} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5">
             {week ? (
@@ -87,14 +97,26 @@ function BurnChart({ daily, locale }: { daily: NativeUsageSnapshot["daily"]; loc
                 background: last ? undefined : "linear-gradient(180deg, var(--warm-600), var(--warm-700))",
               }}
             />
-            <span className="text-[11px] text-muted">
-              {i % labelEvery === 0 || last
-                ? new Date(`${d.date}T00:00:00Z`).toLocaleDateString(locale, dateOpts)
-                : " "}
-            </span>
+            {n <= 90 ? (
+              <span className="text-[11px] text-muted">
+                {i % labelEvery === 0 || last
+                  ? new Date(`${d.date}T00:00:00Z`).toLocaleDateString(locale, dateOpts)
+                  : " "}
+              </span>
+            ) : null}
           </div>
         );
       })}
+    </div>
+  );
+  if (n <= 90) return bars;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {bars}
+      <div className="flex justify-between whitespace-nowrap text-[11px] text-muted">
+        <span data-axis="label">{axisLabel(daily[0].date)}</span>
+        <span data-axis="label">{axisLabel(daily[n - 1].date)}</span>
+      </div>
     </div>
   );
 }

@@ -364,4 +364,54 @@ describe("UsageSection", () => {
     const html = render();
     expect(html.match(/bg-brand text-on-brand/g)).toHaveLength(1);
   });
+
+  function dailySeries(count: number): NativeUsageSnapshot["daily"] {
+    const end = Date.parse("2026-11-18T00:00:00Z");
+    return Array.from({ length: count }, (_, i) => {
+      const date = new Date(end - (count - 1 - i) * 86400_000).toISOString().slice(0, 10);
+      return { date, input: 1, output: 0, tokens: 1 };
+    });
+  }
+
+  function renderChart(count: number): string {
+    harness.query = {
+      data: {
+        ok: true,
+        data: snapshot({ daily: dailySeries(count), totalInput: count, totalOutput: 0, totalTokens: count }),
+      },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    return render();
+  }
+
+  it("keeps a 200-day chart to two edge labels with no gaps", () => {
+    const html = renderChart(200);
+    expect(html).toContain("gap-0");
+    expect(html).not.toContain("gap-[3px]");
+    expect(html.match(/data-axis=/g)).toHaveLength(2);
+    expect(html).toContain('data-axis="label"');
+    expect(html).toMatch(/\d{2}\/\d{2}\/\d{2}</);
+    expect(html.match(/>\d{2}\/\d{2}</g)).toBeNull();
+
+    const axisRow = html.slice(html.indexOf("justify-between whitespace-nowrap"));
+    expect(axisRow).toContain("05/03/26");
+    expect(axisRow).toContain("11/18/26");
+    expect(axisRow.indexOf("05/03/26")).toBeLessThan(axisRow.indexOf("11/18/26"));
+  });
+
+  it("thins the 90-day chart to gap-px with the same per-bar labels", () => {
+    const html = renderChart(90);
+    expect(html).toContain("gap-px");
+    expect(html).not.toContain("data-axis");
+    expect(html.match(/\d{2}\/\d{2}</g)).toHaveLength(8);
+    expect(html).not.toMatch(/\d{2}\/\d{2}\/\d{2}</);
+  });
+
+  it("keeps the 30-day chart unchanged", () => {
+    const html = renderChart(30);
+    expect(html).toContain("gap-[3px]");
+    expect(html).not.toContain("data-axis");
+    expect(html.match(/\d{2}\/\d{2}</g)).toHaveLength(7);
+  });
 });
