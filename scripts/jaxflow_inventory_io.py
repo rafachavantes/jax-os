@@ -713,7 +713,10 @@ def _snapshot_agy(roots):
         for child in _children(plugin_root):
             if child.name.startswith(".") or not child.is_dir():
                 continue
-            doc = _parse_json(_read_text(child / "plugin.json"))
+            manifest = _read_text(child / "plugin.json")
+            if manifest is None:
+                continue  # a stray directory without a manifest is not a plugin
+            doc = _parse_json(manifest)
             if type(doc) is not dict:
                 raise Refusal("inventory-format-unsupported")
             override = (plugins_cfg or {}).get(child.name)

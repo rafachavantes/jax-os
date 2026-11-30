@@ -1194,6 +1194,7 @@ def test_agy_snapshot_discovers_skills_and_plugins_read_only(tmp_path):
     write(Path(r["agy_dir"]) / "plugins" / "alpha" / "plugin.json", json.dumps({"name": "alpha-plugin", "description": "a plugin"}))
     write(Path(r["agy_dir"]) / "plugins" / "beta" / "plugin.json", json.dumps({"name": "beta-plugin"}))
     write(Path(r["agy_dir"]) / "plugins" / "gamma" / "plugin.json", json.dumps({"name": "gamma-plugin", "disabled": True}))
+    write(Path(r["agy_dir"]) / "plugins" / "stray" / "notes.txt", "not a plugin")
     write(Path(r["agy_dir"]) / "config.json", json.dumps({"plugins": {"alpha": {"enabled": False}, "gamma": {"enabled": True}}}))
 
     bucket = inv.snapshot(r)["executors"]["agy"]
