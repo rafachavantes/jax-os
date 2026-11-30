@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { openDb } from "../../../../server/db";
 import { claimAnswer, failAnswerFinalization, finishAnswer, insertEvent } from "../../../../server/db/workflows";
-import { injectAnswers } from "../../../../server/collectors/workflow-tmux";
+import { injectAnswers, injectFreeformText, isAgyCommand } from "../../../../server/collectors/workflow-tmux";
 import type { WorkflowEventInput } from "../../../../lib/workflow";
 import { handleAnswerPost, type AnswerRouteDeps } from "./handler";
 
@@ -72,6 +72,7 @@ function fakeDeps(overrides: Partial<AnswerRouteDeps> = {}): AnswerRouteDeps {
     claimAnswer: vi.fn(() => ({ ok: true, claim: CLAIM })),
     claimFreeformAnswer: vi.fn(() => ({ ok: true, claim: FREEFORM_CLAIM })),
     injectAnswers: vi.fn(async () => {}),
+    injectFreeformText: vi.fn(async () => {}),
     codexQueueMessage: vi.fn(async () => {}),
     isAnswerWatcherAlive: vi.fn(() => true),
     writeAnswerLine: vi.fn(() => {}),
@@ -326,6 +327,7 @@ describe("handleAnswerPost integration", () => {
       claimAnswer,
       claimFreeformAnswer: vi.fn(),
       injectAnswers: (pane, shapes, answers, tmuxIncarnation) => injectAnswers(pane, shapes, answers, tmuxIncarnation, run, async () => {}),
+      injectFreeformText: vi.fn(async () => {}),
       codexQueueMessage: vi.fn(async () => {}),
       isAnswerWatcherAlive: vi.fn(() => false),
       writeAnswerLine: vi.fn(),
@@ -371,6 +373,7 @@ describe("handleAnswerPost integration", () => {
       claimAnswer,
       claimFreeformAnswer: vi.fn(),
       injectAnswers: vi.fn(async () => {}),
+      injectFreeformText: vi.fn(async () => {}),
       codexQueueMessage: vi.fn(async () => {}),
       isAnswerWatcherAlive: vi.fn(() => false),
       writeAnswerLine: vi.fn(),
@@ -395,5 +398,49 @@ describe("handleAnswerPost integration", () => {
     });
     expect(db.prepare("SELECT COUNT(*) AS c FROM workflow_events WHERE type = 'question-answered'").get()).toEqual({ c: 0 });
     db.close();
+  });
+});
+
+describe("handleAnswerPost — Antigravity dispatch", () => {
+  const AGY_STRUCTURED = { ...CLAIM, emitter: "agy-pretool" };
+  const AGY_FREEFORM = { ...FREEFORM_CLAIM, emitter: "agy-stop", harnessSession: "01234567-89ab-4cde-8f01-23456789abcd" };
+
+  function req(body: unknown) {
+    return new Request("http://x", { method: "POST", headers: { "sec-fetch-site": "none" }, body: JSON.stringify(body) });
+  }
+
+  it("a structured agy-pretool question injects with the isAgyCommand guard", async () => {
+    const deps = fakeDeps({
+      loadEventType: vi.fn(() => "question"),
+      claimAnswer: vi.fn(() => ({ ok: true as const, claim: AGY_STRUCTURED })),
+    });
+    const res = await handleAnswerPost(req({ event_id: 1, reply: "1: 2\n2: 1,3\n3: ship" }), deps);
+    expect((await res.json()).ok).toBe(true);
+    expect(deps.injectAnswers).toHaveBeenCalledWith(
+      AGY_STRUCTURED.pane, AGY_STRUCTURED.question_shapes, AGY_STRUCTURED.answers, AGY_STRUCTURED.tmux_incarnation,
+      undefined, undefined, isAgyCommand,
+    );
+  });
+
+  it("a structured claude-pretool question does not apply the agy guard", async () => {
+    const deps = fakeDeps({ loadEventType: vi.fn(() => "question") });
+    await handleAnswerPost(req({ event_id: 1, reply: "1: 2\n2: 1,3\n3: ship" }), deps);
+    expect(deps.injectAnswers).toHaveBeenCalledWith(CLAIM.pane, CLAIM.question_shapes, CLAIM.answers, CLAIM.tmux_incarnation);
+  });
+
+  it("a freeform agy-stop reply is injected as tmux send-keys with the owner prefix and agy guard", async () => {
+    const deps = fakeDeps({
+      loadEventType: vi.fn(() => "turn-stopped"),
+      claimFreeformAnswer: vi.fn(() => ({ ok: true as const, claim: AGY_FREEFORM })),
+    });
+    const res = await handleAnswerPost(req({ event_id: 1, reply: "ship it" }), deps);
+    expect((await res.json()).ok).toBe(true);
+    expect(deps.injectFreeformText).toHaveBeenCalledWith(
+      AGY_FREEFORM.pane, "[Jax OS · Alex] ship it", AGY_FREEFORM.tmux_incarnation, isAgyCommand,
+    );
+    expect(deps.isAnswerWatcherAlive).not.toHaveBeenCalled();
+    expect(deps.writeAnswerLine).not.toHaveBeenCalled();
+    expect(deps.codexQueueMessage).not.toHaveBeenCalled();
+    expect(deps.finishAnswer).toHaveBeenCalled();
   });
 });

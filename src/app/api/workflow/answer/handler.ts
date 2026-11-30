@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { LIMITS } from "../../../../lib/workflow";
 import { readJsonCapped, requireSameOrigin } from "../../../../server/api";
 import { parseAnswerBody } from "../../../../server/collectors/workflow-events";
-import { injectAnswers } from "../../../../server/collectors/workflow-tmux";
+import { injectAnswers, injectFreeformText, isAgyCommand } from "../../../../server/collectors/workflow-tmux";
 import { codexQueueMessage } from "../../../../server/collectors/workflow-codex";
 import { isAnswerWatcherAlive, writeAnswerLine } from "../../../../server/collectors/workflow-callbacks";
 import { readGeneralSettings } from "../../../../server/settings";
@@ -21,6 +21,8 @@ export type AnswerRouteDeps = {
   claimAnswer: typeof claimAnswer;
   claimFreeformAnswer: typeof claimFreeformAnswer;
   injectAnswers: typeof injectAnswers;
+  // Optional so pre-existing deps literals keep compiling; the system deps always wire it.
+  injectFreeformText?: typeof injectFreeformText;
   codexQueueMessage: typeof codexQueueMessage;
   isAnswerWatcherAlive: typeof isAnswerWatcherAlive;
   writeAnswerLine: typeof writeAnswerLine;
@@ -29,7 +31,7 @@ export type AnswerRouteDeps = {
 };
 
 const systemDeps: AnswerRouteDeps = {
-  getDb, readGeneralSettings, loadEventType, claimAnswer, claimFreeformAnswer, injectAnswers, codexQueueMessage, isAnswerWatcherAlive, writeAnswerLine, finishAnswer, failAnswerFinalization,
+  getDb, readGeneralSettings, loadEventType, claimAnswer, claimFreeformAnswer, injectAnswers, injectFreeformText, codexQueueMessage, isAnswerWatcherAlive, writeAnswerLine, finishAnswer, failAnswerFinalization,
 };
 
 const INJECT_ERRORS = new Set([
@@ -83,9 +85,24 @@ export async function handleAnswerPost(req: Request, deps: AnswerRouteDeps = sys
   let error: string | null = null;
   try {
     if (claim.kind === "structured") {
-      await deps.injectAnswers(claim.pane ?? "", claim.question_shapes ?? [], claim.answers ?? [], claim.tmux_incarnation ?? "");
+      if (claim.emitter === "agy-pretool") {
+        // ask_question navigates identically to Claude, but the keys may only land while the pane
+        // still runs agy — a switched runtime must never receive them.
+        await deps.injectAnswers(
+          claim.pane ?? "", claim.question_shapes ?? [], claim.answers ?? [], claim.tmux_incarnation ?? "",
+          undefined, undefined, isAgyCommand,
+        );
+      } else {
+        await deps.injectAnswers(claim.pane ?? "", claim.question_shapes ?? [], claim.answers ?? [], claim.tmux_incarnation ?? "");
+      }
     } else if (claim.emitter === "codex-stop") {
       await deps.codexQueueMessage(claim.harnessSession ?? "", `${ownerPrefix}${claim.text ?? ""}`);
+    } else if (claim.emitter === "agy-stop") {
+      // Synchronous hook, no .armed watcher: type the reply into the pane after the ownership
+      // check already done by claimFreeformAnswer and the live-command guard.
+      await (deps.injectFreeformText ?? injectFreeformText)(
+        claim.pane ?? "", `${ownerPrefix}${claim.text ?? ""}`, claim.tmux_incarnation ?? "", isAgyCommand,
+      );
     } else {
       // Review F1 (plan round 1): an expired/absent watcher must fail the click, not accept a file nobody reads.
       if (!deps.isAnswerWatcherAlive(claim.harnessSession ?? "", claim.question_event_id)) {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Database from "better-sqlite3";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -136,5 +137,35 @@ describe("readSessionNames", () => {
     mkdirSync(join(home, ".codex", "session_index.jsonl"), { recursive: true });
     const names = readSessionNames(home);
     expect(names.get("S1")).toBe("jax-os-1f");
+  });
+});
+
+function seedAgy(rows: [string, string][]): void {
+  const dir = join(home, ".gemini", "antigravity-cli");
+  mkdirSync(dir, { recursive: true });
+  const db = new Database(join(dir, "conversation_summaries.db"));
+  db.exec("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT)");
+  const insert = db.prepare("INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)");
+  for (const [id, title] of rows) insert.run(id, title);
+  db.close();
+}
+
+describe("readSessionNames — Antigravity", () => {
+  it("reads conversation_id -> title and sanitizes it", () => {
+    seedAgy([["01234567-89ab-4cde-8f01-23456789abcd", "  agy work \n"], ["fedcba98-7654-4321-8fed-cba987654321", ""]]);
+    const names = readSessionNames(home);
+    expect(names.get("01234567-89ab-4cde-8f01-23456789abcd")).toBe("agy work");
+    expect(names.has("fedcba98-7654-4321-8fed-cba987654321")).toBe(false);
+  });
+
+  it("a missing or corrupt DB yields no agy names and never hides the Claude/Codex ones", () => {
+    seedClaude();
+    seedCodex();
+    expect(readSessionNames(home).get("S1")).toBe("jax-os-1f");
+    mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    writeFileSync(join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"), "not a database", "utf8");
+    const names = readSessionNames(home);
+    expect(names.get("S1")).toBe("jax-os-1f");
+    expect(names.get("T1")).toBe("codex-one");
   });
 });

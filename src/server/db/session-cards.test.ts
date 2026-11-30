@@ -1143,3 +1143,20 @@ describe("getBuildRunSessions", () => {
     db.close();
   });
 });
+
+describe("Antigravity session cards", () => {
+  const AGY = "01234567-89ab-4cde-8f01-23456789abcd";
+
+  it("reports runtime agy and keeps the stop capsule answerable only on a live agy pane", () => {
+    upsertSession(db, { project: P, session: "acme-lead", pane: "%1", role: "lead", tmux_incarnation: INC }, at(0));
+    insertEvent(db, claude(AGY, "%1", "turn-started", "agy-userprompt"), at(1));
+    insertEvent(db, claude(AGY, "%1", "turn-stopped", "agy-stop", { capsule_status: "needs_input", capsule_rule: "tag" }), at(2));
+    const agyLive: LiveSnapshot = { paneIds: new Set(["%1"]), incarnation: INC, paneCommands: new Map([["%1", "agy"]]) };
+    const pane = paneOf(getHubData(db, agyLive, {}, CODEX, NOW), P, "%1");
+    expect(pane.runtime).toBe("agy");
+    expect(pane.capsule?.answerable).toBe(true);
+    const shellLive: LiveSnapshot = { paneIds: new Set(["%1"]), incarnation: INC, paneCommands: new Map([["%1", "bash"]]) };
+    expect(paneOf(getHubData(db, shellLive, {}, CODEX, NOW), P, "%1").capsule?.answerable).toBe(false);
+    db.close();
+  });
+});

@@ -11,7 +11,7 @@ import {
 import { childLogPath, lastStreamTextLine } from "../collectors/child-log";
 import { redactSecrets } from "../collectors/redact";
 import { projectPayload } from "../collectors/workflow-events";
-import { isCodexCommand } from "../collectors/workflow-tmux";
+import { isAgyCommand, isClaudeCommand, isCodexCommand } from "../collectors/workflow-tmux";
 import { isAnswerWatcherAlive } from "../collectors/workflow-callbacks";
 import type { CodexSnapshot, CodexThread } from "../collectors/workflow-codex";
 import { codexTerminalBindings, type CodexTerminal, type CodexTerminalObservation } from "../collectors/codex-tmux";
@@ -416,10 +416,10 @@ export function claimAnswer(db: Database.Database, request: AnswerRequest, now =
   try {
     return db.transaction((): ClaimAnswerResult => {
       const row = db.prepare(
-        "SELECT id, ts, project, role, payload, pane, tmux_incarnation, harness_session FROM workflow_events WHERE id = ? AND type = 'question'",
+        "SELECT id, ts, project, role, payload, pane, tmux_incarnation, harness_session, emitter FROM workflow_events WHERE id = ? AND type = 'question'",
       ).get(request.question_event_id) as {
         id: number; ts: string; project: string; role: Role; payload: string | null;
-        pane: string | null; tmux_incarnation: string | null; harness_session: string | null;
+        pane: string | null; tmux_incarnation: string | null; harness_session: string | null; emitter: string;
       } | undefined;
       if (!row) return { ok: false, reason: "not-pending" };
       if (!row.pane || !row.tmux_incarnation) return { ok: false, reason: "invalid-target" };
@@ -485,7 +485,7 @@ export function claimAnswer(db: Database.Database, request: AnswerRequest, now =
           project: row.project,
           pane: ref.pane,
           tmux_incarnation: ref.tmuxIncarnation,
-          emitter: "claude-pretool",
+          emitter: row.emitter,
           harnessSession: null,
           role: row.role,
           mutation_id,
@@ -503,7 +503,7 @@ export function claimAnswer(db: Database.Database, request: AnswerRequest, now =
 
 export type FreeformClaimResult =
   | { ok: true; claim: AnswerClaim }
-  | { ok: false; reason: "not-answerable" | "not-idle" | "not-pending" | "reply must not start with /" | "length" | "newline" | "control characters" };
+  | { ok: false; reason: "not-answerable" | "not-idle" | "not-pending" | "pane-reassigned" | "reply must not start with /" | "length" | "newline" | "control characters" };
 
 export function claimFreeformAnswer(db: Database.Database, request: AnswerRequest, now = new Date()): FreeformClaimResult {
   const text = request.reply;
@@ -523,6 +523,16 @@ export function claimFreeformAnswer(db: Database.Database, request: AnswerReques
       // It works identically for a tmux pane or a pane-less native session; a codex-stop row's
       // optional pane metadata (if any) is not consulted here at all.
       if (!row || !row.harness_session) return { ok: false, reason: "not-answerable" };
+      // Antigravity freeform delivery types into the pane, so the source conversation must still
+      // own that exact (pane, project) — a newer conversation in the same pane never receives it.
+      if (row.emitter === "agy-stop") {
+        if (!row.pane || !row.tmux_incarnation) return { ok: false, reason: "not-answerable" };
+        if (!questionOwnsPane(db, {
+          id: row.id, project: row.project,
+          ref: { pane: row.pane, tmuxIncarnation: row.tmux_incarnation },
+          harnessSession: row.harness_session,
+        })) return { ok: false, reason: "pane-reassigned" };
+      }
       const laterStart = db.prepare(
         `SELECT 1 FROM workflow_events WHERE type = 'turn-started' AND harness_session = ? AND id > ?`,
       ).get(row.harness_session, row.id);
@@ -883,6 +893,8 @@ export function abandonInjectingAnswers(db: Database.Database): number {
 
 export type LiveSnapshot = {
   paneIds: Set<string>; incarnation: string | null; paneCommands: Map<string, string>;
+  // Optional pane death fact from the same tmux snapshot; absent on legacy fixtures.
+  paneDead?: Map<string, boolean>;
   // Optional native title observations from the same tmux snapshot; absent on legacy fixtures.
   codexTerminals?: CodexTerminalObservation[];
 };
@@ -903,11 +915,12 @@ export type PendingQuestion = {
 // paneAgentFilter already restricts pane-carrying rows to claude-* emitters (spec §3), so this
 // self-corrects if that invariant ever changes, and reads "unknown" for a session-registration-
 // only pane with no event row at all (getProjectPanes' own sessionRows fallback).
-export type PaneRuntime = "claude" | "codex" | "unknown";
+export type PaneRuntime = "claude" | "codex" | "agy" | "unknown";
 
 export function runtimeFromEmitter(emitter: string | undefined): PaneRuntime {
   if (emitter?.startsWith("claude-")) return "claude";
   if (emitter?.startsWith("codex-")) return "codex";
+  if (emitter?.startsWith("agy-")) return "agy";
   return "unknown";
 }
 
@@ -1146,7 +1159,10 @@ export function isWorking(db: Database.Database, ref: PaneRef, live: LiveSnapsho
     .get(paneKey(ref.pane, ref.tmuxIncarnation), started.id);
   if (stopped) return false;
   const paneCmd = live.paneCommands.get(ref.pane) ?? "";
-  if (started.emitter === "claude-userprompt" && isCodexCommand(paneCmd)) return false;
+  if (started.emitter === "claude-userprompt" && (isCodexCommand(paneCmd) || isAgyCommand(paneCmd))) return false;
+  // Antigravity: a positively claude/codex command proves the pane switched runtimes. A generic
+  // shell (bash/zsh) is NOT proof — the open agy turn keeps its working claim.
+  if (started.emitter === "agy-userprompt" && (isCodexCommand(paneCmd) || isClaudeCommand(paneCmd))) return false;
   return true;
 }
 
@@ -1220,7 +1236,7 @@ function capsuleFrom(
 // once the pane moves on. `project` is always the project currently being enumerated by
 // getProjectPanes, never "whatever this pane_key's current project is".
 function lastCapsule(
-  db: Database.Database, ref: PaneRef, project: string, isCurrentProject: boolean,
+  db: Database.Database, ref: PaneRef, project: string, isCurrentProject: boolean, live: LiveSnapshot,
   isAlive: typeof isAnswerWatcherAlive = isAnswerWatcherAlive,
 ): Capsule | null {
   const key = paneKey(ref.pane, ref.tmuxIncarnation);
@@ -1239,6 +1255,14 @@ function lastCapsule(
       merge_ask?: number; message_tail?: string; merge_branch?: string; merge_target?: string;
     };
     if (!p.capsule_status) return null;
+    // Antigravity has no blocking .armed watcher: answerability is the source conversation still
+    // owning the exact (pane, project) AND that pane being live, non-dead and running agy.
+    const isAgy = row.emitter === "agy-stop";
+    const agyAnswerable = isAgy && row.harness_session !== null
+      && live.incarnation === ref.tmuxIncarnation
+      && live.paneDead?.get(ref.pane) !== true
+      && isAgyCommand(live.paneCommands.get(ref.pane) ?? "")
+      && questionOwnsPane(db, { id: row.id, project, ref, harnessSession: row.harness_session });
     if ((p.capsule_status === "needs_input" || p.capsule_status === "blocked") &&
         (p.capsule_rule === "classified" || p.capsule_rule === "trailing_question" || p.capsule_rule === "merge-question")) {
       const progressedTurn = db.prepare(`
@@ -1250,7 +1274,7 @@ function lastCapsule(
 
       // A pane capsule is Claude-only now (codex rows are excluded above), so the run pairing is
       // the Claude caller — a UUID-shaped Claude session must never pair with a codex-dispatched run.
-      const caller = row.emitter === "claude-stop" ? "claude" : null;
+      const caller = row.emitter === "claude-stop" ? "claude" : row.emitter === "agy-stop" ? "agy" : null;
       if (isCurrentProject && row.harness_session && caller) {
         const run = db.prepare(`
           SELECT r.ts, EXISTS (
@@ -1265,14 +1289,15 @@ function lastCapsule(
         `).get(project, row.harness_session, row.id, caller) as
           { ts: string; finished: number } | undefined;
         if (run) return run.finished ? null : {
-          status: "waiting", minutes: null, declaredAt: run.ts, eventId: row.id, mergeAsk: null, question: null, answerable: true,
+          status: "waiting", minutes: null, declaredAt: run.ts, eventId: row.id, mergeAsk: null, question: null,
+          answerable: isAgy ? agyAnswerable : true,
         };
       }
     }
     // D4: liveness, not a capsule_rule branch — every needs_input/blocked status gets it,
     // whichever rung set it. done/waiting (above) and codex-stop (lastCodexCapsule) never call it.
     const answerable = (p.capsule_status === "needs_input" || p.capsule_status === "blocked")
-      ? row.harness_session !== null && isAlive(row.harness_session, row.id)
+      ? isAgy ? agyAnswerable : row.harness_session !== null && isAlive(row.harness_session, row.id)
       : true;
     return capsuleFrom(p.capsule_status, p, row, answerable);
   } catch {
@@ -1478,7 +1503,7 @@ export function getProjectPanes(
       .prepare("SELECT session, role FROM workflow_sessions WHERE pane_key = ?")
       .get(paneKey(ref.pane, ref.tmuxIncarnation)) as { session: string; role: "lead" | "adhoc" } | undefined;
     const isCurrentProject = currentProjectByPaneKey.get(paneKey(ref.pane, ref.tmuxIncarnation)) === project;
-    const capsule = lastCapsule(db, ref, project, isCurrentProject, isAlive);
+    const capsule = lastCapsule(db, ref, project, isCurrentProject, live, isAlive);
     const pendingQuestion = pendingQuestionFor(db, ref, project);
     const harnessSession = paneHarnessSession(db, ref, project);
     const key = paneKey(ref.pane, ref.tmuxIncarnation);

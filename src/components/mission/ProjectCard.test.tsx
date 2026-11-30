@@ -1288,6 +1288,8 @@ describe("ProjectCard — footer runtime avatar + newest PR (spec item 12)", () 
     expect(x).toContain(">X<");
     const o = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: { ...base, builder: "opencode" } }));
     expect(o).toContain(">O<");
+    const a = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: { ...base, builder: "agy" } }));
+    expect(a).toContain(">A<");
     const none = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: { ...base, builder: "jax" } }));
     expect(none).not.toMatch(/>[CXO]</);
   });
