@@ -838,3 +838,117 @@ describe("snapshot over the roll-ups", () => {
     db.close();
   });
 });
+
+describe("explicit day range", () => {
+  function seeded(): Database.Database {
+    const db = openDb(":memory:");
+    for (const day of ["2026-11-09", "2026-11-10", "2026-11-12", "2026-11-13"]) {
+      raw(db, { day, itemId: `item-${day}`, input: 10 });
+    }
+    recomputeAllUsageDays(db);
+    return db;
+  }
+
+  it("reads an inclusive custom range and echoes it", () => {
+    const db = seeded();
+    const snap = queryNativeUsage(db, { startDay: "2026-11-10", endDay: "2026-11-12", now: NOW });
+    expect(snap.totalInput).toBe(20);
+    expect(snap.startDay).toBe("2026-11-10");
+    expect(snap.endDay).toBe("2026-11-12");
+    expect(snap.daily.map((d) => d.date)).toEqual(["2026-11-10", "2026-11-11", "2026-11-12"]);
+    expect(snap.period).toBe(3);
+    db.close();
+  });
+
+  it("reads a single day", () => {
+    const db = seeded();
+    const snap = queryNativeUsage(db, { startDay: "2026-11-12", endDay: "2026-11-12", now: NOW });
+    expect(snap.period).toBe(1);
+    expect(snap.daily).toHaveLength(1);
+    expect(snap.totalInput).toBe(10);
+    db.close();
+  });
+
+  it("clamps the start to the earliest stored day", () => {
+    const db = seeded();
+    const clamped = queryNativeUsage(db, { startDay: "2026-11-05", endDay: "2026-11-10", now: NOW });
+    expect(clamped.startDay).toBe("2026-11-09");
+    expect(clamped.endDay).toBe("2026-11-10");
+    expect(clamped.period).toBe(2);
+    expect(clamped.daily.map((d) => [d.date, d.input])).toEqual([
+      ["2026-11-09", 10],
+      ["2026-11-10", 10],
+    ]);
+
+    const farPast = queryNativeUsage(db, { startDay: "0001-01-01", endDay: "2026-11-12", now: NOW });
+    expect(farPast.startDay).toBe("2026-11-09");
+    expect(farPast.daily).toHaveLength(4);
+
+    for (const startDay of ["2026-11-09", "2026-11-10"]) {
+      expect(queryNativeUsage(db, { startDay, endDay: "2026-11-12", now: NOW }).startDay).toBe(startDay);
+    }
+    db.close();
+  });
+
+  it("returns a one-day range when nothing is stored or every day is after the end", () => {
+    const empty = openDb(":memory:");
+    const nothing = queryNativeUsage(empty, { startDay: "2026-01-01", endDay: "2026-11-12", now: NOW });
+    expect(nothing.startDay).toBe("2026-11-12");
+    expect(nothing.endDay).toBe("2026-11-12");
+    expect(nothing.period).toBe(1);
+    expect(nothing.daily).toHaveLength(1);
+    expect(nothing.totalTokens).toBe(0);
+    empty.close();
+
+    const db = seeded();
+    const after = queryNativeUsage(db, { startDay: "2026-11-01", endDay: "2026-11-05", now: NOW });
+    expect(after.startDay).toBe("2026-11-05");
+    expect(after.period).toBe(1);
+    db.close();
+  });
+
+  it("keeps presets unchanged and never clamps them", () => {
+    const db = seeded();
+    const week = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(week.startDay).toBe("2026-11-12");
+    expect(week.endDay).toBe("2026-11-18");
+    expect(week.period).toBe(7);
+    expect(week.daily).toHaveLength(7);
+
+    for (const period of [30, 90] as const) {
+      const snap = queryNativeUsage(db, { period, now: NOW });
+      expect(snap.period).toBe(period);
+      expect(snap.daily).toHaveLength(period);
+      expect(snap.daily.find((d) => d.date < "2026-11-09")?.tokens).toBe(0);
+    }
+    db.close();
+  });
+
+  it("applies filters to a custom window", () => {
+    const db = seeded();
+    raw(db, { day: "2026-11-11", itemId: "other-agent", agent: "Other", input: 100 });
+    recomputeAllUsageDays(db);
+    const snap = queryNativeUsage(db, {
+      startDay: "2026-11-10", endDay: "2026-11-12",
+      agent: "Claude Code", now: NOW,
+    });
+    expect(snap.totalInput).toBe(20);
+    db.close();
+  });
+
+  it("serves a range older than 90 days from the frozen days", () => {
+    const db = openDb(":memory:");
+    raw(db, { day: "2026-07-20", itemId: "old-a", input: 7 });
+    raw(db, { day: "2026-08-01", itemId: "old-b", input: 3 });
+    pruneNativeUsage(db, NOW);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_items").get()).toEqual({ n: 0 });
+
+    const snap = queryNativeUsage(db, { startDay: "2026-07-18", endDay: "2026-08-05", now: NOW });
+    expect(snap.totalInput).toBe(10);
+    expect(snap.startDay).toBe("2026-07-20");
+    expect(snap.period).toBe(17);
+    expect(snap.daily.find((d) => d.date === "2026-07-20")?.input).toBe(7);
+    expect(snap.projectTotals).toEqual(queryNativeUsage(db, { period: 7, now: NOW }).projectTotals);
+    db.close();
+  });
+});

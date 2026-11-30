@@ -1,11 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useReducer, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { RelativeTime } from "@/components/RelativeTime";
 import { useTokensApi } from "@/lib/useTokensApi";
-import { isCollectionStale, isUnresolvedModel } from "@/lib/usage-display";
+import {
+  initialRangeSelection,
+  isCollectionStale,
+  isUnresolvedModel,
+  nextRangeSelection,
+  type RangeAction,
+  type RangeSelection,
+} from "@/lib/usage-display";
 import {
   type NativeUsageSnapshot,
   type RangeKey,
@@ -32,25 +39,52 @@ const STATE_STYLE: Record<SourceState, string> = {
   disabled: "bg-surface-3 text-muted",
 };
 
-export function usagePath(range: RangeKey, agent: string, model: string, project = ""): string {
-  const params = new URLSearchParams({ range });
+export function usagePath(
+  range: RangeKey,
+  agent: string,
+  model: string,
+  project = "",
+  from = "",
+  to = "",
+): string {
+  const params = from && to ? new URLSearchParams({ from, to }) : new URLSearchParams({ range });
   if (agent) params.set("agent", agent);
   if (model) params.set("model", model);
   if (project) params.set("project", project);
   return `usage?${params.toString()}`;
 }
 
+export const requestPath = (
+  applied: RangeSelection["applied"],
+  agent: string,
+  model: string,
+  project: string,
+) =>
+  applied.kind === "dates"
+    ? usagePath("7d", agent, model, project, applied.from, applied.to)
+    : usagePath(applied.preset, agent, model, project);
+
 function BurnChart({ daily, locale }: { daily: NativeUsageSnapshot["daily"]; locale: string }) {
+  const n = daily.length;
   const max = Math.max(1, ...daily.map((d) => d.tokens));
-  const week = daily.length <= 7;
-  const labelEvery = Math.ceil(daily.length / 7);
+  const week = n <= 7;
+  const labelEvery = Math.ceil(n / 7);
   const dateOpts: Intl.DateTimeFormatOptions = week
     ? { weekday: "short", timeZone: "UTC" }
     : { day: "2-digit", month: "2-digit", timeZone: "UTC" };
-  return (
-    <div className="flex h-[150px] items-end gap-[3px]">
+  const gap = n <= 31 ? "gap-[3px]" : n <= 90 ? "gap-px" : "gap-0";
+  const axisOpts: Intl.DateTimeFormatOptions = {
+    day: "2-digit",
+    month: "2-digit",
+    timeZone: "UTC",
+    ...(n > 180 ? { year: "2-digit" as const } : {}),
+  };
+  const axisLabel = (date: string) =>
+    new Date(`${date}T00:00:00Z`).toLocaleDateString(locale, axisOpts);
+  const bars = (
+    <div className={`flex h-[150px] items-end ${gap}`}>
       {daily.map((d, i) => {
-        const last = i === daily.length - 1;
+        const last = i === n - 1;
         return (
           <div key={d.date} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5">
             {week ? (
@@ -63,14 +97,26 @@ function BurnChart({ daily, locale }: { daily: NativeUsageSnapshot["daily"]; loc
                 background: last ? undefined : "linear-gradient(180deg, var(--warm-600), var(--warm-700))",
               }}
             />
-            <span className="text-[11px] text-muted">
-              {i % labelEvery === 0 || last
-                ? new Date(`${d.date}T00:00:00Z`).toLocaleDateString(locale, dateOpts)
-                : " "}
-            </span>
+            {n <= 90 ? (
+              <span className="text-[11px] text-muted">
+                {i % labelEvery === 0 || last
+                  ? new Date(`${d.date}T00:00:00Z`).toLocaleDateString(locale, dateOpts)
+                  : " "}
+              </span>
+            ) : null}
           </div>
         );
       })}
+    </div>
+  );
+  if (n <= 90) return bars;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {bars}
+      <div className="flex justify-between whitespace-nowrap text-[11px] text-muted">
+        <span data-axis="label">{axisLabel(daily[0].date)}</span>
+        <span data-axis="label">{axisLabel(daily[n - 1].date)}</span>
+      </div>
     </div>
   );
 }
@@ -82,6 +128,7 @@ function BreakdownPanel({
   currency,
   unknownLabel,
   unknownKey = UNKNOWN_MODEL_FILTER,
+  showCost = true,
 }: {
   title: string;
   slices: UsageSlice[];
@@ -89,6 +136,7 @@ function BreakdownPanel({
   currency: string | null;
   unknownLabel: string;
   unknownKey?: string;
+  showCost?: boolean;
 }) {
   const t = useTranslations("tokens.usage");
   const max = Math.max(1, ...slices.map((s) => s.tokens));
@@ -110,9 +158,11 @@ function BreakdownPanel({
               <span className="h-[9px] w-[9px] flex-none rounded-[3px]" style={{ background: color }} />
               <span className="min-w-0 truncate text-[12.5px] font-medium text-body-ink">{name}</span>
               <span className="ml-auto flex-none font-mono text-[11.5px] text-muted">{fmtTokens(s.tokens, locale)}</span>
-              <span className="w-[64px] flex-none text-right font-mono text-[11.5px] text-ink">
-                {s.cost !== null && s.currency ? fmtMoney(s.cost, s.currency, locale) : "—"}
-              </span>
+              {showCost ? (
+                <span className="w-[64px] flex-none text-right font-mono text-[11.5px] text-ink">
+                  {s.cost !== null && s.currency ? fmtMoney(s.cost, s.currency, locale) : "—"}
+                </span>
+              ) : null}
             </div>
             <div className="h-[7px] overflow-hidden rounded-full bg-surface-inset">
               <div className="h-full rounded-full" style={{ width: `${(s.tokens / max) * 100}%`, background: color }} />
@@ -120,7 +170,7 @@ function BreakdownPanel({
           </div>
         );
       })}
-      {slices.some((s) => s.cost === null) ? (
+      {showCost && slices.some((s) => s.cost === null) ? (
         <span className="text-[11px] text-muted">{currency ? t("partialCost") : t("costUnavailable")}</span>
       ) : null}
     </div>
@@ -157,11 +207,15 @@ function CoverageRow({ source }: { source: SourceCoverage }) {
 export function UsageSection() {
   const t = useTranslations("tokens.usage");
   const locale = useLocale();
-  const [range, setRange] = useState<RangeKey>("7d");
+  const today = new Date().toISOString().slice(0, 10); // UTC day, same basis as the server
+  const [sel, dispatch] = useReducer(
+    (s: RangeSelection, a: RangeAction) => nextRangeSelection(s, a, today),
+    initialRangeSelection,
+  );
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
   const [project, setProject] = useState("");
-  const path = usagePath(range, agent, model, project);
+  const path = requestPath(sel.applied, agent, model, project);
   const { data, isError, dataUpdatedAt } = useTokensApi<NativeUsageSnapshot>(path, 60_000);
   const snapshot = data?.ok ? data.data : undefined;
   const sources = snapshot?.sources ?? [];
@@ -175,6 +229,13 @@ export function UsageSection() {
   const everySourceUnavailable = !reporting && anyFailed;
   const showTotals = snapshot !== undefined && (hasRetainedData || reporting);
   const showData = snapshot !== undefined && (hasRetainedData || reporting);
+  const sinceLabel = snapshot?.projectTotalsSince
+    ? new Date(`${snapshot.projectTotalsSince}T00:00:00Z`).toLocaleDateString(locale, {
+        month: "long",
+        year: "numeric",
+        timeZone: "UTC",
+      })
+    : "";
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
@@ -183,13 +244,33 @@ export function UsageSection() {
           {RANGE_KEYS.map((r) => (
             <button
               key={r}
-              onClick={() => setRange(r)}
-              className={`h-[30px] rounded-full px-4 text-xs font-semibold ${range === r ? "bg-brand text-on-brand" : "text-muted"}`}
+              onClick={() => dispatch({ type: "pickPreset", preset: r })}
+              className={`h-[30px] rounded-full px-4 text-xs font-semibold ${sel.applied.kind === "preset" && sel.applied.preset === r ? "bg-brand text-on-brand" : "text-muted"}`}
             >
               {t(`period.${r}`)}
             </button>
           ))}
         </div>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
+          {t("dateFrom")}
+          <input
+            type="date"
+            value={sel.from}
+            max={today}
+            onChange={(event) => dispatch({ type: "setFrom", value: event.target.value })}
+            className="h-[30px] rounded-md border border-line bg-surface px-2 text-xs text-body-ink"
+          />
+        </label>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
+          {t("dateTo")}
+          <input
+            type="date"
+            value={sel.to}
+            max={today}
+            onChange={(event) => dispatch({ type: "setTo", value: event.target.value })}
+            className="h-[30px] rounded-md border border-line bg-surface px-2 text-xs text-body-ink"
+          />
+        </label>
         <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
           {t("agent")}
           <select
@@ -295,6 +376,22 @@ export function UsageSection() {
                 <BreakdownPanel title={t("byProject")} slices={snapshot.byProject} locale={locale} currency={snapshot.costCurrency} unknownKey={NO_PROJECT_FILTER} unknownLabel={t("noProject")} />
               </div>
             </>
+          ) : null}
+
+          {snapshot.projectTotals.length > 0 ? (
+            <div className="flex min-w-0 flex-col gap-2">
+              <BreakdownPanel
+                title={
+                  snapshot.projectTotalsSince
+                    ? `${t("projectTotals")} · ${t("projectTotalsSince", { date: sinceLabel })}`
+                    : t("projectTotals")
+                }
+                slices={snapshot.projectTotals.map((p) => ({ ...p, cost: null, currency: null, items: 0 }))}
+                locale={locale} currency={null} showCost={false}
+                unknownKey={NO_PROJECT_FILTER} unknownLabel={t("noProject")}
+              />
+              <span className="text-[11px] text-muted">{t("projectTotalsNote")}</span>
+            </div>
           ) : null}
 
           <div className="flex flex-col gap-1 text-[11px] text-muted">

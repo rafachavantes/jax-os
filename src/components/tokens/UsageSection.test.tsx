@@ -24,7 +24,8 @@ vi.mock("@/lib/useTokensApi", () => ({
   },
 }));
 
-import { UsageSection, usagePath } from "./UsageSection";
+import { initialRangeSelection, nextRangeSelection } from "@/lib/usage-display";
+import { requestPath, UsageSection, usagePath } from "./UsageSection";
 
 function snapshot(over: Partial<NativeUsageSnapshot> = {}): NativeUsageSnapshot {
   return {
@@ -313,5 +314,191 @@ describe("UsageSection", () => {
     expect(html).toContain("utcNote");
     expect(html).toContain("mixedProjection");
     expect(html).toContain("cacheNote");
+  });
+
+  it("adds the custom dates to the query path without a range preset", () => {
+    expect(usagePath("7d", "", "", "", "2026-11-01", "2026-11-10")).toBe("usage?from=2026-11-01&to=2026-11-10");
+    expect(usagePath("7d", "Claude Code", "", "", "2026-11-01", "2026-11-10"))
+      .toBe("usage?from=2026-11-01&to=2026-11-10&agent=Claude+Code");
+    expect(usagePath("30d", "", "", "", "2026-11-01", "")).toBe("usage?range=30d");
+  });
+
+  it("derives the request path from the applied range selection", () => {
+    const today = "2026-11-18";
+    const start = nextRangeSelection(initialRangeSelection, { type: "setFrom", value: "2026-11-01" }, today);
+    const pair = nextRangeSelection(start, { type: "setTo", value: "2026-11-10" }, today);
+    expect(requestPath(pair.applied, "", "", "")).toBe("usage?from=2026-11-01&to=2026-11-10");
+
+    const cleared = nextRangeSelection(pair, { type: "setTo", value: "" }, today);
+    expect(requestPath(cleared.applied, "", "", "")).toBe("usage?from=2026-11-01&to=2026-11-10");
+
+    const preset = nextRangeSelection(cleared, { type: "pickPreset", preset: "30d" }, today);
+    expect(requestPath(preset.applied, "", "", "")).toBe("usage?range=30d");
+  });
+
+  it("requests the default preset on the first render", () => {
+    harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+    harness.paths.length = 0;
+    expect(() => render()).not.toThrow();
+    expect(harness.paths.at(-1)).toBe("usage?range=7d");
+  });
+
+  it("renders two empty date inputs bounded to today", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-11-18T12:00:00Z"));
+    try {
+      harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+      const html = render();
+      expect(html.match(/type="date"/g)).toHaveLength(2);
+      expect(html.match(/max="2026-11-18"/g)).toHaveLength(2);
+      expect(html).toContain("dateFrom");
+      expect(html).toContain("dateTo");
+      expect(html).not.toContain('value="2026');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("highlights only the active preset", () => {
+    harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+    const html = render();
+    expect(html.match(/bg-brand text-on-brand/g)).toHaveLength(1);
+  });
+
+  function dailySeries(count: number): NativeUsageSnapshot["daily"] {
+    const end = Date.parse("2026-11-18T00:00:00Z");
+    return Array.from({ length: count }, (_, i) => {
+      const date = new Date(end - (count - 1 - i) * 86400_000).toISOString().slice(0, 10);
+      return { date, input: 1, output: 0, tokens: 1 };
+    });
+  }
+
+  function renderChart(count: number): string {
+    harness.query = {
+      data: {
+        ok: true,
+        data: snapshot({ daily: dailySeries(count), totalInput: count, totalOutput: 0, totalTokens: count }),
+      },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    return render();
+  }
+
+  it("keeps a 200-day chart to two edge labels with no gaps", () => {
+    const html = renderChart(200);
+    expect(html).toContain("gap-0");
+    expect(html).not.toContain("gap-[3px]");
+    expect(html.match(/data-axis=/g)).toHaveLength(2);
+    expect(html).toContain('data-axis="label"');
+    expect(html).toMatch(/\d{2}\/\d{2}\/\d{2}</);
+    expect(html.match(/>\d{2}\/\d{2}</g)).toBeNull();
+
+    const axisRow = html.slice(html.indexOf("justify-between whitespace-nowrap"));
+    expect(axisRow).toContain("05/03/26");
+    expect(axisRow).toContain("11/18/26");
+    expect(axisRow.indexOf("05/03/26")).toBeLessThan(axisRow.indexOf("11/18/26"));
+  });
+
+  it("thins the 90-day chart to gap-px with the same per-bar labels", () => {
+    const html = renderChart(90);
+    expect(html).toContain("gap-px");
+    expect(html).not.toContain("data-axis");
+    expect(html.match(/\d{2}\/\d{2}</g)).toHaveLength(8);
+    expect(html).not.toMatch(/\d{2}\/\d{2}\/\d{2}</);
+  });
+
+  it("keeps the 30-day chart unchanged", () => {
+    const html = renderChart(30);
+    expect(html).toContain("gap-[3px]");
+    expect(html).not.toContain("data-axis");
+    expect(html.match(/\d{2}\/\d{2}</g)).toHaveLength(7);
+  });
+
+  it("shows all-time totals per project", () => {
+    harness.query = { data: { ok: true, data: snapshot() }, isError: false, dataUpdatedAt: 0 };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).toContain("projectTotalsSince");
+    expect(html).toContain("projectTotalsNote");
+    expect(html).toContain("alpha");
+    expect(html).toContain("noProject");
+    expect(html).not.toContain(">__none__<");
+  });
+
+  it("keeps the totals panel independent from the period", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ byProject: [], totalTokens: 0, daily: [], byModel: [], byAgent: [] }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).toContain("alpha");
+    expect(html).toContain("empty");
+  });
+
+  it("hides the totals panel when nothing is stored", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ projectTotals: [], projectTotalsSince: null }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).not.toContain("projectTotals");
+  });
+
+  it("renders the totals title without a since date", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ projectTotalsSince: null }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).not.toContain("projectTotalsSince");
+  });
+
+  it("keeps the totals panel visible when no source reports", () => {
+    for (const state of ["unavailable", "disabled"] as const) {
+      harness.query = {
+        data: { ok: true, data: snapshot({
+          totalInput: 0, totalOutput: 0, totalTokens: 0, totalCacheRead: null, totalCacheWrite: null, totalReasoning: null,
+          daily: [], byModel: [], byAgent: [], byProject: [],
+          costCoverage: { measured: 0, total: 0, unknownUnit: 0 },
+          sources: [{ source: "claude", state, lastRefresh: null, progress: null, warnings: [] }],
+        }) },
+        isError: false,
+        dataUpdatedAt: 0,
+      };
+      const html = render();
+      expect(html).toContain("projectTotals");
+      expect(html).toContain("alpha");
+      expect(html).not.toContain("dailyBurn");
+    }
+  });
+
+  it("renders no cost column on the totals panel", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ byModel: [], byAgent: [], byProject: [] }) },
+      isError: false,
+      dataUpdatedAt: 0,
+    };
+    const html = render();
+    expect(html).toContain("projectTotals");
+    expect(html).not.toContain("costUnavailable");
+    expect(html).not.toContain("partialCost");
+  });
+
+  it("checks the reworded retention note and the new locale keys", () => {
+    expect(en.tokens.usage.historyNote).toContain("{cutoff}");
+    expect(pt.tokens.usage.historyNote).toContain("{cutoff}");
+    expect(en.tokens.usage.historyNote).not.toContain("91");
+    expect(pt.tokens.usage.historyNote).not.toContain("91");
+    for (const messages of [en, pt]) {
+      for (const key of ["dateFrom", "dateTo", "projectTotals", "projectTotalsSince", "projectTotalsNote"] as const) {
+        expect(messages.tokens.usage[key]).toBeTruthy();
+      }
+    }
   });
 });

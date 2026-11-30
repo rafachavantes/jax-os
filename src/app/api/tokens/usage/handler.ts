@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { NextResponse } from "next/server";
 import { getDb } from "@/server/db";
-import { getTokensUsage, isRange, type UsageParams } from "@/server/collectors/tokens-usage";
+import { getTokensUsage, isRange, parseDayRange, type UsageParams } from "@/server/collectors/tokens-usage";
 
 export type UsageRouteDeps = {
   db: () => Database.Database;
@@ -26,8 +26,14 @@ export async function handleTokensUsage(
     ...overrides,
   };
   const url = new URL(req.url);
+  const now = Math.floor(Date.now() / 1000);
+  const dates = parseDayRange(url.searchParams.get("from"), url.searchParams.get("to"), now);
+  if (dates === undefined) {
+    return NextResponse.json({ ok: false, error: "bad date range" }, { status: 400 });
+  }
   const rawRange = url.searchParams.get("range") ?? "7d";
-  if (!isRange(rawRange)) {
+  const range = isRange(rawRange) ? rawRange : undefined;
+  if (dates === null && range === undefined) {
     return NextResponse.json({ ok: false, error: "bad range" }, { status: 400 });
   }
   const agent = validFilter(url.searchParams.get("agent"));
@@ -49,9 +55,9 @@ export async function handleTokensUsage(
   } catch {
     return NextResponse.json({ ok: false, error: "usage unavailable" });
   }
-  const params: UsageParams = { range: rawRange, agent, model, project };
+  const params: UsageParams = { range, from: dates?.from, to: dates?.to, agent, model, project };
   try {
-    const data = getTokensUsage(db, params);
+    const data = getTokensUsage(db, params, now);
     return NextResponse.json({ ok: true, data });
   } catch {
     return NextResponse.json({ ok: false, error: "usage unavailable" });
