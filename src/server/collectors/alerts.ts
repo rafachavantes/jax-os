@@ -137,7 +137,7 @@ export function parseHoldRows(out: string): PackageNameArch[] {
   return parseHoldListing(out).rows;
 }
 
-const INST_RE = /^Inst\s+(\S+)\s+\[([^\]]*)\]\s+\((.*)\)\s*$/;
+const INST_RE = /^Inst\s+(\S+)\s+\[([^\]]*)\]\s+\((.*)\)(?:\s+\[\])?\s*$/;
 const SIM_SUMMARY_RE = /^\d+ upgraded, \d+ newly installed, \d+ to remove and \d+ not upgraded\.$/;
 const SIM_PREAMBLE_RE = [
   /^NOTE: This is only a simulation!$/,
