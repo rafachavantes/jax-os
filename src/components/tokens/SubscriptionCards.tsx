@@ -15,6 +15,7 @@ export const PROVIDERS = [
   { key: "anthropic", name: "Anthropic", shortName: "Claude" },
   { key: "codex", name: "OpenAI Codex", shortName: "Codex" },
   { key: "opencode", name: "OpenCode GO", shortName: "Go" },
+  { key: "gemini", name: "Google Gemini", shortName: "Gemini" },
 ] as const;
 
 function WindowBar({ label, win }: { label: string; win: RateWindow | null }) {
@@ -76,7 +77,11 @@ function ProviderCard({
           <WindowBar label={t("weekly")} win={usage.weekly} />
           <WindowBar label={t("monthly")} win={usage.monthly ?? null} />
           {usage.models.map((m) => (
-            <WindowBar key={m.name} label={`${m.name} · ${t("weekly")}`} win={m.weekly} />
+            <WindowBar
+              key={m.name}
+              label={usage.provider === "gemini" ? t("modelQuota", { name: m.name }) : `${m.name} · ${t("weekly")}`}
+              win={m.weekly}
+            />
           ))}
         </>
       ) : null}
@@ -94,19 +99,20 @@ function errorText(t: ReturnType<typeof useTranslations>, provider: string, erro
 export function SubscriptionCards() {
   const { data: settings } = useGeneralSettings();
   const agents = settings?.ok === true ? settings.data.integrations.agents : undefined;
-  const anyEnabled = Boolean(agents?.claude || agents?.codex || agents?.opencode);
+  const anyEnabled = Boolean(agents?.claude || agents?.codex || agents?.opencode || agents?.agy);
   const { data, isError, dataUpdatedAt } = useTokensApi<SubscriptionsPayload>("subscriptions", 60_000, anyEnabled);
   // one switch per agent — a disabled agent's card is not rendered.
   const enabledKeys = new Set<string>();
   if (agents?.claude) enabledKeys.add("anthropic");
   if (agents?.codex) enabledKeys.add("codex");
   if (agents?.opencode) enabledKeys.add("opencode");
+  if (agents?.agy) enabledKeys.add("gemini");
   const payload = data?.ok ? data.data : undefined;
   const envelopeFailed = isError && !payload;
   const hold = useRef<Partial<Record<(typeof PROVIDERS)[number]["key"], { data: ProviderUsage; updatedAt: number }>>>({});
   const now = dataUpdatedAt || Date.now();
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
+    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
       {PROVIDERS.filter((p) => enabledKeys.has(p.key)).map((p) => {
         const incoming = payload?.[p.key];
         const retained = incoming

@@ -671,6 +671,7 @@
       "fiveHour": "Janela 5h",
       "weekly": "Semanal",
       "monthly": "Mensal",
+      "modelQuota": "{name} · 5h",
       "resets": "reseta",
       "stale": "desatualizado",
       "loading": "Carregando assinaturas…",
@@ -679,12 +680,14 @@
         "expired": {
           "anthropic": "Token expirado — rode `claude` para renovar",
           "codex": "Token expirado — rode `codex` para renovar",
-          "opencode": "Token inválido — confira OPENCODE_GO_API_KEY"
+          "opencode": "Token inválido — confira OPENCODE_GO_API_KEY",
+          "gemini": "Token expirado — rode `agy` para renovar"
         },
         "missing-credentials": {
           "anthropic": "Credenciais não encontradas (~/.claude)",
           "codex": "Credenciais não encontradas (~/.codex)",
-          "opencode": "Defina OPENCODE_GO_API_KEY em $JAXOS_HOME/.env ou .env.local"
+          "opencode": "Defina OPENCODE_GO_API_KEY em $JAXOS_HOME/.env ou .env.local",
+          "gemini": "Credenciais não encontradas (~/.gemini)"
         },
         "rate-limited": "Limite de consultas — aguardando",
         "generic": "Falha ao consultar"
@@ -732,7 +735,8 @@
       "source": {
         "claude": "Claude Code",
         "codex": "Codex",
-        "opencode": "OpenCode"
+        "opencode": "OpenCode",
+        "agy": "Antigravity"
       },
       "state": {
         "available": "disponível",

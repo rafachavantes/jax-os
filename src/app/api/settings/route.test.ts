@@ -29,7 +29,7 @@ const harness = vi.hoisted(() => ({
   writeGeneralSettings: vi.fn(),
   parseSettings: vi.fn(),
   getDb: vi.fn(() => ({ tag: "fake-db" })),
-  nativeCredentials: { claude: false, codex: false, opencodeGo: false },
+  nativeCredentials: { claude: false, codex: false, opencodeGo: false, agy: false },
 }));
 vi.mock("../../../server/settings", () => ({
   readGeneralSettings: harness.readGeneralSettings,
@@ -66,7 +66,7 @@ beforeEach(() => {
   harness.parseSettings.mockReset();
   harness.getDb.mockClear();
   harness.parseSettings.mockImplementation(fakeParse);
-  harness.nativeCredentials = { claude: false, codex: false, opencodeGo: false };
+  harness.nativeCredentials = { claude: false, codex: false, opencodeGo: false, agy: false };
   savedWebhookEnv = Object.fromEntries(WEBHOOK_ENV_KEYS.map((k) => [k, process.env[k]]));
   for (const k of WEBHOOK_ENV_KEYS) delete process.env[k];
   savedJaxosHome = process.env.JAXOS_HOME;
@@ -89,16 +89,16 @@ describe("GET /api/settings", () => {
     const res = await GET();
     expect(await res.json()).toEqual({
       ok: true, data: DEFAULTS, webhookConfigured: false,
-      credentialsConfigured: { claude: false, codex: false, opencodeGo: false },
+      credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: false },
       envFileState: "missing",
     });
   });
 
   it("GET carries credentialsConfigured alongside webhookConfigured", async () => {
     harness.readGeneralSettings.mockReturnValue({ ok: true, data: DEFAULTS });
-    harness.nativeCredentials = { claude: true, codex: false, opencodeGo: false };
+    harness.nativeCredentials = { claude: true, codex: false, opencodeGo: false, agy: true };
     const json = await (await GET()).json();
-    expect(json.credentialsConfigured).toEqual({ claude: true, codex: false, opencodeGo: false });
+    expect(json.credentialsConfigured).toEqual({ claude: true, codex: false, opencodeGo: false, agy: true });
   });
 
   it("webhookConfigured is true only when BOTH NOTIFICATION_WEBHOOK_URL and NOTIFICATION_WEBHOOK_SECRET are set", async () => {
@@ -198,9 +198,9 @@ describe("PUT /api/settings", () => {
 
   it("a successful save also reports credentialsConfigured (mirrors webhookConfigured)", async () => {
     harness.readGeneralSettings.mockReturnValue({ ok: true, data: DEFAULTS });
-    harness.nativeCredentials = { claude: false, codex: true, opencodeGo: false };
+    harness.nativeCredentials = { claude: false, codex: true, opencodeGo: false, agy: false };
     const res = await PUT(putRequest({ ownerName: "Owner" }));
-    expect((await res.json()).credentialsConfigured).toEqual({ claude: false, codex: true, opencodeGo: false });
+    expect((await res.json()).credentialsConfigured).toEqual({ claude: false, codex: true, opencodeGo: false, agy: false });
   });
 
   it("a writer failure (audit store unavailable) becomes a {ok:false} response, never a 5xx", async () => {

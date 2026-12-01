@@ -95,6 +95,22 @@ describe("UsageSection", () => {
     expect(html).not.toContain("4/9");
   });
 
+  it("renders the agy coverage chip alongside the other harnesses", () => {
+    harness.query = {
+      data: { ok: true, data: snapshot({ sources: [
+        { source: "claude", state: "available", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
+        { source: "codex", state: "empty", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
+        { source: "opencode", state: "available", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
+        { source: "agy", state: "available", lastRefresh: 1_794_913_200, progress: null, warnings: [] },
+      ] }) },
+      isError: false,
+      dataUpdatedAt: 10,
+    };
+    const html = render();
+    expect(html).toContain("source.agy");
+    expect(html).toContain("sources");
+  });
+
   it("distinguishes all-unavailable from a healthy empty period", () => {
     harness.query = {
       data: { ok: true, data: snapshot({

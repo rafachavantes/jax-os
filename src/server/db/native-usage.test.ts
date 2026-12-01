@@ -140,7 +140,7 @@ describe("migration 15 native usage tables", () => {
     const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[])
       .map((i) => i.name);
     expect(indexes).toContain("native_usage_items_context_ref");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     db.close();
   });
 });
@@ -180,7 +180,7 @@ describe("migration 16 and model attribution", () => {
     }));
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const cols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
     expect(cols).toContain("cwd");
     expect(cols).toContain("raw_model");
@@ -461,7 +461,7 @@ describe("migration 17 project columns", () => {
     ).get();
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(db.prepare(
       "SELECT harness, item_id, session_id, agent, model, ts, day, cwd, raw_model FROM native_usage_items",
     ).get()).toEqual(itemBefore);
@@ -780,7 +780,7 @@ describe("queryNativeUsage", () => {
     setSourceStatus(db, { source: "claude", state: "disabled", lastRefresh: null, progress: null, warnings: [] }, NOW);
     setSourceStatus(db, { source: "codex", state: "unavailable", lastRefresh: 9, progress: null, warnings: ["read-failed"] }, NOW);
     const snap = queryNativeUsage(db, { period: 7, now: NOW });
-    expect(snap.sources.map((s) => s.state)).toEqual(["disabled", "unavailable", "indexing"]);
+    expect(snap.sources.map((s) => s.state)).toEqual(["disabled", "unavailable", "indexing", "indexing"]);
     expect(snap.history.indexing).toBe(true);
     expect(snap.warnings).toContain("read-failed");
     expect(getSourceStatuses(db)).toHaveLength(2);

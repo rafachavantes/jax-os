@@ -3,6 +3,7 @@ import {
   accountingSummary,
   canonicalOpenCodeItems,
   mergeNativeItem,
+  parseAgyLine,
   parseClaudeLine,
   parseCodexLine,
   parseOpenCodeRow,
@@ -401,12 +402,14 @@ import {
   markFileFailure,
   queryNativeUsage as queryRollup,
   recomputeAllUsageDays,
+  upsertNativeUsageItem,
 } from "../db/native-usage";
 import { openDb } from "../db";
 import {
   defaultNativeCollectorDeps,
   OPENCODE_HELPER_SOURCE,
   parseOpenCodeReply,
+  readAgySummaries,
   runNativeUsagePass,
   type DirEntryLike,
   type DirHandleLike,
@@ -465,7 +468,7 @@ const nativeFs: NativeFs = {
 };
 
 type MakeDepsOptions = {
-  enabled?: { claude: boolean; codex: boolean; opencode: boolean };
+  enabled?: { claude: boolean; codex: boolean; opencode: boolean; agy?: boolean };
   settings?: () => SettingsResult;
   fs?: NativeFs;
   exec?: NativeCollectorDeps["opencode"]["exec"];
@@ -479,10 +482,12 @@ function makeDeps(opts: MakeDepsOptions = {}): NativeCollectorDeps {
   const claude = join(base, "claude");
   const codex = join(base, "codex");
   const data = join(base, "opencode-data");
+  const agy = join(base, "agy", "brain");
   mkdirSync(claude, { recursive: true });
   mkdirSync(codex, { recursive: true });
   mkdirSync(data, { recursive: true });
-  const enabled = opts.enabled ?? { claude: true, codex: true, opencode: true };
+  mkdirSync(agy, { recursive: true });
+  const enabled = opts.enabled ?? { claude: true, codex: true, opencode: true, agy: false };
   const stat = opts.stat ?? (async () => ({
     dev: 1, ino: 1, size: 100, mtimeMs: Date.parse("2026-11-18T10:00:00Z"),
     isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false,
@@ -504,6 +509,8 @@ function makeDeps(opts: MakeDepsOptions = {}): NativeCollectorDeps {
       codex,
       opencodeDataRoot: data,
       opencodeDb: join(data, "opencode.db"),
+      agy,
+      agySummariesDb: join(base, "agy", "conversation_summaries.db"),
     },
     opencode: {
       executable: join(base, "fake-opencode"),
@@ -706,7 +713,7 @@ describe("bounded JSONL collection", () => {
     deps.opencode.exec = async () => { throw new Error("must not execute"); };
     deps.opencode.stat = async () => { throw new Error("must not stat the executable"); };
     await runNativeUsagePass(deps);
-    expect(getSourceStatuses(deps.db).map((s) => s.state)).toEqual(["disabled", "disabled", "disabled"]);
+    expect(getSourceStatuses(deps.db).map((s) => s.state)).toEqual(["disabled", "disabled", "disabled", "disabled"]);
     deps.db.close();
   });
 
@@ -749,6 +756,8 @@ describe("startup-only synthetic native roots", () => {
         const deps = await mod.defaultNativeCollectorDeps(db);
         expect(deps.roots).toEqual({
           claude, codex, opencodeDataRoot: opencode, opencodeDb: join(opencode, "opencode.db"),
+          agy: join(base, "native-agy-unconfigured", "agy"),
+          agySummariesDb: join(base, "native-agy-unconfigured", "conversation_summaries.db"),
         });
         expect(deps.configWarnings).toEqual([]);
         writeFileSync(join(base, "native-roots.json"), JSON.stringify({ claude: "/tmp", codex, opencode }));
@@ -761,11 +770,33 @@ describe("startup-only synthetic native roots", () => {
     }
   });
 
+  it("honors an explicit agy root override alongside the required three", async () => {
+    const base = mkdtempSync(join(VERIFY_HOME, "roots-agy-"));
+    const claude = join(base, "claude");
+    const codex = join(base, "codex");
+    const opencode = join(base, "opencode");
+    const agy = join(base, "agy");
+    for (const dir of [claude, codex, opencode, agy]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(base, "native-roots.json"), JSON.stringify({ claude, codex, opencode, agy }));
+    try {
+      await withFreshBoundary(base, async (mod) => {
+        const deps = await mod.defaultNativeCollectorDeps(openDb(":memory:"));
+        expect(deps.configWarnings).toEqual([]);
+        expect(deps.roots.agy).toBe(fsRealpathSync(agy));
+        expect(deps.roots.agySummariesDb).toBe(join(fsRealpathSync(dirname(agy)), "conversation_summaries.db"));
+        deps.db.close();
+      });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed to owned invalid roots with a diagnostic for a present unusable override", async () => {
     const cases: { name: string; write: (dir: string) => void }[] = [
       { name: "malformed", write: (dir) => writeFileSync(join(dir, "native-roots.json"), "{not-json") },
       { name: "non-object", write: (dir) => writeFileSync(join(dir, "native-roots.json"), "[]") },
       { name: "relative", write: (dir) => writeFileSync(join(dir, "native-roots.json"), JSON.stringify({ claude: "rel", codex: "rel", opencode: "rel" })) },
+      { name: "agy-relative", write: (dir) => writeFileSync(join(dir, "native-roots.json"), JSON.stringify({ claude: dir, codex: dir, opencode: dir, agy: "rel" })) },
       { name: "escaping", write: (dir) => writeFileSync(join(dir, "native-roots.json"), JSON.stringify({ claude: "/tmp", codex: dir, opencode: dir })) },
       {
         name: "unreadable",
@@ -2949,7 +2980,7 @@ describe("roll-up maintenance in the pass", () => {
       "CREATE TEMP TRIGGER boom BEFORE INSERT ON native_usage_days BEGIN SELECT RAISE(ABORT, 'boom'); END",
     );
     await expect(runNativeUsagePass(deps)).resolves.toBeUndefined();
-    expect(getSourceStatuses(deps.db).map((s) => s.source)).toEqual(["claude", "codex", "opencode"]);
+    expect(getSourceStatuses(deps.db).map((s) => s.source)).toEqual(["agy", "claude", "codex", "opencode"]);
     deps.db.close();
   });
 
@@ -2963,6 +2994,166 @@ describe("roll-up maintenance in the pass", () => {
     await runNativeUsagePass(deps);
     expect(deps.db.prepare("SELECT project FROM native_usage_items").get()).toEqual({ project: "alpha" });
     expect(deps.db.prepare("SELECT project FROM native_usage_days").all()).toEqual([{ project: "alpha" }]);
+    deps.db.close();
+  });
+});
+
+describe("agy native usage", () => {
+  const agyLine = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      step_index: 0,
+      created_at: "2026-11-17T10:00:00Z",
+      model: "gemini-3-pro",
+      input_tokens: 100,
+      cache_read_tokens: 20,
+      output_tokens: 30,
+      ...over,
+    });
+
+  const agyItem = (line: string, conversationId: string, meta?: { parentId: string | null; cwd: string | null }) => {
+    const out = parseAgyLine(line, conversationId, meta, NOW);
+    if (!("item" in out)) throw new Error(`expected item, got ${out.skip}`);
+    return out.item;
+  };
+
+  const writeAgy = (deps: NativeCollectorDeps, conversationId: string, lines: string[]) => {
+    const path = join(deps.roots.agy, conversationId, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, lines.join("\n") + "\n");
+    return path;
+  };
+
+  const seedSummaries = (path: string, rows: { id: string; workspaceUris: string; parentId?: string }[]) => {
+    const db = new BetterSqlite3(path);
+    db.exec(
+      `CREATE TABLE conversation_summaries (
+         conversation_id TEXT NOT NULL,
+         title TEXT,
+         workspace_uris TEXT,
+         parent_conversation_id TEXT,
+         last_modified_time TEXT
+       )`,
+    );
+    const insert = db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, parent_conversation_id) VALUES (?, ?, ?, ?)",
+    );
+    for (const row of rows) insert.run(row.id, "title", row.workspaceUris, row.parentId ?? null);
+    db.close();
+  };
+
+  const untilSettled = async (deps: NativeCollectorDeps) => {
+    for (let pass = 0; pass < 6; pass += 1) {
+      await runNativeUsagePass(deps);
+      const state = getSourceStatuses(deps.db).find((s) => s.source === "agy")?.state;
+      if (state === "available" || state === "empty") return state;
+    }
+    return getSourceStatuses(deps.db).find((s) => s.source === "agy")?.state;
+  };
+
+  it("parses exclusive model-response counters and ignores chatter", () => {
+    const item = agyItem(agyLine(), "conv-1");
+    expect(item).toMatchObject({
+      harness: "agy",
+      itemId: "conv-1:0",
+      sessionId: "conv-1",
+      childId: null,
+      parentId: null,
+      isChild: false,
+      agent: "Antigravity",
+      model: "gemini-3-pro",
+      allInput: 120,
+      allOutput: 30,
+      details: { input: 100, output: 30, cacheRead: 20, cacheWrite: null, reasoning: null },
+      cost: null,
+      cwd: null,
+    });
+    expect("item" in parseAgyLine(agyLine({ source: "USER" }), "conv-1", undefined, NOW)).toBe(false);
+    expect("item" in parseAgyLine(agyLine({ type: "TOOL_CALL" }), "conv-1", undefined, NOW)).toBe(false);
+    expect("item" in parseAgyLine(
+      JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", step_index: 1, created_at: "2026-11-17T10:00:00Z" }),
+      "conv-1", undefined, NOW,
+    )).toBe(false);
+  });
+
+  it("keeps parent and child step 0 distinct and rolls both up without overwriting", () => {
+    const parent = agyItem(agyLine(), "P");
+    const child = agyItem(agyLine(), "C", { parentId: "P", cwd: null });
+    expect(parent.itemId).toBe("P:0");
+    expect(child).toMatchObject({
+      itemId: "C:0", sessionId: "P", parentId: "P", childId: "C", isChild: true, provenance: "child",
+    });
+    const db = openDb(":memory:");
+    upsertNativeUsageItem(db, parent);
+    upsertNativeUsageItem(db, child);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_items").get()).toEqual({ n: 2 });
+    const snap = queryNativeUsage(db, { period: 7, now: NOW });
+    expect(snap.totalTokens).toBe(300);
+    expect(snap.sessions).toEqual({ lead: 1, child: 1 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_session_days").get()).toEqual({ n: 2 });
+    db.close();
+  });
+
+  it("ingests transcript lines, resolves cwd from workspace_uris, and attributes the project", async () => {
+    const deps = makeDeps({ enabled: { claude: false, codex: false, opencode: false, agy: true } });
+    writeAgy(deps, "conv-1", [agyLine()]);
+    const repos = join(dirname(deps.roots.agy), "repos");
+    const cwd = join(repos, "demo");
+    mkdirSync(cwd, { recursive: true });
+    seedSummaries(deps.roots.agySummariesDb, [
+      { id: "conv-1", workspaceUris: JSON.stringify([`file://${cwd}`]) },
+    ]);
+    deps.projects = {
+      reposRoot: repos,
+      dirExists: (path) => path === cwd,
+      owner: async () => "demo",
+      knownProjects: () => ["demo"],
+    };
+    expect(await untilSettled(deps)).toBe("available");
+    expect(
+      deps.db.prepare("SELECT harness, agent, cwd, project, all_input, all_output FROM native_usage_items").get(),
+    ).toEqual({ harness: "agy", agent: "Antigravity", cwd, project: "demo", all_input: 120, all_output: 30 });
+    const snap = queryNativeUsage(deps.db, { period: 7, now: NOW });
+    expect(snap.byProject.map((p) => p.name)).toContain("demo");
+    deps.db.close();
+  });
+
+  it("tolerates a missing conversation summaries database silently", async () => {
+    const deps = makeDeps({ enabled: { claude: false, codex: false, opencode: false, agy: true } });
+    writeAgy(deps, "conv-2", [agyLine({ step_index: 4 })]);
+    expect(await untilSettled(deps)).toBe("available");
+    expect(
+      deps.db.prepare("SELECT item_id, cwd, project FROM native_usage_items").get(),
+    ).toEqual({ item_id: "conv-2:4", cwd: null, project: null });
+    expect(getSourceStatuses(deps.db).find((s) => s.source === "agy")?.warnings).not.toContain("read-failed");
+    deps.db.close();
+  });
+
+  it("refuses a summaries database that escapes its permitted root", async () => {
+    const deps = makeDeps({ enabled: { claude: false, codex: false, opencode: false, agy: true } });
+    const outside = join(dirname(dirname(deps.roots.agy)), "external");
+    mkdirSync(outside, { recursive: true });
+    const externalDb = join(outside, "conversation_summaries.db");
+    seedSummaries(externalDb, [{ id: "conv-3", workspaceUris: JSON.stringify(["file:///repos/demo"]) }]);
+    symlinkSync(externalDb, deps.roots.agySummariesDb);
+    expect(readAgySummaries(deps.roots.agySummariesDb, dirname(deps.roots.agy)).size).toBe(0);
+    writeAgy(deps, "conv-3", [agyLine()]);
+    expect(await untilSettled(deps)).toBe("available");
+    expect(deps.db.prepare("SELECT cwd FROM native_usage_items").get()).toEqual({ cwd: null });
+    deps.db.close();
+  });
+
+  it("marks agy disabled without touching the filesystem", async () => {
+    const deps = makeDeps({ enabled: { claude: false, codex: false, opencode: false, agy: false } });
+    deps.fs = {
+      ...nativeFs,
+      stat: async () => { throw new Error("must not stat"); },
+      realpath: async () => { throw new Error("must not realpath"); },
+      opendir: async () => { throw new Error("must not opendir"); },
+    };
+    await runNativeUsagePass(deps);
+    expect(getSourceStatuses(deps.db).find((s) => s.source === "agy")?.state).toBe("disabled");
     deps.db.close();
   });
 });

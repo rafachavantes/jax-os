@@ -45,13 +45,13 @@ describe("db migrations", () => {
     const db = new Database(":memory:");
     migrate(db);
     migrate(db); // would throw "table mutations already exists" if not guarded by user_version
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     db.close();
   });
 
   it("migration 4 brings the re-keyed workflow schema (openDb also runs migrations 5–6 — see the dedicated tests)", () => {
     const db = openDb(":memory:");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     // Finding 1 (cold review round 3): these two exact-list assertions stay on table_info and stay
     // WITHOUT pane_key — table_info omits generated columns entirely (it never contained pane_key
     // to begin with, migration 5 or not), and the ordinary columns here are unchanged by migration
@@ -81,7 +81,7 @@ describe("db migrations", () => {
 
   it("migration 5 adds generated pane_key columns, derived from pane + tmux_incarnation", () => {
     const db = openDb(":memory:");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     // PRAGMA table_info OMITS generated columns entirely — verified on the real stack (SQLite
     // 3.53.2 via better-sqlite3): table_info(workflow_events) here still returns exactly
     // ["pane","tmux_incarnation"] as its last two names, with no pane_key at all. Only
@@ -134,7 +134,7 @@ describe("db migrations", () => {
 
   it("migration 6 creates rule_docs with slot as PRIMARY KEY, empty until seeded", () => {
     const db = openDb(":memory:");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(db.prepare("SELECT COUNT(*) AS c FROM rule_docs").get()).toEqual({ c: 0 });
     db.prepare("INSERT INTO rule_docs (slot, content, updated_at) VALUES ('global', 'a', 't')").run();
     expect(() =>
@@ -145,7 +145,7 @@ describe("db migrations", () => {
 
   it("migration 9 adds project_prefs (hidden_at is a timestamp, not a boolean), archive_after_days on workflow_afk, and the (project, ts) heartbeat index", () => {
     const db = openDb(":memory:");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const pcols = db.prepare("PRAGMA table_info(project_prefs)").all() as { name: string; type: string; pk: number; dflt_value: string | null }[];
     expect(pcols.map((c) => c.name)).toEqual(["project", "pinned", "hidden_at"]);
     expect(pcols.find((c) => c.name === "project")?.pk).toBe(1);
@@ -169,7 +169,7 @@ describe("migration 10 adds forward_types", () => {
       "INSERT INTO workflow_afk (id, enabled, updated_at, archive_after_days) VALUES (1, 1, '2026-09-19T00:00:00.000Z', 21)",
     ).run();
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const row = db.prepare("SELECT enabled, archive_after_days, forward_types FROM workflow_afk WHERE id = 1").get() as
       { enabled: number; archive_after_days: number; forward_types: string };
     expect(row.enabled).toBe(1);
@@ -180,7 +180,7 @@ describe("migration 10 adds forward_types", () => {
 
   it("a fresh install lands at user_version 10 with no seed row", () => {
     const db = openDb(":memory:");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(db.prepare("SELECT COUNT(*) AS n FROM workflow_afk").get()).toEqual({ n: 0 });
     db.close();
   });
@@ -235,7 +235,7 @@ describe("migration 5 upgrade path from a real v4 db", () => {
     ).run();
 
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
 
     const ev = db.prepare("SELECT project, pane_key FROM workflow_events WHERE pane = '%1'").get() as {
       project: string;
@@ -272,7 +272,7 @@ describe("migration 4 fixtures", () => {
        VALUES ('tu_1', ?, '2026-08-01T00:01:00.000Z', 'done', 1)`,
     ).run(qid.id);
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(db.prepare("SELECT COUNT(*) AS n FROM workflow_sessions").get()).toEqual({ n: 0 }); // dropped, not migrated (§3.1b)
     const claim = db.prepare("SELECT * FROM workflow_answer_claims").get() as Record<string, unknown>;
     expect(claim.source_event_id).toBe(qid.id);
@@ -304,7 +304,7 @@ describe("migration 4 fixtures", () => {
        VALUES ('2026-08-01T00:02:00.000Z', NULL, 'p1', 'lead', 'question-resolved', 'deterministic', 'claude-posttool', ?, 'local')`,
     ).run(JSON.stringify({ tool_use_id: "tu_2" }));
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const row1 = db.prepare("SELECT delivery FROM workflow_events WHERE id = ?").get(qid.id) as { delivery: string };
     expect(row1.delivery).toBe("local"); // malformed resolution treated as non-matching → expired
     const audit1 = db.prepare(
@@ -336,7 +336,7 @@ describe("migration 4 fixtures", () => {
        VALUES ('tu_1_retry', ?, '2026-08-01T00:02:00.000Z', 'done', 2)`,
     ).run(qid.id);
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const rows = db.prepare("SELECT tool_use_id FROM workflow_answer_claims WHERE source_event_id = ?").all(qid.id);
     expect(rows).toEqual([{ tool_use_id: "tu_1_retry" }]); // later claimed_at wins
 
@@ -370,7 +370,7 @@ describe("migration 4 fixtures", () => {
     ).run(JSON.stringify({ tool_use_id: "tu_orphan", questions: [] }));
     const qid = db.prepare("SELECT id FROM workflow_events WHERE type='question'").get() as { id: number };
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const ev = db.prepare("SELECT delivery, pane, tmux_incarnation FROM workflow_events WHERE id = ?").get(qid.id);
     expect(ev).toEqual({ delivery: "local", pane: null, tmux_incarnation: null }); // finding 27: delivery actually moved
     expect(db.prepare("SELECT COUNT(*) AS n FROM workflow_answer_claims WHERE source_event_id = ?").get(qid.id)).toEqual({ n: 0 });
@@ -419,7 +419,7 @@ describe("migration 8 provider-credential indexes", () => {
 
   it("lands at user_version 8 with two typed partial unique indexes", () => {
     const db = openDb(":memory:");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const idx = (db.prepare("PRAGMA index_list(mutations)").all() as { name: string }[]).map((i) => i.name).sort();
     expect(idx).toEqual([
       "mutations_kind",
@@ -448,7 +448,7 @@ describe("migration 8 provider-credential indexes", () => {
 describe("migration 11 creates missions (spec §6 Decisions 1-3, 6)", () => {
   it("lands at the latest user_version with an empty table and the one-active partial unique index", () => {
     const db = openDb(":memory:");
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     const cols = (db.prepare("PRAGMA table_info(missions)").all() as { name: string }[]).map((c) => c.name);
     expect(cols).toEqual(["id", "name", "goal", "status_line", "state", "started_at", "ended_at", "milestones", "autonomous"]);
     expect(db.prepare("SELECT COUNT(*) AS n FROM missions").get()).toEqual({ n: 0 });
@@ -489,7 +489,7 @@ describe("migration 12 adds missions.autonomous", () => {
     ).run();
     expect(db.pragma("user_version", { simple: true })).toBe(11);
     migrate(db);
-    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
     expect(db.prepare("SELECT autonomous FROM missions WHERE name = 'old'").get()).toEqual({ autonomous: 0 });
     db.close();
   });
@@ -497,6 +497,80 @@ describe("migration 12 adds missions.autonomous", () => {
     const db = openDb(":memory:");
     expect(() => db.prepare(
       "INSERT INTO missions (name, goal, status_line, state, started_at, ended_at, milestones, autonomous) VALUES ('m', 'g', '', 'done', 'x', NULL, '[]', NULL)",
+    ).run()).toThrow();
+    db.close();
+  });
+});
+
+describe("migration 19 widens native_usage_items to admit agy", () => {
+  function v18Fixture(): Database.Database {
+    const db = new Database(":memory:");
+    db.pragma("journal_mode = WAL");
+    for (let i = 0; i < 18; i += 1) {
+      db.transaction(() => { db.exec(MIGRATIONS[i]); db.pragma(`user_version = ${i + 1}`); })();
+    }
+    return db;
+  }
+
+  it("preserves every column and row, recreates all six indexes and admits agy only", () => {
+    const db = v18Fixture();
+    expect(db.pragma("user_version", { simple: true })).toBe(18);
+    db.prepare(
+      `INSERT INTO native_usage_items (
+         harness, item_id, session_id, child_id, parent_id, is_child, provenance, agent,
+         model, model_conflict, identity_conflict, ts, updated_ts, day, all_input, all_output,
+         input_tokens, output_tokens, cache_read, cache_write, reasoning, cost_amount,
+         cost_provenance, cost_currency, projection, file_identity, turn_id, root_turn_id,
+         cwd, raw_model, project
+       ) VALUES ('claude', 'msg-1', 'sess-1', '', NULL, 0, 'lead', 'Claude Code',
+         'claude-sonnet-5-5', 0, 0, 1000, 1000, '1970-01-01', 15, 5,
+         10, 5, 3, 2, NULL, 0.5, 'source-reported', 'USD', NULL, 'f1', 't1', 't1',
+         '/repos/demo', 'claude-sonnet-5-5', 'demo')`,
+    ).run();
+
+    migrate(db);
+    expect(db.pragma("user_version", { simple: true })).toBe(19);
+
+    const cols = (db.prepare("PRAGMA table_info(native_usage_items)").all() as { name: string }[]).map((c) => c.name);
+    expect(cols).toEqual([
+      "id", "harness", "item_id", "session_id", "child_id", "parent_id", "is_child",
+      "provenance", "agent", "model", "model_conflict", "identity_conflict", "ts",
+      "updated_ts", "day", "all_input", "all_output", "input_tokens", "output_tokens",
+      "cache_read", "cache_write", "reasoning", "cost_amount", "cost_provenance",
+      "cost_currency", "projection", "file_identity", "turn_id", "root_turn_id",
+      "cwd", "raw_model", "project",
+    ]);
+    const row = db.prepare("SELECT * FROM native_usage_items WHERE harness = 'claude'").get() as Record<string, unknown>;
+    expect(row).toMatchObject({
+      harness: "claude", item_id: "msg-1", session_id: "sess-1", child_id: "", parent_id: null,
+      is_child: 0, provenance: "lead", agent: "Claude Code", model: "claude-sonnet-5-5",
+      model_conflict: 0, identity_conflict: 0, ts: 1000, updated_ts: 1000, day: "1970-01-01",
+      all_input: 15, all_output: 5, input_tokens: 10, output_tokens: 5, cache_read: 3,
+      cache_write: 2, reasoning: null, cost_amount: 0.5, cost_provenance: "source-reported",
+      cost_currency: "USD", projection: null, file_identity: "f1", turn_id: "t1",
+      root_turn_id: "t1", cwd: "/repos/demo", raw_model: "claude-sonnet-5-5", project: "demo",
+    });
+    const indexes = (db.prepare("PRAGMA index_list(native_usage_items)").all() as { name: string }[])
+      .map((i) => i.name)
+      .filter((name) => name.startsWith("native_usage_items_"))
+      .sort();
+    expect(indexes).toEqual([
+      "native_usage_items_agent",
+      "native_usage_items_context_ref",
+      "native_usage_items_day",
+      "native_usage_items_model",
+      "native_usage_items_project",
+      "native_usage_items_session",
+    ]);
+
+    db.prepare(
+      `INSERT INTO native_usage_items (harness, item_id, session_id, provenance, agent, ts, updated_ts, day, all_input, all_output)
+       VALUES ('agy', 'P:0', 'P', 'lead', 'Antigravity', 1000, 1000, '1970-01-01', 1, 1)`,
+    ).run();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM native_usage_items WHERE harness = 'agy'").get()).toEqual({ n: 1 });
+    expect(() => db.prepare(
+      `INSERT INTO native_usage_items (harness, item_id, session_id, provenance, agent, ts, updated_ts, day, all_input, all_output)
+       VALUES ('other', 'x', 's', 'lead', 'Other', 1000, 1000, '1970-01-01', 1, 1)`,
     ).run()).toThrow();
     db.close();
   });

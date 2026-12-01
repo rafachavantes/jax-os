@@ -26,12 +26,12 @@ type Integrations = GeneralSettings["integrations"];
 
 // one switch per agent. `credentialKey` is the read-only meter status field of the
 // settings route (its API field names did not change: the OpenCode GO field is still `opencodeGo`).
-// Antigravity has no meter yet (PR 3 adds the Gemini quota), so its row omits the field and the badge.
-const AGENT_ROWS: { flag: string; labelKey: string; agent: keyof Integrations["agents"]; credentialKey?: "claude" | "codex" | "opencodeGo" }[] = [
+// The agy row's badge reflects the Gemini quota meter credential (Antigravity OAuth token).
+const AGENT_ROWS: { flag: string; labelKey: string; agent: keyof Integrations["agents"]; credentialKey?: "claude" | "codex" | "opencodeGo" | "agy" }[] = [
   { flag: "agentClaude", labelKey: "general.agentClaudeLabel", agent: "claude", credentialKey: "claude" },
   { flag: "agentCodex", labelKey: "general.agentCodexLabel", agent: "codex", credentialKey: "codex" },
   { flag: "agentOpenCode", labelKey: "general.agentOpenCodeLabel", agent: "opencode", credentialKey: "opencodeGo" },
-  { flag: "agentAgy", labelKey: "general.agentAgyLabel", agent: "agy" },
+  { flag: "agentAgy", labelKey: "general.agentAgyLabel", agent: "agy", credentialKey: "agy" },
 ];
 
 const INTEGRATION_ROWS: {

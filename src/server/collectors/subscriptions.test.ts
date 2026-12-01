@@ -10,7 +10,8 @@ vi.mock("node:fs", () => ({
 vi.mock("node:os", () => ({ homedir: () => "/home/test" }));
 
 import {
-  getSubscriptions, nativeCredentialsConfigured, parseClaudeCreds, parseClaudeUsage, parseCodexCreds, parseCodexUsage, parseOpenCodeGoUsage,
+  getSubscriptions, nativeCredentialsConfigured, parseClaudeCreds, parseClaudeUsage, parseCodexCreds, parseCodexUsage,
+  parseGeminiCreds, parseGeminiUsage, parseOpenCodeGoUsage,
   type ProviderUsage, type SubscriptionsFetchers,
 } from "./subscriptions";
 
@@ -21,17 +22,18 @@ const fakeFetchers = (): SubscriptionsFetchers => ({
   claude: vi.fn().mockResolvedValue(usage("anthropic")),
   codex: vi.fn().mockResolvedValue(usage("codex")),
   opencodeGo: vi.fn().mockResolvedValue(usage("opencode")),
+  gemini: vi.fn().mockResolvedValue(usage("gemini")),
 });
 
 describe("getSubscriptions — per-provider gate (spec decision 14)", () => {
   it("a disabled slot returns {ok:false,error:disabled}", async () => {
-    const result = await getSubscriptions({ claude: false, codex: true, opencodeGo: true }, fakeFetchers());
+    const result = await getSubscriptions({ claude: false, codex: true, opencodeGo: true, agy: true }, fakeFetchers());
     expect(result.anthropic).toEqual({ ok: false, error: "disabled" });
   });
   it("turning off exactly one provider leaves the other two slots' pass/fail behavior untouched", async () => {
     const fetchers = fakeFetchers();
-    const allOn = await getSubscriptions({ claude: true, codex: true, opencodeGo: true }, fetchers);
-    const codexOff = await getSubscriptions({ claude: true, codex: false, opencodeGo: true }, fetchers);
+    const allOn = await getSubscriptions({ claude: true, codex: true, opencodeGo: true, agy: true }, fetchers);
+    const codexOff = await getSubscriptions({ claude: true, codex: false, opencodeGo: true, agy: true }, fetchers);
     expect(codexOff.anthropic).toEqual(allOn.anthropic);
     expect(codexOff.opencode).toEqual(allOn.opencode);
     expect(codexOff.codex).toEqual({ ok: false, error: "disabled" });
@@ -42,9 +44,10 @@ describe("getSubscriptions — per-provider gate (spec decision 14)", () => {
 // matrix, to never invoke its OWN fetcher when disabled.
 describe("getSubscriptions — per-provider fetch seam matrix (F4, cold review)", () => {
   it.each([
-    { name: "claude", enabled: { claude: false, codex: true, opencodeGo: true }, slot: "anthropic" as const, fetcherKey: "claude" as const },
-    { name: "codex", enabled: { claude: true, codex: false, opencodeGo: true }, slot: "codex" as const, fetcherKey: "codex" as const },
-    { name: "opencodeGo", enabled: { claude: true, codex: true, opencodeGo: false }, slot: "opencode" as const, fetcherKey: "opencodeGo" as const },
+    { name: "claude", enabled: { claude: false, codex: true, opencodeGo: true, agy: true }, slot: "anthropic" as const, fetcherKey: "claude" as const },
+    { name: "codex", enabled: { claude: true, codex: false, opencodeGo: true, agy: true }, slot: "codex" as const, fetcherKey: "codex" as const },
+    { name: "opencodeGo", enabled: { claude: true, codex: true, opencodeGo: false, agy: true }, slot: "opencode" as const, fetcherKey: "opencodeGo" as const },
+    { name: "agy", enabled: { claude: true, codex: true, opencodeGo: true, agy: false }, slot: "gemini" as const, fetcherKey: "gemini" as const },
   ])("disabled $name returns {ok:false,error:disabled} without invoking its own fetcher", async ({ enabled, slot, fetcherKey }) => {
     const fetchers = fakeFetchers();
     const result = await getSubscriptions(enabled, fetchers);
@@ -232,5 +235,119 @@ describe("parseOpenCodeGoUsage", () => {
     expect(u.fiveHour).toBeNull();
     expect(u.weekly).toBeNull();
     expect(u.monthly).toBeNull();
+  });
+});
+
+describe("parseGeminiCreds", () => {
+  const NOW = 1_783_339_200_000;
+  it("extracts the access token and accepts a future expiry", () => {
+    expect(parseGeminiCreds(
+      { token: { access_token: "tok", expiry: new Date(NOW + 3_600_000).toISOString() } },
+      NOW,
+    )).toEqual({ token: "tok" });
+  });
+  it("throws missing-credentials without a usable token", () => {
+    expect(() => parseGeminiCreds({}, NOW)).toThrow("missing-credentials");
+    expect(() => parseGeminiCreds({ token: { access_token: "" } }, NOW)).toThrow("missing-credentials");
+  });
+  it("throws expired within 5 minutes or in the past", () => {
+    expect(() => parseGeminiCreds(
+      { token: { access_token: "tok", expiry: new Date(NOW + 60_000).toISOString() } }, NOW,
+    )).toThrow("expired");
+    expect(() => parseGeminiCreds(
+      { token: { access_token: "tok", expiry: new Date(NOW - 60_000).toISOString() } }, NOW,
+    )).toThrow("expired");
+  });
+});
+
+describe("parseGeminiUsage", () => {
+  const MODELS = {
+    models: {
+      "gemini-3-flash": {
+        displayName: "Gemini 3 Flash",
+        quotaInfo: { remainingFraction: 0.75, resetTime: "2026-12-01T01:53:50Z" },
+      },
+      "claude-opus-5-5-low": {
+        displayName: "Claude Opus 5.5 (Low)",
+        quotaInfo: { remainingFraction: 0.9, resetTime: "2026-12-01T01:54:53Z" },
+      },
+    },
+  };
+
+  it("maps the minimum Gemini fraction into the 5h window and groups model quotas", () => {
+    expect(parseGeminiUsage(MODELS, "Google AI Ultra")).toEqual({
+      provider: "gemini",
+      plan: "Google AI Ultra",
+      fiveHour: { usedPercent: 25, resetsAt: "2026-12-01T01:53:50Z" },
+      weekly: null,
+      models: [
+        { name: "Gemini", weekly: { usedPercent: 25, resetsAt: "2026-12-01T01:53:50Z" } },
+        { name: "Claude / GPT", weekly: { usedPercent: 10, resetsAt: "2026-12-01T01:54:53Z" } },
+      ],
+    });
+  });
+
+  it("clamps out-of-range fractions to [0, 1]", () => {
+    const u = parseGeminiUsage(
+      {
+        models: {
+          "gemini-big": { quotaInfo: { remainingFraction: 1.7 } },
+          "gemini-negative": { quotaInfo: { remainingFraction: -0.5 } },
+        },
+      },
+      null,
+    );
+    expect(u.fiveHour).toEqual({ usedPercent: 100, resetsAt: null });
+    expect(u.models).toEqual([{ name: "Gemini", weekly: { usedPercent: 100, resetsAt: null } }]);
+  });
+
+  it("returns a null 5h window when no Gemini model carries a valid fraction", () => {
+    const u = parseGeminiUsage({ models: { "gemini-x": { displayName: "x" }, "claude-x": { quotaInfo: {} } } }, null);
+    expect(u.fiveHour).toBeNull();
+    expect(u.models).toEqual([]);
+  });
+
+  it("compares unrounded remainingFraction before rounding so the more depleted model supplies resetsAt", () => {
+    const u = parseGeminiUsage(
+      {
+        models: {
+          "gemini-a": { quotaInfo: { remainingFraction: 0.754, resetTime: "2026-12-01T01:00:00Z" } },
+          "gemini-b": { quotaInfo: { remainingFraction: 0.746, resetTime: "2026-12-01T05:00:00Z" } },
+        },
+      },
+      null,
+    );
+    expect(u.fiveHour).toEqual({ usedPercent: 25, resetsAt: "2026-12-01T05:00:00Z" });
+  });
+
+  it("keeps non-Gemini quotas in their own bucket without inventing a 5h window", () => {
+    const u = parseGeminiUsage(
+      { models: { "claude-opus-5-5-low": { quotaInfo: { remainingFraction: 0.4, resetTime: "2026-12-01T02:00:00Z" } } } },
+      null,
+    );
+    expect(u.fiveHour).toBeNull();
+    expect(u.models).toEqual([{ name: "Claude / GPT", weekly: { usedPercent: 60, resetsAt: "2026-12-01T02:00:00Z" } }]);
+  });
+});
+
+describe("nativeCredentialsConfigured — agy", () => {
+  const GEMINI_CREDS = "/home/test/.gemini/antigravity-cli/antigravity-oauth-token";
+
+  beforeEach(() => {
+    fsState.files = {};
+  });
+
+  it("agy true only when the antigravity token is present and not expired", () => {
+    expect(nativeCredentialsConfigured().agy).toBe(false);
+    fsState.files[GEMINI_CREDS] = JSON.stringify({
+      token: { access_token: "tok", expiry: new Date(Date.now() + 3_600_000).toISOString() },
+    });
+    expect(nativeCredentialsConfigured().agy).toBe(true);
+    fsState.files[GEMINI_CREDS] = JSON.stringify({
+      token: { access_token: "tok", expiry: new Date(Date.now() + 60_000).toISOString() },
+    });
+    expect(nativeCredentialsConfigured().agy).toBe(false);
+    fsState.files[GEMINI_CREDS] = "{not-json";
+    expect(nativeCredentialsConfigured().agy).toBe(false);
   });
 });

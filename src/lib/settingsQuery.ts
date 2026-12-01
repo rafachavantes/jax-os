@@ -13,7 +13,7 @@ export const SETTINGS_QUERY_KEY = ["settings"];
 // part of GeneralSettings (not persisted, not editable). `ok:false` stays the plain `Envelope`
 // error shape.
 export type GeneralSettingsResult =
-  | { ok: true; data: GeneralSettings; webhookConfigured: boolean; credentialsConfigured: { claude: boolean; codex: boolean; opencodeGo: boolean }; envFileState: EnvFileState }
+  | { ok: true; data: GeneralSettings; webhookConfigured: boolean; credentialsConfigured: { claude: boolean; codex: boolean; opencodeGo: boolean; agy: boolean }; envFileState: EnvFileState }
   | { ok: false; error: string };
 
 export async function fetchGeneralSettings(): Promise<GeneralSettingsResult> {

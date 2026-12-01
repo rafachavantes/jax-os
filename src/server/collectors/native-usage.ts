@@ -1,9 +1,12 @@
 import { execFile } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
 import { mkdir, readdir, realpath, readFile, stat as nodeStatAsync, realpath as nodeRealpathAsync, opendir as nodeOpendirAsync, open as nodeOpenAsync, writeFile, access } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import BetterSqlite3 from "better-sqlite3";
 import type Database from "better-sqlite3";
 import {
   addPendingDir,
@@ -45,7 +48,7 @@ import {
   type ProjectResolverDeps,
 } from "./native-usage-projects";
 
-export const HARNESSES = ["claude", "codex", "opencode"] as const;
+export const HARNESSES = ["claude", "codex", "opencode", "agy"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 export type UsageCost = {
@@ -295,6 +298,140 @@ export function parseCodexLine(
       rootTurnId,
     },
   };
+}
+
+export type AgyConversationMeta = { parentId: string | null; cwd: string | null };
+
+// Verbatim transcript conversation summaries metadata: parent link and workspace cwd.
+// A MODEL/PLANNER_RESPONSE line carries counters exclusive of the cache read, so the
+// headline input is their sum (never the raw input_tokens alone).
+export function parseAgyLine(
+  line: string,
+  transcriptConversationId: string,
+  meta: AgyConversationMeta | undefined,
+  now: number,
+): ParseOutcome<NativeUsageItem> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return { skip: "malformed" };
+  }
+  if (!isObj(raw)) return { skip: "unsupported" };
+  if (raw.source !== "MODEL" || raw.type !== "PLANNER_RESPONSE") return { skip: "non-usage" };
+  const step = count(raw.step_index);
+  if (step === null) return { skip: "bad-identity" };
+  const ts = parseTimestamp(raw.created_at, now);
+  if (ts === null) return { skip: "bad-timestamp" };
+  if (raw.input_tokens === undefined && raw.output_tokens === undefined && raw.cache_read_tokens === undefined) {
+    return { skip: "no-usage" };
+  }
+  const input = raw.input_tokens === undefined ? 0 : count(raw.input_tokens);
+  const output = raw.output_tokens === undefined ? 0 : count(raw.output_tokens);
+  const cacheRead = raw.cache_read_tokens === undefined ? 0 : count(raw.cache_read_tokens);
+  if (input === null || output === null || cacheRead === null) return { skip: "bad-counter" };
+  const allInput = input + cacheRead;
+  if (!Number.isSafeInteger(allInput) || !Number.isSafeInteger(output)) return { skip: "bad-counter" };
+
+  const parentId = meta?.parentId ?? null;
+  const isChild = parentId !== null;
+  const model = typeof raw.model === "string" && raw.model.length > 0 ? raw.model : null;
+  return {
+    item: {
+      harness: "agy",
+      itemId: `${transcriptConversationId}:${step}`,
+      sessionId: parentId ?? transcriptConversationId,
+      childId: isChild ? transcriptConversationId : null,
+      parentId,
+      isChild,
+      provenance: isChild ? "child" : "lead",
+      agent: "Antigravity",
+      model,
+      modelConflict: false,
+      identityConflict: false,
+      ts,
+      updatedTs: ts,
+      day: utcDay(ts),
+      allInput,
+      allOutput: output,
+      details: { input, output, cacheRead, cacheWrite: null, reasoning: null },
+      cost: null,
+      projection: null,
+      fileIdentity: null,
+      turnId: null,
+      rootTurnId: null,
+      cwd: meta?.cwd ?? null,
+    },
+  };
+}
+
+function agyWorkspaceCwd(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  let candidates: unknown[];
+  try {
+    const parsed = JSON.parse(raw);
+    candidates = Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    candidates = raw.split(/[\n,]+/);
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed.startsWith("file://")) continue;
+    try {
+      const cwd = validCwd(fileURLToPath(trimmed));
+      if (cwd !== null) return cwd;
+    } catch {
+      /* an invalid URI is not a usable workspace path */
+    }
+  }
+  return null;
+}
+
+// Best-effort read-only metadata map. A missing, corrupt or symlink-escaping database
+// yields an empty map silently: usage ingestion must never depend on this side file.
+export function readAgySummaries(
+  dbPath: string,
+  allowedRoot: string = dirname(dbPath),
+): Map<string, AgyConversationMeta> {
+  const empty = new Map<string, AgyConversationMeta>();
+  let realRoot: string;
+  let realDb: string;
+  try {
+    if (!lstatSync(dbPath).isFile()) return empty;
+    realRoot = realpathSync(allowedRoot);
+    realDb = realpathSync(dbPath);
+  } catch {
+    return empty;
+  }
+  if (realDb !== realRoot && !realDb.startsWith(base(realRoot))) return empty;
+  let db: BetterSqlite3.Database | null = null;
+  try {
+    db = new BetterSqlite3(realDb, { readonly: true, fileMustExist: true, timeout: 200 });
+    const rows = db
+      .prepare(
+        "SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries",
+      )
+      .all() as { conversation_id: string; workspace_uris: string | null; parent_conversation_id: string | null }[];
+    const map = new Map<string, AgyConversationMeta>();
+    for (const row of rows) {
+      if (!validId(row.conversation_id)) continue;
+      const parentId =
+        typeof row.parent_conversation_id === "string" && row.parent_conversation_id.length > 0
+          ? row.parent_conversation_id
+          : null;
+      map.set(row.conversation_id, { parentId, cwd: agyWorkspaceCwd(row.workspace_uris) });
+    }
+    return map;
+  } catch {
+    return empty;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* closing a read-only handle never changes the result */
+    }
+  }
 }
 
 export function parseOpenCodeRow(raw: unknown, opts: { now: number }): ParseOutcome<NativeUsageItem> {
@@ -556,7 +693,14 @@ export type NativeCollectorDeps = {
   nowMs: () => number;
   settings: () => SettingsResult;
   fs: NativeFs;
-  roots: { claude: string; codex: string; opencodeDataRoot: string; opencodeDb: string };
+  roots: {
+    claude: string;
+    codex: string;
+    opencodeDataRoot: string;
+    opencodeDb: string;
+    agy: string;
+    agySummariesDb: string;
+  };
   configWarnings?: string[];
   projects?: ProjectResolverDeps;
   opencode: {
@@ -634,9 +778,11 @@ type SourceRuntime = PendingOwner & {
   interruption: DiscoveryInterruption | null;
 };
 
-const runtimes = new WeakMap<Database.Database, Map<"claude" | "codex", SourceRuntime>>();
+type JsonlSource = "claude" | "codex" | "agy";
 
-function runtimeFor(db: Database.Database, source: "claude" | "codex"): SourceRuntime {
+const runtimes = new WeakMap<Database.Database, Map<JsonlSource, SourceRuntime>>();
+
+function runtimeFor(db: Database.Database, source: JsonlSource): SourceRuntime {
   let map = runtimes.get(db);
   if (!map) {
     map = new Map();
@@ -817,7 +963,7 @@ type DiscoveryContext = {
   scope: IoWindow;
   deps: NativeCollectorDeps;
   runtime: SourceRuntime;
-  source: "claude" | "codex";
+  source: JsonlSource;
   realRoot: string;
   cycle: number;
   warnings: ReturnType<typeof warningBag>;
@@ -898,6 +1044,27 @@ async function registerEntry(
     return;
   }
 
+  if (source === "agy") {
+    // brain/<conversationId>/.system_generated/logs/transcript.jsonl — every other
+    // entry in the brain tree (artifacts, caches) is not usage and is skipped quietly.
+    if (depth === 1) {
+      if (entry.isDirectory()) await addSafeDir(rel, false);
+      return;
+    }
+    if (depth === 2) {
+      if (entry.isDirectory() && entry.name === ".system_generated") await addSafeDir(rel, false);
+      return;
+    }
+    if (depth === 3) {
+      if (entry.isDirectory() && entry.name === "logs") await addSafeDir(rel, false);
+      return;
+    }
+    if (depth === 4 && entry.isFile() && entry.name === "transcript.jsonl") {
+      if (await safeFile()) registerNativeFile(deps.db, source, rel, false, deps.now());
+    }
+    return;
+  }
+
   if (depth <= 3) {
     if (!entry.isDirectory()) {
       ctx.warnings.add("unsupported-layout");
@@ -930,7 +1097,7 @@ async function discoveryPass(
   deps: NativeCollectorDeps,
   scope: IoWindow,
   runtime: SourceRuntime,
-  source: "claude" | "codex",
+  source: JsonlSource,
   realRoot: string,
   budgetMs: number,
   warnings: ReturnType<typeof warningBag>,
@@ -1198,10 +1365,11 @@ async function ingestFile(
   deps: NativeCollectorDeps,
   runtime: SourceRuntime,
   candidate: DiscoveryCandidate,
-  source: "claude" | "codex",
+  source: JsonlSource,
   realRoot: string,
   maxSourceBytes: number,
   warnings: ReturnType<typeof warningBag>,
+  agyMeta: Map<string, AgyConversationMeta> | null = null,
 ): Promise<IngestResult> {
   const id = candidate.identity;
   const retryAt = deps.now() + JSONL_BUDGET.failureRetryMs / 1000;
@@ -1399,6 +1567,14 @@ async function ingestFile(
               const out = parseClaudeLine(line, { child: candidate.child, now: deps.now() });
               if ("item" in out) items.push(out.item);
               else if (out.skip !== "not-assistant") warnings.add(out.skip);
+            } else if (source === "agy") {
+              const conversationId = candidate.identity.split("/")[0] ?? "";
+              const out = parseAgyLine(
+                line, conversationId, agyMeta?.get(conversationId), deps.now(),
+              );
+              if ("item" in out) items.push(out.item);
+              // Ordinary chatter is an internal skip, never a public coverage warning.
+              else if (out.skip !== "non-usage") warnings.add(out.skip);
             } else {
               const out = parseCodexLine(line, { fileIdentity: candidate.identity, now: deps.now() });
               if ("item" in out) items.push(out.item);
@@ -1489,9 +1665,10 @@ async function ingestFile(
 async function ingestionPass(
   deps: NativeCollectorDeps,
   scope: IoWindow,
-  source: "claude" | "codex",
+  source: JsonlSource,
   realRoot: string,
   warnings: ReturnType<typeof warningBag>,
+  agyMeta: Map<string, AgyConversationMeta> | null = null,
 ): Promise<IngestionOutcome> {
   const outcome: IngestionOutcome = {
     filesProcessed: 0,
@@ -1520,6 +1697,7 @@ async function ingestionPass(
       realRoot,
       JSONL_BUDGET.maxBytesPerSource - outcome.bytes,
       warnings,
+      agyMeta,
     );
     outcome.filesProcessed += result.processed ? 1 : 0;
     outcome.confirmed += result.confirmed ? 1 : 0;
@@ -1535,7 +1713,7 @@ async function ingestionPass(
 
 function discoveryCompletion(
   db: Database.Database,
-  source: "claude" | "codex",
+  source: JsonlSource,
 ): { active: boolean; initial: boolean } {
   const row = db
     .prepare("SELECT state, last_complete FROM native_usage_discovery WHERE source = ?")
@@ -1547,7 +1725,7 @@ function discoveryCompletion(
 }
 
 function stateFor(
-  source: "claude" | "codex",
+  source: JsonlSource,
   db: Database.Database,
   now: number,
   coverageFailure: boolean,
@@ -1571,7 +1749,7 @@ const passFailureCodes = new Set([
 
 async function runJsonlSourcePass(
   deps: NativeCollectorDeps,
-  source: "claude" | "codex",
+  source: JsonlSource,
 ): Promise<{
   items: number;
   filesProcessed: number;
@@ -1669,6 +1847,7 @@ async function runJsonlSourcePass(
     };
   }
 
+  const agyMeta = source === "agy" ? readAgySummaries(deps.roots.agySummariesDb, dirname(deps.roots.agy)) : null;
   const knownCount = countRegisteredFiles(deps.db, source);
   const discoveryFirst = runtime.discoveryFirstNext || knownCount === 0;
   runtime.discoveryFirstNext = false;
@@ -1690,10 +1869,10 @@ async function runJsonlSourcePass(
   } else if (discoveryFirst) {
     await runDiscovery(JSONL_BUDGET.discoveryMsPerPass);
     if (!pending && scope.scheduleOpen) {
-      ingestion = await ingestionPass(deps, scope, source, rootState.realRoot, warnings);
+      ingestion = await ingestionPass(deps, scope, source, rootState.realRoot, warnings, agyMeta);
     }
   } else {
-    ingestion = await ingestionPass(deps, scope, source, rootState.realRoot, warnings);
+    ingestion = await ingestionPass(deps, scope, source, rootState.realRoot, warnings, agyMeta);
     if (!pending && ingestion.overranReserve) runtime.discoveryFirstNext = true;
     // The final slice of the scheduling window is reserved for discovery.
     const remaining = Math.min(JSONL_BUDGET.discoveryMsPerPass, scope.scheduleDeadline - scope.now);
@@ -2177,7 +2356,7 @@ const inFlight = new WeakMap<Database.Database, Map<Harness, Promise<void>>>();
 function settingsSources(settings: SettingsResult): Record<Harness, boolean> | null {
   if (!settings.ok) return null;
   const agents = settings.data.integrations.agents;
-  return { claude: agents.claude, codex: agents.codex, opencode: agents.opencode };
+  return { claude: agents.claude, codex: agents.codex, opencode: agents.opencode, agy: agents.agy };
 }
 
 async function runOneSource(deps: NativeCollectorDeps, source: Harness, enabled: boolean): Promise<void> {
@@ -2339,6 +2518,8 @@ function normalNativeRoots(): StartupRoots {
     codex: join(home, ".codex", "sessions"),
     opencodeDataRoot: join(dataRoot, "opencode"),
     opencodeDb: join(dataRoot, "opencode", "opencode.db"),
+    agy: join(home, ".gemini", "antigravity-cli", "brain"),
+    agySummariesDb: join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
   };
 }
 
@@ -2349,6 +2530,8 @@ function invalidNativeRoots(root: string): StartupRoots {
     codex: join(root, "native-invalid", "codex"),
     opencodeDataRoot,
     opencodeDb: join(opencodeDataRoot, "opencode.db"),
+    agy: join(root, "native-invalid", "agy"),
+    agySummariesDb: join(root, "native-invalid", "agy-summaries.db"),
   };
 }
 
@@ -2373,6 +2556,14 @@ async function readStartupConfig(): Promise<StartupConfig> {
   for (const key of keys) {
     if (typeof raw[key] !== "string" || !isAbsolute(raw[key] as string)) return invalid();
   }
+  // agy stays optional: a legacy 3-key override remains valid, and its absence must never
+  // fall back to the real home directory. A present agy root is validated like the rest.
+  const agyOverride = raw.agy === undefined
+    ? null
+    : typeof raw.agy === "string" && isAbsolute(raw.agy)
+      ? raw.agy
+      : "";
+  if (agyOverride === "") return invalid();
   try {
     const boundary = await nodeRealpathAsync(root);
     const resolved: Record<string, string> = {};
@@ -2381,12 +2572,20 @@ async function readStartupConfig(): Promise<StartupConfig> {
       if (real !== boundary && !real.startsWith(base(boundary))) return invalid();
       resolved[key] = real;
     }
+    let agy: string | null = null;
+    if (agyOverride !== null) {
+      agy = await nodeRealpathAsync(agyOverride);
+      if (agy !== boundary && !agy.startsWith(base(boundary))) return invalid();
+    }
+    const unconfigured = join(root, "native-agy-unconfigured");
     return {
       roots: {
         claude: resolved.claude,
         codex: resolved.codex,
         opencodeDataRoot: resolved.opencode,
         opencodeDb: join(resolved.opencode, "opencode.db"),
+        agy: agy ?? join(unconfigured, "agy"),
+        agySummariesDb: agy !== null ? join(dirname(agy), "conversation_summaries.db") : join(unconfigured, "conversation_summaries.db"),
       },
       warnings: [],
     };
