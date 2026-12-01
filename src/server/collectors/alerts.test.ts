@@ -385,6 +385,28 @@ describe("package parsers — architecture identity (M5 Task 2)", () => {
     });
   });
 
+  it("recognizes Inst lines with apt's trailing [] unpack-order marker", () => {
+    const out = [
+      "Reading package lists...",
+      "Building dependency tree...",
+      "Calculating upgrade...",
+      "The following packages will be upgraded:",
+      "  libsqlite3-0 sqlite3",
+      "2 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+      "Inst sqlite3 [3.46.1-9ubuntu0.3] (3.46.1-9ubuntu0.4 Ubuntu:26.04/resolute-updates [amd64]) []",
+      "Inst libsqlite3-0 [3.46.1-9ubuntu0.3] (3.46.1-9ubuntu0.4 Ubuntu:26.04/resolute-updates [amd64])",
+      "Conf sqlite3 (3.46.1-9ubuntu0.4 Ubuntu:26.04/resolute-updates [amd64])",
+      "Conf libsqlite3-0 (3.46.1-9ubuntu0.4 Ubuntu:26.04/resolute-updates [amd64])",
+    ].join("\n");
+    expect(parseSimulationListing(out)).toEqual({
+      recognized: true,
+      rows: [
+        { name: "sqlite3", arch: "amd64", version: "3.46.1-9ubuntu0.4" },
+        { name: "libsqlite3-0", arch: "amd64", version: "3.46.1-9ubuntu0.4" },
+      ],
+    });
+  });
+
   it("still invalidates the simulation on unsupported prose around those headers", () => {
     const out = [
       "The following packages have been kept back:",
