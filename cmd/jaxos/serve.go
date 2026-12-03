@@ -89,7 +89,7 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	if err != nil {
 		return err
 	}
-	defer handle.Close()
+	defer func() { _ = handle.Close() }()
 
 	cliProbe := func(name string) bool {
 		return core.IsCliPresent(name, envValue(lookupEnv, "PATH"), userHome)
@@ -136,7 +136,9 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
-		<-serveErr
+		if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 		return nil
 	case err := <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) {

@@ -168,7 +168,7 @@ func decodeStrictBool(raw json.RawMessage) (bool, bool) {
 // range; booleans, strings, nulls and fractional numbers never coerce.
 func decodeStrictSafeInt(raw json.RawMessage) (int, bool) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || !(trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9')) {
+	if len(trimmed) == 0 || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
 		return 0, false
 	}
 	var number json.Number

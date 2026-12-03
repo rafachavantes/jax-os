@@ -73,7 +73,7 @@ func seedSchema(t *testing.T, path string, upTo int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	for i := 0; i < upTo; i++ {
 		if _, err := db.ExecContext(testCtx(), migrations[i]); err != nil {
 			t.Fatalf("seed migration %d: %v", i+1, err)

@@ -119,7 +119,7 @@ func getEnvelope(t *testing.T, target string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestServeLifecycleAndFirstRunSeeding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handle.Close()
+	defer func() { _ = handle.Close() }()
 	page, err := db.QueryMutations(context.Background(), handle.Reader(), db.MutationQuery{Kind: "general-settings-write", Limit: 10})
 	if err != nil || len(page.Rows) != 1 {
 		t.Fatalf("audit rows = %v,%v", page, err)
@@ -202,7 +202,7 @@ func TestServeCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
+	defer func() { _ = reopened.Close() }()
 	var status string
 	if err := reopened.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
 		return tx.QueryRowContext(context.Background(),

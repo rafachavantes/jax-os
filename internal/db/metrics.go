@@ -94,7 +94,7 @@ func rawPoints(ctx context.Context, conn *sql.Conn, sinceIso string) ([]MetricPo
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := make([]MetricPoint, 0)
 	for rows.Next() {
 		var p MetricPoint
@@ -157,7 +157,7 @@ func QueryMetrics(ctx context.Context, reader *DbReader, rng HealthRange, now ti
 			for rows.Next() {
 				var h hourly
 				if err := rows.Scan(&h.hour, &h.cpuAvg, &h.cpuMax, &h.memAvg, &h.memMax, &h.load5, &h.diskLast); err != nil {
-					rows.Close()
+					_ = rows.Close()
 					return err
 				}
 				items = append(items, h)

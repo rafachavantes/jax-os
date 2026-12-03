@@ -55,7 +55,7 @@ func readerStrings(t *testing.T, r *DbReader, query string, args ...any) []strin
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var s string
 			if err := rows.Scan(&s); err != nil {
@@ -135,7 +135,7 @@ func TestMigrationFreshToV19(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var cid, notNull, pk, hidden int
 			var name, typ string
@@ -264,7 +264,7 @@ func TestMigrationV18ToV19Rebuild(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var name string
 			if err := rows.Scan(&name); err != nil {

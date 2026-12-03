@@ -50,7 +50,7 @@ func getRuleDocsTx(ctx context.Context, tx *Tx) (core.RuleDocs, error) {
 	if err != nil {
 		return core.RuleDocs{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	bySlot := make(map[string]string)
 	for rows.Next() {
 		var slot, content string
@@ -73,7 +73,7 @@ func GetRuleDocs(ctx context.Context, reader *DbReader) (core.RuleDocs, error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		bySlot := make(map[string]string)
 		for rows.Next() {
 			var slot, content string

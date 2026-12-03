@@ -111,12 +111,12 @@ func TestImportMutationsLog(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer h1.Close()
+		defer func() { _ = h1.Close() }()
 		h2, err := OpenFile(testCtx(), dbPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer h2.Close()
+		defer func() { _ = h2.Close() }()
 
 		start := make(chan struct{})
 		errs := make(chan error, 2)
@@ -207,7 +207,7 @@ func TestOpenHomeCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenHome: %v", err)
 	}
-	defer reopened.Close()
+	defer func() { _ = reopened.Close() }()
 	if got := scanReaderOne[string](t, reopened.Reader(), "SELECT status FROM workflow_answer_claims WHERE source_event_id = 7"); got != "injecting" {
 		t.Fatalf("claim status = %q (must stay injecting)", got)
 	}
@@ -236,7 +236,7 @@ func TestOpenHomeCreatesDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Close()
+	defer func() { _ = h.Close() }()
 	info, err := os.Stat(jaxosHome)
 	if err != nil {
 		t.Fatal(err)

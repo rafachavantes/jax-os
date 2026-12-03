@@ -49,7 +49,7 @@ func (w *DbWriter) WriteTx(ctx context.Context, fn func(*Tx) error) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
 		return err
@@ -79,7 +79,7 @@ func (w *DbWriter) probeRead(ctx context.Context, fn func(*sql.Conn) error) erro
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	return fn(conn)
 }
 
@@ -98,14 +98,14 @@ func (r *DbReader) query(ctx context.Context, fn func(*sql.Conn) error) error {
 		if err != nil {
 			return err
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		return fn(conn)
 	}
 	conn, err := r.pool.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	return fn(conn)
 }
 
