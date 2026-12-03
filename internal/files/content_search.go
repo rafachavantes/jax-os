@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -81,18 +82,37 @@ type rgOutcome struct {
 	truncated bool
 }
 
+func classifyRgContext(requestCtx, procCtx context.Context, capHit *atomic.Bool, outcome rgOutcome) (rgOutcome, error, bool) {
+	if requestCtx.Err() != nil {
+		return outcome, requestCtx.Err(), true
+	}
+	if capHit.Load() {
+		outcome.truncated = true
+		return outcome, nil, true
+	}
+	if errors.Is(procCtx.Err(), context.DeadlineExceeded) {
+		outcome.truncated = true
+		return outcome, nil, true
+	}
+	return outcome, nil, false
+}
+
 func runRgTarget(
 	groupCtx, requestCtx context.Context,
 	target searchTarget,
 	query, rgBin string,
 	mu *sync.Mutex,
 	shared *int,
-	capHit *bool,
+	capHit *atomic.Bool,
 	groupCancel context.CancelFunc,
 ) (rgOutcome, error) {
 	outcome := rgOutcome{hits: []ContentHit{}}
 	procCtx, cancel := context.WithTimeout(groupCtx, ContentSearchTimeout)
 	defer cancel()
+
+	if out, err, handled := classifyRgContext(requestCtx, procCtx, capHit, outcome); handled {
+		return out, err
+	}
 
 	cmd := exec.CommandContext(procCtx, rgBin, buildRgArgs(query)...)
 	cmd.Dir = target.Path
@@ -102,8 +122,8 @@ func runRgTarget(
 	}
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
-		if requestCtx.Err() != nil {
-			return outcome, requestCtx.Err()
+		if out, ctxErr, handled := classifyRgContext(requestCtx, procCtx, capHit, outcome); handled {
+			return out, ctxErr
 		}
 		return outcome, errors.New("content search unavailable")
 	}
@@ -122,12 +142,12 @@ func runRgTarget(
 						*shared++
 						outcome.hits = append(outcome.hits, ContentHit{Root: target.Root, Rel: rel, Line: lineNum, Snippet: snippet})
 						if *shared >= ContentSearchCap {
-							*capHit = true
+							capHit.Store(true)
 							outcome.truncated = true
 							groupCancel()
 						}
 					} else {
-						*capHit = true
+						capHit.Store(true)
 						outcome.truncated = true
 					}
 					mu.Unlock()
@@ -140,19 +160,8 @@ func runRgTarget(
 	}
 
 	waitErr := cmd.Wait()
-	if requestCtx.Err() != nil {
-		return outcome, requestCtx.Err()
-	}
-	mu.Lock()
-	hitCap := *capHit
-	mu.Unlock()
-	if hitCap {
-		outcome.truncated = true
-		return outcome, nil
-	}
-	if errors.Is(procCtx.Err(), context.DeadlineExceeded) {
-		outcome.truncated = true
-		return outcome, nil
+	if out, ctxErr, handled := classifyRgContext(requestCtx, procCtx, capHit, outcome); handled {
+		return out, ctxErr
 	}
 	if waitErr != nil {
 		var exitErr *exec.ExitError
@@ -188,7 +197,7 @@ func SearchContent(ctx context.Context, roots Roots, scope Scope, query, rgBin s
 
 	var mu sync.Mutex
 	shared := 0
-	capHit := false
+	var capHit atomic.Bool
 	outcomes := make([]rgOutcome, len(targets))
 	errs := make([]error, len(targets))
 	var wg sync.WaitGroup

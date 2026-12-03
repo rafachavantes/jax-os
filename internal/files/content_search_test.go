@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestParseRgLine(t *testing.T) {
@@ -116,5 +119,65 @@ func TestSearchContentCancelled(t *testing.T) {
 	cancel()
 	if _, err := SearchContent(ctx, Roots{Repos: base}, Scope{Kind: ScopeReposOnly}, "x", ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunRgTargetCapCancelledStartup(t *testing.T) {
+	base := t.TempDir()
+	target := searchTarget{Root: RootRepos, Path: base, FilterRoot: base}
+
+	// Sibling already hit the cap and canceled groupCtx before this target starts.
+	groupCtx, groupCancel := context.WithCancel(context.Background())
+	var capHit atomic.Bool
+	capHit.Store(true)
+	groupCancel()
+
+	var mu sync.Mutex
+	shared := ContentSearchCap
+	out, err := runRgTarget(groupCtx, context.Background(), target, "hit", "rg", &mu, &shared, &capHit, groupCancel)
+	if err != nil || !out.truncated || len(out.hits) != 0 {
+		t.Fatalf("cap-canceled sibling: out=%+v err=%v, want truncated=true err=nil", out, err)
+	}
+
+	// Genuine parent cancellation takes precedence over capHit.
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	parentCancel()
+	if _, err := runRgTarget(groupCtx, parentCtx, target, "hit", "rg", &mu, &shared, &capHit, groupCancel); !errors.Is(err, context.Canceled) {
+		t.Fatalf("parent cancel err = %v, want context.Canceled", err)
+	}
+
+	// Per-target deadline exceeded classifies as truncation, not failure.
+	expiredCtx, expiredCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expiredCancel()
+	var noCap atomic.Bool
+	shared = 0
+	out, err = runRgTarget(expiredCtx, context.Background(), target, "hit", "rg", &mu, &shared, &noCap, groupCancel)
+	if err != nil || !out.truncated {
+		t.Fatalf("expired target: out=%+v err=%v, want truncated=true err=nil", out, err)
+	}
+
+	// Genuine startup failure (missing working dir, no cap/timeout/cancel) still errors.
+	missingTarget := searchTarget{Root: RootRepos, Path: filepath.Join(base, "missing"), FilterRoot: base}
+	if _, err := runRgTarget(context.Background(), context.Background(), missingTarget, "hit", "rg", &mu, &shared, &noCap, groupCancel); err == nil || err.Error() != "content search unavailable" {
+		t.Fatalf("missing dir err = %v, want content search unavailable", err)
+	}
+}
+
+func TestSearchContentCapAcrossTwoRoots(t *testing.T) {
+	requireRG(t)
+	repos := t.TempDir()
+	vault := t.TempDir()
+	for i := 0; i < ContentSearchCap+10; i++ {
+		mustWrite(t, filepath.Join(repos, "r"+itoa(i)+".txt"), "needle\n")
+	}
+	for i := 0; i < 10; i++ {
+		mustWrite(t, filepath.Join(vault, "v"+itoa(i)+".txt"), "needle\n")
+	}
+	got, err := SearchContent(context.Background(), Roots{Repos: repos, Vault: &vault}, Scope{Kind: ScopeAll}, "needle", "")
+	if err != nil {
+		t.Fatalf("SearchContent across two roots failed: %v", err)
+	}
+	if len(got.Hits) != ContentSearchCap || !got.Truncated {
+		t.Fatalf("hits = %d truncated = %v, want %d and true", len(got.Hits), got.Truncated, ContentSearchCap)
 	}
 }
