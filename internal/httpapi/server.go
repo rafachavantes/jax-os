@@ -69,6 +69,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/mission/cockpit-prefs", s.handleCockpitPrefsPost)
 	mux.HandleFunc("GET /api/workflow/afk", s.handleWorkflowAfkGet)
 	mux.HandleFunc("POST /api/workflow/afk", s.handleWorkflowAfkPost)
+	mux.HandleFunc("POST /api/mission", s.handleMissionStart)
+	mux.HandleFunc("GET /api/mission/current", s.handleMissionCurrent)
+	mux.HandleFunc("POST /api/mission/status", s.handleMissionStatus)
+	mux.HandleFunc("POST /api/mission/milestone", s.handleMissionMilestone)
+	mux.HandleFunc("POST /api/mission/finish", s.handleMissionFinish)
 	return noStoreMiddleware(mux)
 }
 
