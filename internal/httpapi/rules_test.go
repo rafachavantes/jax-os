@@ -609,3 +609,36 @@ func TestRuleFileApplierFailurePaths(t *testing.T) {
 		}
 	})
 }
+
+func TestRulesApplyRefusesRelativeParentSymlink(t *testing.T) {
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	if err := os.Symlink(outsideDir, filepath.Join(workDir, "relcfg")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(workDir)
+
+	env := newTestEnv(t, func(o *Options) {
+		o.ClaudeConfigDir = "relcfg"
+	})
+	docs := seedRuleDocsForHTTP(t, env)
+	revs := revisionMap(docs)
+	cfg := core.DefaultSettings(env.userHome)
+	cfg.Integrations.Agents.Claude = true
+	if err := core.WriteSettingsFileAtomic(env.jaxosHome, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	body := fmt.Sprintf(`{"app":"claude","diskHash":"absent","applySourceRevisions":{"global":%q,"exception":%q}}`, revs["global"], revs["claude"])
+	rec := env.do(t, "POST", "/api/rules/apply", body, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	got := decodeBody(t, rec)
+	if got["error"] != "refused: symlink in target path" {
+		t.Fatalf("error = %v", got["error"])
+	}
+	if _, err := os.Lstat(filepath.Join(outsideDir, "CLAUDE.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("outside destination should be untouched, lstat err = %v", err)
+	}
+}

@@ -80,7 +80,11 @@ var errSymlinkInPath = errors.New("symlink in path")
 
 // assertNoSymlinkInPath walks every existing component from the filesystem
 // root; a component that does not exist yet is fine (MkdirAll creates it).
-func assertNoSymlinkInPath(absPath string) error {
+func assertNoSymlinkInPath(path string) error {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
 	sep := string(filepath.Separator)
 	current := sep
 	for _, part := range strings.Split(strings.TrimPrefix(filepath.Clean(absPath), sep), sep) {
@@ -155,6 +159,11 @@ func fsError(err error) ruleApplyResult {
 
 // Apply performs the whole guard -> backup -> temp -> rename sequence.
 func (a *RuleFileApplier) Apply(targetPath, expectedContent, clientHash string, now time.Time) ruleApplyResult {
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return fsError(err)
+	}
+	targetPath = absTarget
 	a.mu.Lock()
 	if a.busy == nil {
 		a.busy = make(map[string]struct{})
