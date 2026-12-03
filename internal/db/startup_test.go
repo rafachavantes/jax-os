@@ -99,6 +99,46 @@ func TestImportMutationsLog(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+
+	t.Run("concurrent import does not duplicate rows", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "jaxos.db")
+		logPath := filepath.Join(dir, "mutations.log")
+		if err := os.WriteFile(logPath, []byte("{\"kind\":\"a\"}\n{\"kind\":\"b\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h1, err := OpenFile(testCtx(), dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h1.Close()
+		h2, err := OpenFile(testCtx(), dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h2.Close()
+
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		for _, h := range []*DbHandle{h1, h2} {
+			go func(handle *DbHandle) {
+				<-start
+				errs <- ImportMutationsLog(testCtx(), handle.Writer(), logPath)
+			}(h)
+		}
+		close(start)
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("concurrent import err: %v", err)
+			}
+		}
+		if got := scanReaderOne[int](t, h1.Reader(), "SELECT COUNT(*) FROM mutations"); got != 2 {
+			t.Fatalf("count = %d, want 2", got)
+		}
+		if _, err := os.Stat(logPath + ".imported"); err != nil {
+			t.Fatalf("marker missing: %v", err)
+		}
+	})
 }
 
 func TestAbandonInjectingAnswers(t *testing.T) {

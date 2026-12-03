@@ -25,14 +25,15 @@ type cacheEntry[V any] struct {
 // results for a TTL, and fences in-flight flights against Invalidate/Clear so
 // a pre-invalidation flight can never repopulate the cache.
 type SingleFlightCache[K comparable, V any] struct {
-	mu         sync.Mutex
-	ttl        time.Duration
-	maxEntries int
-	now        func() time.Time
-	globalGen  uint64
-	keyGen     map[K]uint64
-	entries    map[K]cacheEntry[V]
-	inFlight   map[K]*flight[V]
+	mu             sync.Mutex
+	ttl            time.Duration
+	maxEntries     int
+	now            func() time.Time
+	globalGen      uint64
+	keyGen         map[K]uint64
+	entries        map[K]cacheEntry[V]
+	inFlight       map[K]*flight[V]
+	onWaiterJoined func()
 }
 
 func NewSingleFlightCache[K comparable, V any](ttl time.Duration, maxEntries int) *SingleFlightCache[K, V] {
@@ -58,7 +59,11 @@ func (c *SingleFlightCache[K, V]) GetOrCompute(ctx context.Context, key K, compu
 			return e.val, nil
 		}
 		if f, ok := c.inFlight[key]; ok {
+			hook := c.onWaiterJoined
 			c.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
 			select {
 			case <-f.done:
 				if f.cancelled {

@@ -139,6 +139,17 @@ func TestThin(t *testing.T) {
 	if out[0] != 0 || out[len(out)-1] != 1199 {
 		t.Fatalf("endpoints = %d..%d", out[0], out[len(out)-1])
 	}
+	rows1000 := make([]int, 1000)
+	for i := range rows1000 {
+		rows1000[i] = i
+	}
+	out1000 := Thin(rows1000, 500)
+	if len(out1000) > 500 {
+		t.Fatalf("1000-row len = %d, want <= 500", len(out1000))
+	}
+	if out1000[0] != 0 || out1000[len(out1000)-1] != 999 {
+		t.Fatalf("1000-row endpoints = %d..%d", out1000[0], out1000[len(out1000)-1])
+	}
 	small := []int{1, 2, 3}
 	if got := Thin(small, 500); len(got) != 3 {
 		t.Fatalf("small = %v", got)

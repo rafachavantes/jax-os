@@ -146,21 +146,44 @@ func ImportMutationsLog(ctx context.Context, writer *DbWriter, logPath string) e
 	}
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
 	entries, _ := ParseLogLines(string(raw))
 	now := time.Now()
+	imported := false
 	if err := writer.WriteTx(ctx, func(tx *Tx) error {
+		var txCount int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM mutations").Scan(&txCount); err != nil {
+			return err
+		}
+		if txCount > 0 {
+			return nil
+		}
 		for _, entry := range entries {
 			if _, err := insertMutationTx(ctx, tx, MutationEntry(entry), now); err != nil {
 				return err
 			}
 		}
+		imported = true
 		return nil
 	}); err != nil {
 		return err
 	}
-	return os.Rename(logPath, marker)
+	if !imported {
+		return nil
+	}
+	if err := os.Rename(logPath, marker); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Stat(marker); statErr == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // AbandonInjectingAnswers transitions in-flight answer claims to abandoned.

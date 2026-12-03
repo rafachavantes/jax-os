@@ -54,8 +54,14 @@ func ParseClaudeCreds(raw []byte, nowMs int64) (string, error) {
 	if !ok || token == "" {
 		return "", errMissingCredentials
 	}
-	if exp, ok := jsonNumber(oauth["expiresAt"]); ok && exp-float64(nowMs) < 5*60_000 {
-		return "", errExpired
+	if rawExp, exists := oauth["expiresAt"]; exists && rawExp != nil {
+		exp, ok := jsonNumber(rawExp)
+		if !ok {
+			return "", errMissingCredentials
+		}
+		if exp-float64(nowMs) < 5*60_000 {
+			return "", errExpired
+		}
 	}
 	return token, nil
 }
@@ -86,7 +92,11 @@ func ParseGeminiCreds(raw []byte, nowMs int64) (string, error) {
 	if !ok || token == "" {
 		return "", errMissingCredentials
 	}
-	if expiry, ok := jsonString(tokenBlock["expiry"]); ok {
+	if rawExp, exists := tokenBlock["expiry"]; exists && rawExp != nil {
+		expiry, ok := jsonString(rawExp)
+		if !ok {
+			return "", errMissingCredentials
+		}
 		ms, err := time.Parse(time.RFC3339, expiry)
 		if err != nil {
 			return "", errMissingCredentials

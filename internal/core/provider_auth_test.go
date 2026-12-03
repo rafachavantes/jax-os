@@ -69,3 +69,12 @@ func TestParseGeminiCredsExpiryAbsent(t *testing.T) {
 		t.Fatalf("absent expiry: %v", err)
 	}
 }
+
+func TestParseCredsRejectsMalformedExpiryTypes(t *testing.T) {
+	if _, err := ParseClaudeCreds([]byte(`{"claudeAiOauth":{"accessToken":"tok","expiresAt":"0"}}`), 0); err == nil {
+		t.Fatal("expected error for string expiresAt")
+	}
+	if _, err := ParseGeminiCreds([]byte(`{"token":{"access_token":"tok","expiry":0}}`), 0); err == nil {
+		t.Fatal("expected error for numeric expiry")
+	}
+}

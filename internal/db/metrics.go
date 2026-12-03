@@ -72,14 +72,18 @@ func Thin[T any](rows []T, capacity int) []T {
 		return rows
 	}
 	step := (len(rows) + capacity - 1) / capacity
-	out := make([]T, 0, capacity+1)
+	out := make([]T, 0, capacity)
 	for i := 0; i < len(rows); i += step {
 		out = append(out, rows[i])
 	}
 	lastIndex := len(rows) - 1
 	lastEmitted := lastIndex - lastIndex%step
 	if lastEmitted != lastIndex {
-		out = append(out, rows[lastIndex])
+		if len(out) >= capacity {
+			out[len(out)-1] = rows[lastIndex]
+		} else {
+			out = append(out, rows[lastIndex])
+		}
 	}
 	return out
 }

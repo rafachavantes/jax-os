@@ -117,14 +117,17 @@ func TestSingleFlightCacheLeaderCancellation(t *testing.T) {
 	}()
 	<-started
 
-	waiterReady := make(chan struct{})
+	waiterAttached := make(chan struct{})
+	c.onWaiterJoined = func() { close(waiterAttached) }
 	waiter := make(chan callResult[int], 1)
 	go func() {
-		close(waiterReady)
 		v, err := c.GetOrCompute(context.Background(), "k", compute)
 		waiter <- callResult[int]{v, err}
 	}()
-	<-waiterReady
+	<-waiterAttached
+	c.mu.Lock()
+	c.onWaiterJoined = nil
+	c.mu.Unlock()
 	cancel()
 
 	lr := waitResult(t, leader)
@@ -161,14 +164,17 @@ func TestSingleFlightCacheInvalidateFencesFlight(t *testing.T) {
 		}()
 		<-started
 
-		c.mu.Lock()
-		f1 := c.inFlight["k"]
-		c.mu.Unlock()
-		preInvalidation := make(chan string, 1)
+		waiterAttached := make(chan struct{})
+		c.onWaiterJoined = func() { close(waiterAttached) }
+		preInvalidation := make(chan callResult[string], 1)
 		go func() {
-			<-f1.done
-			preInvalidation <- f1.val
+			v, err := c.GetOrCompute(context.Background(), "k", compute)
+			preInvalidation <- callResult[string]{v, err}
 		}()
+		<-waiterAttached
+		c.mu.Lock()
+		c.onWaiterJoined = nil
+		c.mu.Unlock()
 
 		c.Invalidate("k")
 		flight2 := make(chan callResult[string], 1)
@@ -186,8 +192,9 @@ func TestSingleFlightCacheInvalidateFencesFlight(t *testing.T) {
 		if fr1.err != nil || fr1.val != "stale" {
 			t.Fatalf("flight1 got (%v,%v)", fr1.val, fr1.err)
 		}
-		if got := <-preInvalidation; got != "stale" {
-			t.Fatalf("pre-invalidation waiter got %q", got)
+		pr := waitResult(t, preInvalidation)
+		if pr.err != nil || pr.val != "stale" {
+			t.Fatalf("pre-invalidation waiter got (%v,%v)", pr.val, pr.err)
 		}
 
 		v, err := c.GetOrCompute(context.Background(), "k", compute)
@@ -260,6 +267,17 @@ func TestSingleFlightCacheClearFencesFlight(t *testing.T) {
 			flight1 <- callResult[string]{v, err}
 		}()
 		<-started
+		waiterAttached := make(chan struct{})
+		c.onWaiterJoined = func() { close(waiterAttached) }
+		preClear := make(chan callResult[string], 1)
+		go func() {
+			v, err := c.GetOrCompute(context.Background(), "k", compute)
+			preClear <- callResult[string]{v, err}
+		}()
+		<-waiterAttached
+		c.mu.Lock()
+		c.onWaiterJoined = nil
+		c.mu.Unlock()
 		c.Clear()
 
 		fresh := make(chan callResult[string], 1)
@@ -276,6 +294,10 @@ func TestSingleFlightCacheClearFencesFlight(t *testing.T) {
 		fr1 := waitResult(t, flight1)
 		if fr1.err != nil || fr1.val != "stale" {
 			t.Fatalf("flight1 got (%v,%v)", fr1.val, fr1.err)
+		}
+		pr := waitResult(t, preClear)
+		if pr.err != nil || pr.val != "stale" {
+			t.Fatalf("pre-clear waiter got (%v,%v)", pr.val, pr.err)
 		}
 		v, err := c.GetOrCompute(context.Background(), "k", compute)
 		if err != nil || v != "fresh" {
