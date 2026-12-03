@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -258,5 +259,64 @@ func TestHostProbesProgression(t *testing.T) {
 	observed := decodeComponents(t, runtime.GetComponents(context.Background()))
 	if observed["host-probes"].State != StateHealthy || *observed["host-probes"].Detail != "sections-observed" {
 		t.Fatalf("observed = %+v", observed["host-probes"])
+	}
+}
+
+func TestGetPackagesCancelledJoiningFirstFlight(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	mono := time.Duration(0)
+	started := make(chan struct{})
+	var startOnce sync.Once
+	release := make(chan struct{})
+
+	runner := &fakeRunner{respond: func(cmd Command) (CommandResult, error) {
+		startOnce.Do(func() { close(started) })
+		<-release
+		switch cmd.Name {
+		case "apt":
+			return CommandResult{Stdout: ""}, nil
+		case "apt-mark":
+			return CommandResult{Stdout: ""}, nil
+		case "apt-get":
+			return CommandResult{Stdout: "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"}, nil
+		case "dpkg":
+			return CommandResult{Stdout: "amd64\n"}, nil
+		}
+		return CommandResult{}, errors.New("unexpected")
+	}}
+	packages := NewPackageObserver(runner, func(string) (string, error) { return "/usr/bin/tool", nil }, func() time.Time { return now })
+	runtime := NewEnvironmentRuntime(baseEnvironmentDeps(now, &mono), packages)
+
+	firstDone := make(chan *PackageObservation, 1)
+	go func() {
+		firstDone <- packages.Read(context.Background())
+	}()
+	<-started
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	section := runtime.GetPackages(cancelledCtx)
+	if section.ObservedAt != core.FormatTS(now) || section.LastGoodAt != nil || section.State != "unavailable" ||
+		section.Candidates == nil || len(section.Candidates) != 0 || section.Counts != nil || section.Truncated ||
+		len(section.Warnings) != 1 || section.Warnings[0] != WarningPackageQueryFailed {
+		t.Fatalf("section = %+v", section)
+	}
+
+	runtime.obsMu.Lock()
+	pkgObserved := runtime.observedSections.packages
+	runtime.obsMu.Unlock()
+	if pkgObserved == nil || *pkgObserved {
+		t.Fatalf("observedSections.packages = %v, want false", pkgObserved)
+	}
+
+	components := decodeComponents(t, runtime.GetComponents(context.Background()))
+	if components["host-probes"].State != StateUnavailable {
+		t.Fatalf("host-probes = %+v, want unavailable", components["host-probes"])
+	}
+
+	close(release)
+	if obs := <-firstDone; obs == nil || obs.State != "ok" {
+		t.Fatalf("first flight = %+v, want ok", obs)
 	}
 }

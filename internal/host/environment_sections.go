@@ -78,14 +78,18 @@ func (r *EnvironmentRuntime) GetResources(ctx context.Context) ResourcesSection 
 // GetPackages returns the shared package section.
 func (r *EnvironmentRuntime) GetPackages(ctx context.Context) PackagesSection {
 	if r.packages == nil {
+		r.obsMu.Lock()
+		r.observedSections.packages = boolPtr(false)
+		r.obsMu.Unlock()
 		return PackagesSection{
-			ObservedAt: core.FormatTS(r.deps.Now()), State: "unavailable",
-			Candidates: []NormalizedPackageCandidate{}, Warnings: []PackageWarning{WarningPackageQueryFailed},
+			ObservedAt: core.FormatTS(r.deps.Now()), LastGoodAt: nil, State: "unavailable",
+			Candidates: []NormalizedPackageCandidate{}, Counts: nil, Truncated: false,
+			Warnings: []PackageWarning{WarningPackageQueryFailed},
 		}
 	}
 	observation := r.packages.Read(ctx)
 	var section PackagesSection
-	if r.packages.DebianToolsMissing() {
+	if r.packages.DebianToolsMissing() || observation == nil {
 		section = r.packages.ToPackagesSection(r.deps.Now())
 	} else {
 		section = BuildPackageSection(observation)
