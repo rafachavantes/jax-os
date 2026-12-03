@@ -53,6 +53,37 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go format check
+        run: |
+          unformatted=$(gofmt -l cmd internal workflow)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Go vet and race tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Go lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+
+      - name: Go build
+        run: go build -o /tmp/jaxos ./cmd/jaxos
+
+      - name: Go vulnerability check
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
       - name: No Co-Authored-By trailers (PR only)
         if: github.event_name == 'pull_request'
         run: |
