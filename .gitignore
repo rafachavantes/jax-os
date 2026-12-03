@@ -11,3 +11,8 @@ AGENTS.md
 .claude/
 __pycache__/
 *.pyc
+/jaxos
+.env
+.pytest_cache/
+*.db
+*.sqlite*
