@@ -132,6 +132,73 @@ func TestAgentsPresentWinsOverSubscriptions(t *testing.T) {
 	}
 }
 
+func TestSubscriptionsIndependentFromAgents(t *testing.T) {
+	raw := `{"integrations":{"agents":{"claude":true,"codex":false},"subscriptions":{"claude":false,"codex":true,"opencodeGo":false,"agy":true}}}`
+	got, err := ParseSettings([]byte(raw), "/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Integrations.Agents.Claude || got.Integrations.Agents.Codex {
+		t.Fatalf("agents = %+v", got.Integrations.Agents)
+	}
+	want := SubscriptionIntegrations{Claude: false, Codex: true, OpencodeGo: false, Agy: true}
+	if got.Integrations.Subscriptions == nil || *got.Integrations.Subscriptions != want {
+		t.Fatalf("subscriptions = %+v", got.Integrations.Subscriptions)
+	}
+	if eff := got.Integrations.EffectiveSubscriptions(); eff != want {
+		t.Fatalf("effective = %+v", eff)
+	}
+
+	home := t.TempDir()
+	if err := WriteSettingsFileAtomic(home, got); err != nil {
+		t.Fatal(err)
+	}
+	round, err := ReadGeneralSettings(home, "/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if round.Integrations.Subscriptions == nil || *round.Integrations.Subscriptions != want {
+		t.Fatalf("round-trip subscriptions = %+v", round.Integrations.Subscriptions)
+	}
+}
+
+func TestEffectiveSubscriptionsFallsBackToAgents(t *testing.T) {
+	got, err := ParseSettings([]byte(`{"integrations":{"agents":{"claude":true,"codex":true,"opencode":true,"agy":false}}}`), "/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Integrations.Subscriptions != nil {
+		t.Fatal("subscriptions must stay nil")
+	}
+	want := SubscriptionIntegrations{Claude: true, Codex: true, OpencodeGo: true, Agy: false}
+	if eff := got.Integrations.EffectiveSubscriptions(); eff != want {
+		t.Fatalf("effective = %+v", eff)
+	}
+}
+
+func TestSubscriptionsObjectStrictWithAgents(t *testing.T) {
+	cases := map[string]string{
+		"unknown key": `{"integrations":{"agents":{"claude":true},"subscriptions":{"nope":true}}}`,
+		"non-bool":    `{"integrations":{"agents":{"claude":true},"subscriptions":{"claude":"false"}}}`,
+		"null member": `{"integrations":{"agents":{"claude":true},"subscriptions":{"claude":null}}}`,
+		"duplicate":   `{"integrations":{"agents":{"claude":true},"subscriptions":{"claude":true,"claude":false}}}`,
+		"bad json":    `{"integrations":{"agents":{"claude":true},"subscriptions":{"claude":}}}`,
+		"bad agy":     `{"integrations":{"agents":{"claude":true},"subscriptions":{"agy":1}}}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseSettings([]byte(raw), "/h"); !errors.Is(err, ErrSettingsMalformed) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	// A non-object legacy value stays ignored even with agents present.
+	got, err := ParseSettings([]byte(`{"integrations":{"agents":{"claude":true},"subscriptions":"junk"}}`), "/h")
+	if err != nil || got.Integrations.Subscriptions != nil || !got.Integrations.Agents.Claude {
+		t.Fatalf("legacy value must be ignored: %+v %v", got.Integrations, err)
+	}
+}
+
 func TestMergeSettingsPutBody(t *testing.T) {
 	base := DefaultSettings("/h")
 	base.OwnerName = "Ada"
