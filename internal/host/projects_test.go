@@ -34,12 +34,6 @@ func (f *fakeRunner) Run(_ context.Context, cmd Command) (CommandResult, error) 
 	return f.respond(cmd)
 }
 
-func (f *fakeRunner) snapshot() []runnerCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]runnerCall(nil), f.calls...)
-}
-
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -47,10 +47,10 @@ func TestParsePsWorkloadsFullCommand(t *testing.T) {
 
 func TestNormalizeFamily(t *testing.T) {
 	cases := map[string]string{
-		"Google Chrome Helper": "chrome",
-		"firefox-bin":          "firefox",
-		"/usr/bin/codex":       "codex",
-		"":                     "unknown",
+		"Google Chrome Helper":  "chrome",
+		"firefox-bin":           "firefox",
+		"/usr/bin/codex":        "codex",
+		"":                      "unknown",
 		strings.Repeat("x", 80): strings.Repeat("x", 64),
 	}
 	for input, want := range cases {
@@ -132,9 +132,9 @@ func TestAttributeOwnersCycle(t *testing.T) {
 	}, Total: 2}
 	input := AttributeInput{
 		Snapshot: snapshot, PanePIDs: map[string]int64{}, PaneIncarnation: "1:1",
-		Before: phase(statFixture(10, 11, 1), statFixture(11, 10, 2)),
-		After:  phase(statFixture(10, 11, 1), statFixture(11, 10, 2)),
-		Live:   &LivePaneSnapshot{PaneIDs: map[string]bool{}, Incarnation: "1:1", PanePIDs: map[string]int64{}, PaneDead: map[string]bool{}},
+		Before:            phase(statFixture(10, 11, 1), statFixture(11, 10, 2)),
+		After:             phase(statFixture(10, 11, 1), statFixture(11, 10, 2)),
+		Live:              &LivePaneSnapshot{PaneIDs: map[string]bool{}, Incarnation: "1:1", PanePIDs: map[string]int64{}, PaneDead: map[string]bool{}},
 		PaneSnapshotKnown: true,
 	}
 	attribution := AttributeOwners(input)

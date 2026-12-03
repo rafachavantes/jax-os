@@ -65,8 +65,8 @@ func GetActivity(ctx context.Context, runner CmdRunner, reposRoot string, projec
 			}
 			abs := filepath.Join(reposRoot, rel)
 			result, err := runner.Run(ctx, Command{
-				Name: "git",
-				Args: []string{"-C", abs, "log", "-n", "5", "--format=%h%x1f%an%x1f%s%x1f%ct"},
+				Name:    "git",
+				Args:    []string{"-C", abs, "log", "-n", "5", "--format=%h%x1f%an%x1f%s%x1f%ct"},
 				Timeout: 5 * time.Second, MaxBytes: 1 << 20,
 			})
 			if err != nil {
