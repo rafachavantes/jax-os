@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/host"
 )
 
@@ -233,5 +235,118 @@ func TestProbeLoopbackHTTP(t *testing.T) {
 	}
 	if probeLoopbackHTTP(ctx, "http://203.0.113.5:7681/") {
 		t.Fatal("external host must be refused")
+	}
+}
+
+func TestEnvironmentDBCallbacksDeadlineAndSharedFlight(t *testing.T) {
+	env := newTestEnv(t, nil)
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var ownCalls atomic.Int32
+	var ownDeadlineOK atomic.Bool
+	var latestDeadlineOK atomic.Bool
+	var cancelledByCaller atomic.Bool
+	var paneDeadlineOK atomic.Bool
+
+	ownDB, paneCtxDB := env.srv.environmentDBCallbacks(
+		func(ctx context.Context, _ *db.DbReader) (int, error) {
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := time.Until(deadline)
+				if remaining > 0 && remaining <= 250*time.Millisecond {
+					ownDeadlineOK.Store(true)
+				}
+			}
+			if ownCalls.Add(1) == 1 {
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					cancelledByCaller.Store(true)
+					return 0, ctx.Err()
+				}
+			}
+			return 19, nil
+		},
+		func(ctx context.Context, _ *db.DbReader) (*string, error) {
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := time.Until(deadline)
+				if remaining > 0 && remaining <= 250*time.Millisecond {
+					latestDeadlineOK.Store(true)
+				}
+			}
+			ts := "2026-12-03T09:59:00.000Z"
+			return &ts, nil
+		},
+		func(ctx context.Context, _ *db.DbReader, _ string) (*db.PaneContextRow, error) {
+			if deadline, ok := ctx.Deadline(); ok {
+				remaining := time.Until(deadline)
+				if remaining > 0 && remaining <= 250*time.Millisecond {
+					paneDeadlineOK.Store(true)
+				}
+			}
+			proj := "demo"
+			return &db.PaneContextRow{Project: &proj, Ts: "2026-12-03T09:59:00.000Z"}, nil
+		},
+	)
+
+	deps := env.srv.defaultEnvironmentDeps()
+	deps.Now = func() time.Time { return now }
+	deps.OwnDB = ownDB
+	deps.PaneContextDB = paneCtxDB
+	deps.ListPanes = func(context.Context) ([]host.LivePane, error) {
+		return []host.LivePane{{Pane: "%1", PanePID: 200, Incarnation: "1:2"}}, nil
+	}
+	deps.PS = func(context.Context) (string, error) {
+		return "  PID  PPID   UID STAT ELAPSED   RSS COMMAND\n  200     1  1000 Ss     120   512 bash\n", nil
+	}
+	deps.ReadProc = func(pid int) (string, error) { return procStatLine(pid, 1, 10), nil }
+	deps.CheckProjects = func(context.Context, string) error { return nil }
+	runtime := host.NewEnvironmentRuntime(deps, debianPackageObserver(now))
+
+	callerCtx, cancelCaller := context.WithCancel(context.Background())
+	done := make(chan host.ComponentsSection, 1)
+	go func() {
+		done <- runtime.GetComponents(callerCtx)
+	}()
+
+	<-started
+	cancelCaller()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+
+	section := <-done
+	if cancelledByCaller.Load() {
+		t.Fatal("cancelling individual caller must not cancel shared OwnDB flight")
+	}
+	if !ownDeadlineOK.Load() || !latestDeadlineOK.Load() {
+		t.Fatalf("OwnDB deadlines not propagated: check=%v latest=%v", ownDeadlineOK.Load(), latestDeadlineOK.Load())
+	}
+	if section.Components[0].ID != host.ComponentDatabase || section.Components[0].State != host.StateHealthy {
+		t.Fatalf("database component = %+v", section.Components[0])
+	}
+
+	workloads := runtime.GetWorkloads(context.Background())
+	if workloads.State != "ok" || !paneDeadlineOK.Load() {
+		t.Fatalf("workloads state=%s paneDeadlineOK=%v", workloads.State, paneDeadlineOK.Load())
+	}
+
+	// Verify slow query actually expires at the 200ms deadline.
+	slowOwnDB, _ := env.srv.environmentDBCallbacks(
+		func(ctx context.Context, _ *db.DbReader) (int, error) {
+			<-ctx.Done()
+			return 0, ctx.Err()
+		},
+		db.LatestMetricTimestamp,
+		db.QueryPaneContext,
+	)
+	start := time.Now()
+	_, err := slowOwnDB(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow OwnDB err = %v, want DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed < 150*time.Millisecond || elapsed > 600*time.Millisecond {
+		t.Fatalf("slow OwnDB elapsed = %s, want ~200ms", elapsed)
 	}
 }

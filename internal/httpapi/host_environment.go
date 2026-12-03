@@ -17,7 +17,10 @@ import (
 	"github.com/rafachavantes/jax-os/internal/host"
 )
 
-const mountInfoCap = 256 * 1024
+const (
+	mountInfoCap         = 256 * 1024
+	environmentDBTimeout = 200 * time.Millisecond
+)
 
 func fetchBounded(path string, cap int64) (string, error) {
 	info, err := os.Stat(path)
@@ -66,9 +69,43 @@ func probeLoopbackHTTP(ctx context.Context, rawURL string) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
+func (s *Server) environmentDBCallbacks(
+	checkHealth func(context.Context, *db.DbReader) (int, error),
+	latestMetric func(context.Context, *db.DbReader) (*string, error),
+	queryPane func(context.Context, *db.DbReader, string) (*db.PaneContextRow, error),
+) (func(context.Context) (host.OwnDBSnapshot, error), func(context.Context, string) (*host.LastKnownPaneContext, error)) {
+	ownDB := func(ctx context.Context) (host.OwnDBSnapshot, error) {
+		dbCtx, cancel := context.WithTimeout(ctx, environmentDBTimeout)
+		defer cancel()
+		version, err := checkHealth(dbCtx, s.opts.DB.Reader())
+		if err != nil {
+			return host.OwnDBSnapshot{}, err
+		}
+		var latest *string
+		if version >= 3 {
+			latest, err = latestMetric(dbCtx, s.opts.DB.Reader())
+			if err != nil {
+				return host.OwnDBSnapshot{}, err
+			}
+		}
+		return host.OwnDBSnapshot{SchemaVersion: version, LatestMetricTS: latest}, nil
+	}
+	paneCtxDB := func(ctx context.Context, paneKey string) (*host.LastKnownPaneContext, error) {
+		dbCtx, cancel := context.WithTimeout(ctx, environmentDBTimeout)
+		defer cancel()
+		row, err := queryPane(dbCtx, s.opts.DB.Reader(), paneKey)
+		if err != nil || row == nil || row.Project == nil {
+			return nil, err
+		}
+		return &host.LastKnownPaneContext{Project: row.Project, Session: row.HarnessSession, ObservedAt: row.Ts}, nil
+	}
+	return ownDB, paneCtxDB
+}
+
 func (s *Server) defaultEnvironmentDeps() host.EnvironmentDeps {
 	runner := s.hostRunner
 	pathEnv, _ := s.opts.LookupEnv("PATH")
+	ownDB, paneContextDB := s.environmentDBCallbacks(db.CheckDatabaseHealth, db.LatestMetricTimestamp, db.QueryPaneContext)
 	return host.EnvironmentDeps{
 		Now: s.opts.Now,
 		Settings: func() (core.GeneralSettings, error) {
@@ -77,27 +114,8 @@ func (s *Server) defaultEnvironmentDeps() host.EnvironmentDeps {
 		Presence: func() host.KeyPresence {
 			return host.ReadPresence(filepath.Join(s.opts.JaxosHome, "settings.json"))
 		},
-		OwnDB: func(ctx context.Context) (host.OwnDBSnapshot, error) {
-			version, err := db.CheckDatabaseHealth(ctx, s.opts.DB.Reader())
-			if err != nil {
-				return host.OwnDBSnapshot{}, err
-			}
-			var latest *string
-			if version >= 3 {
-				latest, err = db.LatestMetricTimestamp(ctx, s.opts.DB.Reader())
-				if err != nil {
-					return host.OwnDBSnapshot{}, err
-				}
-			}
-			return host.OwnDBSnapshot{SchemaVersion: version, LatestMetricTS: latest}, nil
-		},
-		PaneContextDB: func(ctx context.Context, paneKey string) (*host.LastKnownPaneContext, error) {
-			row, err := db.QueryPaneContext(ctx, s.opts.DB.Reader(), paneKey)
-			if err != nil || row == nil || row.Project == nil {
-				return nil, err
-			}
-			return &host.LastKnownPaneContext{Project: row.Project, Session: row.HarnessSession, ObservedAt: row.Ts}, nil
-		},
+		OwnDB:         ownDB,
+		PaneContextDB: paneContextDB,
 		CheckProjects: func(_ context.Context, root string) error {
 			info, err := os.Stat(root)
 			if err != nil {
