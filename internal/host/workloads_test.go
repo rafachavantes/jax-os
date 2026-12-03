@@ -176,3 +176,76 @@ func TestWorkloadGroupEqualRSSTieBreak(t *testing.T) {
 		t.Fatalf("keys = %v", keys)
 	}
 }
+
+func TestReadIdentityPhasePreservesPriorityOverBlockedReads(t *testing.T) {
+	rss := int64(512)
+	processes := []ProcRow{
+		{PID: 200, PPID: 1, UID: 1000, Stat: "Ss", AgeSeconds: 500, RSSKB: &rss, Comm: "bash"},
+		{PID: 201, PPID: 200, UID: 1000, Stat: "S", AgeSeconds: 400, RSSKB: &rss, Comm: "node"},
+		{PID: 202, PPID: 201, UID: 1000, Stat: "S", AgeSeconds: 300, RSSKB: &rss, Comm: "worker"},
+		{PID: 203, PPID: 202, UID: 1000, Stat: "S", AgeSeconds: 200, RSSKB: &rss, Comm: "child"},
+	}
+	for pid := 10; pid < 30; pid++ {
+		processes = append(processes, ProcRow{PID: pid, PPID: 1, UID: 1000, Stat: "S", AgeSeconds: 10, RSSKB: &rss, Comm: "other"})
+	}
+	snapshot := ProcSnapshot{Processes: processes, Total: len(processes)}
+	panePIDs := map[string]int64{"%1": 200}
+	ordered := OrderIdentityPids(snapshot, panePIDs)
+	if len(ordered) < 4 || ordered[0] != 200 || ordered[1] != 201 || ordered[2] != 202 || ordered[3] != 203 {
+		t.Fatalf("ordered prefix = %v", ordered[:4])
+	}
+
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	start := time.Now()
+	now := func() time.Duration { return time.Since(start) }
+	readProc := func(pid int) (string, error) {
+		switch pid {
+		case 200:
+			return statLine(200, 1, "S", 10), nil
+		case 201:
+			return statLine(201, 200, "S", 11), nil
+		case 202:
+			return statLine(202, 201, "S", 12), nil
+		case 203:
+			return statLine(203, 202, "S", 13), nil
+		default:
+			<-unblock
+			return statLine(pid, 1, "S", int64(pid)), nil
+		}
+	}
+
+	beforeReader := NewIdentityReader(readProc, now, 2)
+	before := ReadIdentityPhase(ordered, beforeReader, now()+120*time.Millisecond, now)
+	afterReader := NewIdentityReader(readProc, now, 2)
+	after := ReadIdentityPhase(ordered, afterReader, now()+120*time.Millisecond, now)
+
+	for _, pid := range []int{200, 201, 202, 203} {
+		if before.Stats[pid] == nil || after.Stats[pid] == nil {
+			t.Fatalf("priority pid %d lost to budget: before=%v after=%v", pid, before.Stats[pid], after.Stats[pid])
+		}
+	}
+
+	attribution := AttributeOwners(AttributeInput{
+		Snapshot:        snapshot,
+		PanePIDs:        panePIDs,
+		PaneIncarnation: "1:2",
+		Before:          before,
+		After:           after,
+		Live: &LivePaneSnapshot{
+			PaneIDs: map[string]bool{"%1": true}, Incarnation: "1:2",
+			PanePIDs: panePIDs, PaneDead: map[string]bool{"%1": false},
+		},
+		PaneDead:          map[string]bool{"%1": false},
+		PaneSnapshotKnown: true,
+	})
+	for _, pid := range []int{200, 201, 202, 203} {
+		if attribution.OwnerByPID[pid] != "%1" {
+			t.Fatalf("pid %d owner = %q reason = %q, want %%1", pid, attribution.OwnerByPID[pid], attribution.ReasonByPID[pid])
+		}
+	}
+	if attribution.ReasonByPID[10] != ReasonBudget {
+		t.Fatalf("blocked unrelated pid 10 reason = %q, want %q", attribution.ReasonByPID[10], ReasonBudget)
+	}
+}

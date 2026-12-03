@@ -50,13 +50,21 @@ func NewIdentityReader(read func(int) (string, error), now func() time.Duration,
 // ReadPID returns a stat, or budget when the read could not be admitted or
 // completed inside the allowance.
 func (r *IdentityReader) ReadPID(pid int, deadline time.Duration) (*ProcStat, bool) {
+	entry, budget := r.admit(pid, deadline)
+	if budget {
+		return nil, true
+	}
+	return waitPending(entry, r.deadlineFor(entry, deadline), r.now)
+}
+
+func (r *IdentityReader) admit(pid int, deadline time.Duration) (*pendingRead, bool) {
 	if r.concurrency == 0 || r.now() >= deadline {
 		return nil, true
 	}
 	r.mu.Lock()
 	if entry := r.pending[pid]; entry != nil {
 		r.mu.Unlock()
-		return waitPending(entry, r.deadlineFor(entry, deadline), r.now)
+		return entry, false
 	}
 	r.mu.Unlock()
 	if !r.acquire(deadline) {
@@ -68,7 +76,7 @@ func (r *IdentityReader) ReadPID(pid int, deadline time.Duration) (*ProcStat, bo
 		// Another goroutine won the race; join it instead of starting a second read.
 		r.mu.Unlock()
 		<-r.sem
-		return waitPending(existing, r.deadlineFor(existing, deadline), r.now)
+		return existing, false
 	}
 	r.pending[pid] = entry
 	r.mu.Unlock()
@@ -86,7 +94,7 @@ func (r *IdentityReader) ReadPID(pid int, deadline time.Duration) (*ProcStat, bo
 		<-r.sem
 		close(entry.done)
 	}()
-	return waitPending(entry, r.deadlineFor(entry, deadline), r.now)
+	return entry, false
 }
 
 func (r *IdentityReader) deadlineFor(entry *pendingRead, deadline time.Duration) time.Duration {
@@ -113,19 +121,23 @@ func waitPending(entry *pendingRead, deadline time.Duration, now func() time.Dur
 }
 
 func (r *IdentityReader) acquire(deadline time.Duration) bool {
+	return acquireSlot(r.sem, deadline, r.now)
+}
+
+func acquireSlot(sem chan struct{}, deadline time.Duration, now func() time.Duration) bool {
 	select {
-	case r.sem <- struct{}{}:
+	case sem <- struct{}{}:
 		return true
 	default:
 	}
-	remaining := deadline - r.now()
+	remaining := deadline - now()
 	if remaining <= 0 {
 		return false
 	}
 	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 	select {
-	case r.sem <- struct{}{}:
+	case sem <- struct{}{}:
 		return true
 	case <-timer.C:
 		return false
@@ -200,35 +212,59 @@ func OrderIdentityPids(snapshot ProcSnapshot, panePIDs map[string]int64) []int {
 	return ordered
 }
 
-// ReadIdentityPhase reads every ordered PID through the shared reader.
+// ReadIdentityPhase reads every ordered PID through the shared reader while
+// preserving slice priority during both phase and reader slot admission.
 func ReadIdentityPhase(pids []int, reader *IdentityReader, deadline time.Duration, now func() time.Duration) IdentityPhase {
 	phase := IdentityPhase{Stats: make(map[int]*ProcStat), Attempted: make(map[int]bool)}
+	if reader == nil || len(pids) == 0 {
+		return phase
+	}
+	concurrency := readConcurrency
+	if reader.concurrency > 0 && reader.concurrency < concurrency {
+		concurrency = reader.concurrency
+	}
 	var mu sync.Mutex
-	sem := make(chan struct{}, readConcurrency)
+	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
 	for _, pid := range pids {
-		wg.Add(1)
-		go func(pid int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+		if now() >= deadline {
+			mu.Lock()
+			phase.DeadlineHit = true
+			mu.Unlock()
+			break
+		}
+		if !acquireSlot(sem, deadline, now) {
+			mu.Lock()
+			phase.DeadlineHit = true
+			mu.Unlock()
+			break
+		}
+		entry, budget := reader.admit(pid, deadline)
+		if budget {
+			<-sem
 			if now() >= deadline {
 				mu.Lock()
 				phase.DeadlineHit = true
 				mu.Unlock()
-				return
+				break
 			}
-			stat, budget := reader.ReadPID(pid, deadline)
+			continue
+		}
+		wg.Add(1)
+		go func(pid int, entry *pendingRead) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			stat, waitBudget := waitPending(entry, reader.deadlineFor(entry, deadline), reader.now)
 			mu.Lock()
 			defer mu.Unlock()
-			if budget {
+			if waitBudget {
 				return
 			}
 			phase.Attempted[pid] = true
 			if stat != nil && stat.PID == pid {
 				phase.Stats[pid] = stat
 			}
-		}(pid)
+		}(pid, entry)
 	}
 	wg.Wait()
 	return phase
