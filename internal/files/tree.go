@@ -63,6 +63,21 @@ func classifyGitStatus(code string) GitStatus {
 // immediate child name (first path segment), keeping the highest-priority
 // status per segment.
 func ParseGitStatusPorcelain(raw string) map[string]GitStatus {
+	return ParseGitStatusPorcelainWithPrefix(raw, "")
+}
+
+// ParseGitStatusPorcelainWithPrefix normalizes repo-relative porcelain paths
+// against prefix (e.g. "src/" from `git rev-parse --show-prefix`) before
+// grouping by the immediate child segment.
+func ParseGitStatusPorcelainWithPrefix(raw, prefix string) map[string]GitStatus {
+	prefix = strings.TrimPrefix(prefix, "./")
+	if prefix == "." {
+		prefix = ""
+	}
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+
 	result := make(map[string]GitStatus)
 	for _, line := range strings.Split(raw, "\n") {
 		if len(line) < 4 {
@@ -75,7 +90,15 @@ func ParseGitStatusPorcelain(raw string) map[string]GitStatus {
 				rest = rest[arrow+4:]
 			}
 		}
-		path := strings.TrimSuffix(rest, "/")
+		path := strings.TrimPrefix(rest, "./")
+		if prefix != "" {
+			if !strings.HasPrefix(path, prefix) {
+				continue
+			}
+			path = strings.TrimPrefix(path, prefix)
+		}
+		path = strings.TrimPrefix(path, "./")
+		path = strings.TrimSuffix(path, "/")
 		segment := strings.SplitN(path, "/", 2)[0]
 		if segment == "" {
 			continue
@@ -107,6 +130,15 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 func GitStatusForDir(ctx context.Context, absDir string) map[string]GitStatus {
 	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+
+	prefixCmd := exec.CommandContext(runCtx, "git", "-C", absDir, "rev-parse", "--show-prefix")
+	prefixOut := &cappedBuffer{cap: 64 * 1024}
+	prefixCmd.Stdout = prefixOut
+	if err := prefixCmd.Run(); err != nil {
+		return nil
+	}
+	prefix := strings.TrimRight(prefixOut.buf.String(), "\r\n")
+
 	cmd := exec.CommandContext(runCtx, "git", "status", "--porcelain=v1", "--untracked-files=normal", ".")
 	cmd.Dir = absDir
 	out := &cappedBuffer{cap: 1024 * 1024}
@@ -114,7 +146,7 @@ func GitStatusForDir(ctx context.Context, absDir string) map[string]GitStatus {
 	if err := cmd.Run(); err != nil {
 		return nil
 	}
-	return ParseGitStatusPorcelain(out.buf.String())
+	return ParseGitStatusPorcelainWithPrefix(out.buf.String(), prefix)
 }
 
 // ListDirAt resolves and lists a directory, tinting entries with git status.

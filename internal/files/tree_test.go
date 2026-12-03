@@ -118,3 +118,83 @@ func TestGitStatusForDir(t *testing.T) {
 		t.Fatalf("non-repo = %v", nonRepo)
 	}
 }
+
+func TestParseGitStatusPorcelainWithPrefix(t *testing.T) {
+	raw := " M src/main.ts\n" +
+		" M src/nested/sub.ts\n" +
+		"?? src2/sibling.ts\n" +
+		" M other/file.ts\n" +
+		"R  old.ts -> src/renamed.ts\n" +
+		"A  ./src/added.ts\n"
+	got := ParseGitStatusPorcelainWithPrefix(raw, "src/")
+	want := map[string]GitStatus{
+		"main.ts":    GitModified,
+		"nested":     GitModified,
+		"renamed.ts": GitModified,
+		"added.ts":   GitAdded,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for name, status := range want {
+		if got[name] != status {
+			t.Fatalf("%s = %q, want %q (all: %v)", name, got[name], status, got)
+		}
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+}
+
+func TestListDirAtNestedGitStatus(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	root := t.TempDir()
+	runGit(t, root, "init", "-q")
+	mustMkdir(t, filepath.Join(root, "src", "nested"))
+	mustWrite(t, filepath.Join(root, "src", "main.ts"), "export const v = 1;\n")
+	mustWrite(t, filepath.Join(root, "src", "clean.ts"), "export const clean = true;\n")
+	mustWrite(t, filepath.Join(root, "src", "nested", "sub.ts"), "export const sub = 1;\n")
+	runGit(t, root, "add", ".")
+	runGit(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+
+	mustWrite(t, filepath.Join(root, "src", "main.ts"), "export const v = 2;\n")
+	mustWrite(t, filepath.Join(root, "src", "nested", "sub.ts"), "export const sub = 2;\n")
+
+	listing, err := ListDirAt(context.Background(), root, "src")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mainStatus, cleanStatus *GitStatus
+	for _, f := range listing.Files {
+		switch f.Name {
+		case "main.ts":
+			mainStatus = f.GitStatus
+		case "clean.ts":
+			cleanStatus = f.GitStatus
+		}
+	}
+	if mainStatus == nil || *mainStatus != GitModified {
+		t.Fatalf("main.ts gitStatus = %v, want %q", mainStatus, GitModified)
+	}
+	if cleanStatus != nil {
+		t.Fatalf("clean.ts gitStatus = %q, want nil", *cleanStatus)
+	}
+
+	var nestedStatus *GitStatus
+	for _, d := range listing.Dirs {
+		if d.Name == "nested" {
+			nestedStatus = d.GitStatus
+		}
+	}
+	if nestedStatus == nil || *nestedStatus != GitModified {
+		t.Fatalf("nested dir gitStatus = %v, want %q", nestedStatus, GitModified)
+	}
+}
