@@ -62,6 +62,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
 	mux.HandleFunc("GET /api/tmux/config", s.handleTmuxConfig)
+	mux.HandleFunc("GET /api/mission/settings", s.handleMissionSettingsGet)
+	mux.HandleFunc("POST /api/mission/settings", s.handleMissionSettingsPost)
+	mux.HandleFunc("POST /api/mission/prefs", s.handleMissionPrefsPost)
+	mux.HandleFunc("GET /api/mission/cockpit-prefs", s.handleCockpitPrefsGet)
+	mux.HandleFunc("POST /api/mission/cockpit-prefs", s.handleCockpitPrefsPost)
+	mux.HandleFunc("GET /api/workflow/afk", s.handleWorkflowAfkGet)
+	mux.HandleFunc("POST /api/workflow/afk", s.handleWorkflowAfkPost)
 	return noStoreMiddleware(mux)
 }
 
