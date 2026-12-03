@@ -8,6 +8,7 @@ import (
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/files"
 )
 
 // Options carries every dependency the HTTP layer needs, so handlers never
@@ -27,8 +28,9 @@ type Options struct {
 }
 
 type Server struct {
-	opts        Options
-	ruleApplier *RuleFileApplier
+	opts            Options
+	ruleApplier     *RuleFileApplier
+	filesIndexCache *core.SingleFlightCache[string, files.IndexResult]
 }
 
 // New applies production defaults for nil dependencies.
@@ -51,7 +53,11 @@ func New(opts Options) *Server {
 	if opts.Env == nil {
 		opts.Env = core.PreloadEnv(opts.JaxosHome, opts.LookupEnv)
 	}
-	return &Server{opts: opts, ruleApplier: newRuleFileApplier()}
+	return &Server{
+		opts:            opts,
+		ruleApplier:     newRuleFileApplier(),
+		filesIndexCache: core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
+	}
 }
 
 // Handler wires every Wave 1 route and applies the shared no-store middleware.
@@ -78,6 +84,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rules/canonical", s.handleRulesCanonical)
 	mux.HandleFunc("POST /api/rules/exception", s.handleRulesException)
 	mux.HandleFunc("POST /api/rules/apply", s.handleRulesApply)
+	mux.HandleFunc("GET /api/files/tree", s.handleFilesTree)
+	mux.HandleFunc("GET /api/files/read", s.handleFilesRead)
+	mux.HandleFunc("GET /api/files/raw", s.handleFilesRaw)
+	mux.HandleFunc("GET /api/files/download", s.handleFilesDownload)
+	mux.HandleFunc("GET /api/files/zip", s.handleFilesZip)
+	mux.HandleFunc("GET /api/files/search", s.handleFilesSearch)
+	mux.HandleFunc("GET /api/files/content-search", s.handleFilesContentSearch)
+	mux.HandleFunc("GET /api/files/index", s.handleFilesIndex)
+	mux.HandleFunc("POST /api/files/write", s.handleFilesWrite)
+	mux.HandleFunc("POST /api/files/create", s.handleFilesCreate)
+	mux.HandleFunc("POST /api/files/rename", s.handleFilesRename)
+	mux.HandleFunc("POST /api/files/delete", s.handleFilesDelete)
+	mux.HandleFunc("POST /api/files/trash/restore", s.handleFilesTrashRestore)
+	mux.HandleFunc("POST /api/files/upload", s.handleFilesUpload)
 	return noStoreMiddleware(mux)
 }
 
