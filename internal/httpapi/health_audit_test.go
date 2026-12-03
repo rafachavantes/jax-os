@@ -26,11 +26,12 @@ type testEnv struct {
 func newTestEnv(t *testing.T, mutate func(*Options)) *testEnv {
 	t.Helper()
 	root := t.TempDir()
+	userHome := filepath.Join(root, "home")
 	env := &testEnv{
 		jaxosHome: filepath.Join(root, "jaxos"),
-		userHome:  filepath.Join(root, "home"),
-		claudeDir: filepath.Join(root, "claude"),
-		codexDir:  filepath.Join(root, "codex"),
+		userHome:  userHome,
+		claudeDir: filepath.Join(userHome, ".claude"),
+		codexDir:  filepath.Join(userHome, ".codex"),
 		now:       time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
 	}
 	handle, err := db.OpenInMemory(context.Background())
