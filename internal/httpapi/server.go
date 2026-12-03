@@ -57,6 +57,8 @@ func New(opts Options) *Server {
 // Handler wires every Wave 1 route and applies the shared no-store middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/audit", s.handleAudit)
 	return noStoreMiddleware(mux)
 }
 
