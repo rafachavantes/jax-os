@@ -3,12 +3,14 @@ package httpapi
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/files"
+	"github.com/rafachavantes/jax-os/internal/host"
 )
 
 // Options carries every dependency the HTTP layer needs, so handlers never
@@ -25,12 +27,19 @@ type Options struct {
 	Hostname        func() (string, error)
 	ClaudeConfigDir string
 	CodexHome       string
+	Runner          host.CmdRunner
+	PackageObserver *host.PackageObserver
+	EnvRuntime      *host.EnvironmentRuntime
 }
 
 type Server struct {
 	opts            Options
 	ruleApplier     *RuleFileApplier
 	filesIndexCache *core.SingleFlightCache[string, files.IndexResult]
+	projectsCache   *core.SingleFlightCache[string, host.ProjectScan]
+	hostRunner      host.CmdRunner
+	pkgObserver     *host.PackageObserver
+	envRuntime      *host.EnvironmentRuntime
 }
 
 // New applies production defaults for nil dependencies.
@@ -53,11 +62,27 @@ func New(opts Options) *Server {
 	if opts.Env == nil {
 		opts.Env = core.PreloadEnv(opts.JaxosHome, opts.LookupEnv)
 	}
-	return &Server{
+	if opts.Runner == nil {
+		opts.Runner = host.ExecRunner{}
+	}
+	server := &Server{
 		opts:            opts,
 		ruleApplier:     newRuleFileApplier(),
 		filesIndexCache: core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
+		projectsCache:   core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
+		hostRunner:      opts.Runner,
 	}
+	if opts.PackageObserver != nil {
+		server.pkgObserver = opts.PackageObserver
+	} else {
+		server.pkgObserver = host.NewPackageObserver(opts.Runner, exec.LookPath, opts.Now)
+	}
+	if opts.EnvRuntime != nil {
+		server.envRuntime = opts.EnvRuntime
+	} else {
+		server.envRuntime = host.NewEnvironmentRuntime(server.defaultEnvironmentDeps(), server.pkgObserver)
+	}
+	return server
 }
 
 // Handler wires every Wave 1 route and applies the shared no-store middleware.
@@ -98,6 +123,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/files/delete", s.handleFilesDelete)
 	mux.HandleFunc("POST /api/files/trash/restore", s.handleFilesTrashRestore)
 	mux.HandleFunc("POST /api/files/upload", s.handleFilesUpload)
+	mux.HandleFunc("GET /api/mission/projects", s.handleMissionProjects)
+	mux.HandleFunc("GET /api/mission/agents", s.handleMissionAgents)
+	mux.HandleFunc("GET /api/mission/activity", s.handleMissionActivity)
+	mux.HandleFunc("GET /api/mission/alerts", s.handleMissionAlerts)
+	mux.HandleFunc("GET /api/mission/worktrees", s.handleMissionWorktrees)
+	mux.HandleFunc("GET /api/tmux/panes-tail", s.handleTmuxPanesTail)
+	mux.HandleFunc("POST /api/tmux/release-control", s.handleTmuxReleaseControl)
+	mux.HandleFunc("GET /api/environment", s.handleEnvironment)
 	return noStoreMiddleware(mux)
 }
 
