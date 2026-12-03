@@ -353,3 +353,336 @@ func TestFilesWriteRoutesRejectCrossSite(t *testing.T) {
 		t.Fatalf("upload mutation written: %d", count)
 	}
 }
+
+func assertOutsideUntouched(t *testing.T, outside string) {
+	t.Helper()
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("read outside dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "outside.txt" {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Fatalf("outside dir mutated: %v", names)
+	}
+	data, err := os.ReadFile(filepath.Join(outside, "outside.txt"))
+	if err != nil || string(data) != "untouched" {
+		t.Fatalf("outside.txt = %q %v", data, err)
+	}
+}
+
+func assertRefusalAudit(t *testing.T, env *testEnv, kind string, body map[string]any, wantErr string, wantAudit bool) {
+	t.Helper()
+	if body["ok"] != false || body["error"] != wantErr {
+		t.Fatalf("body = %v, want ok=false error=%q", body, wantErr)
+	}
+	rows := mutationRows(t, env, kind)
+	if !wantAudit {
+		if len(rows) != 0 {
+			t.Fatalf("unexpected %s audit rows: %v", kind, rows)
+		}
+		return
+	}
+	if body["effect"] != "not-applied" || body["code"] != "mutation-rejected" {
+		t.Fatalf("audited refusal body = %v, want effect=not-applied code=mutation-rejected", body)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("audit rows for %s = %v, want 1", kind, rows)
+	}
+	if rows[0]["ok"] != false || rows[0]["outcome"] != "failed" || rows[0]["error"] != wantErr {
+		t.Fatalf("audit row = %v, want ok=false outcome=failed error=%q", rows[0], wantErr)
+	}
+}
+
+func TestFilesWriteRoutesRejectTraversal(t *testing.T) {
+	cases := []struct {
+		name      string
+		kind      string
+		wantErr   string
+		wantAudit bool
+		call      func(t *testing.T, env *testEnv) map[string]any
+	}{
+		{
+			name:      "write",
+			kind:      "file-edit",
+			wantErr:   "outside allowlist",
+			wantAudit: true,
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/write", map[string]any{
+					"root": "repos", "rel": "../outside/outside.txt", "content": "mutated", "baseHash": shaHex("untouched"),
+				}, nil)
+			},
+		},
+		{
+			name:      "create",
+			kind:      "file-create",
+			wantErr:   "outside allowlist",
+			wantAudit: true,
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/create", map[string]any{
+					"root": "repos", "relParentDir": "../outside", "basename": "created.txt", "kind": "file",
+				}, nil)
+			},
+		},
+		{
+			name:      "rename-from",
+			kind:      "file-rename",
+			wantErr:   "outside allowlist",
+			wantAudit: true,
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/rename", map[string]any{
+					"root": "repos", "relFrom": "../outside/outside.txt", "relTo": "stolen.txt",
+				}, nil)
+			},
+		},
+		{
+			name:      "rename-to",
+			kind:      "file-rename",
+			wantErr:   "outside allowlist",
+			wantAudit: true,
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/rename", map[string]any{
+					"root": "repos", "relFrom": "inside.txt", "relTo": "../outside/escaped.txt",
+				}, nil)
+			},
+		},
+		{
+			name:      "delete",
+			kind:      "file-delete",
+			wantErr:   "invalid payload",
+			wantAudit: false,
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/delete", map[string]any{
+					"root": "repos", "rel": "../outside/outside.txt",
+				}, nil)
+			},
+		},
+		{
+			name:      "trash-restore",
+			kind:      "file-trash-restore",
+			wantErr:   "invalid payload",
+			wantAudit: false,
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/trash/restore", map[string]any{
+					"root": "repos", "trashRel": ".jax-trash/20261203T100000Z/../../outside/outside.txt",
+				}, nil)
+			},
+		},
+		{
+			name:      "upload",
+			kind:      "file-upload",
+			wantErr:   "outside allowlist",
+			wantAudit: true,
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return uploadRequest(t, env, "repos", "../outside", "uploaded.txt", "mutated", nil)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, repos := newFilesEnv(t)
+			outside := filepath.Join(env.userHome, "outside")
+			writeRepoFile(t, filepath.Join(outside, "outside.txt"), "untouched")
+			writeRepoFile(t, filepath.Join(repos, "inside.txt"), "inside")
+
+			body := tc.call(t, env)
+			assertRefusalAudit(t, env, tc.kind, body, tc.wantErr, tc.wantAudit)
+			assertOutsideUntouched(t, outside)
+		})
+	}
+}
+
+func TestFilesWriteRoutesRejectOutwardSymlink(t *testing.T) {
+	cases := []struct {
+		name    string
+		kind    string
+		wantErr string
+		call    func(t *testing.T, env *testEnv) map[string]any
+	}{
+		{
+			name:    "write-dir-symlink",
+			kind:    "file-edit",
+			wantErr: "outside allowlist",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/write", map[string]any{
+					"root": "repos", "rel": "escape-dir/outside.txt", "content": "mutated", "baseHash": shaHex("untouched"),
+				}, nil)
+			},
+		},
+		{
+			name:    "write-file-symlink",
+			kind:    "file-edit",
+			wantErr: "symlink source",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/write", map[string]any{
+					"root": "repos", "rel": "escape-file.txt", "content": "mutated", "baseHash": shaHex("untouched"),
+				}, nil)
+			},
+		},
+		{
+			name:    "create",
+			kind:    "file-create",
+			wantErr: "outside allowlist",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/create", map[string]any{
+					"root": "repos", "relParentDir": "escape-dir", "basename": "created.txt", "kind": "file",
+				}, nil)
+			},
+		},
+		{
+			name:    "rename-from",
+			kind:    "file-rename",
+			wantErr: "outside allowlist",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/rename", map[string]any{
+					"root": "repos", "relFrom": "escape-dir/outside.txt", "relTo": "stolen.txt",
+				}, nil)
+			},
+		},
+		{
+			name:    "rename-to",
+			kind:    "file-rename",
+			wantErr: "outside allowlist",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/rename", map[string]any{
+					"root": "repos", "relFrom": "inside.txt", "relTo": "escape-dir/escaped.txt",
+				}, nil)
+			},
+		},
+		{
+			name:    "delete",
+			kind:    "file-delete",
+			wantErr: "outside allowlist",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/delete", map[string]any{
+					"root": "repos", "rel": "escape-dir/outside.txt",
+				}, nil)
+			},
+		},
+		{
+			name:    "trash-restore",
+			kind:    "file-trash-restore",
+			wantErr: "outside allowlist",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/trash/restore", map[string]any{
+					"root": "repos", "trashRel": ".jax-trash/20261203T100000Z/escape-dir/restored.txt",
+				}, nil)
+			},
+		},
+		{
+			name:    "upload",
+			kind:    "file-upload",
+			wantErr: "outside allowlist",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return uploadRequest(t, env, "repos", "escape-dir", "uploaded.txt", "mutated", nil)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, repos := newFilesEnv(t)
+			outside := filepath.Join(env.userHome, "outside")
+			outsideFile := filepath.Join(outside, "outside.txt")
+			writeRepoFile(t, outsideFile, "untouched")
+			writeRepoFile(t, filepath.Join(repos, "inside.txt"), "inside")
+			writeRepoFile(t, filepath.Join(repos, files.TrashDir, "20261203T100000Z", "escape-dir", "restored.txt"), "from-trash")
+			if err := os.Symlink(outside, filepath.Join(repos, "escape-dir")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outsideFile, filepath.Join(repos, "escape-file.txt")); err != nil {
+				t.Fatal(err)
+			}
+
+			body := tc.call(t, env)
+			assertRefusalAudit(t, env, tc.kind, body, tc.wantErr, true)
+			assertOutsideUntouched(t, outside)
+		})
+	}
+}
+
+func TestFilesWriteRoutesRejectDisabledVault(t *testing.T) {
+	cases := []struct {
+		name string
+		kind string
+		call func(t *testing.T, env *testEnv) map[string]any
+	}{
+		{
+			name: "write",
+			kind: "file-edit",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/write", map[string]any{
+					"root": "vault", "rel": "note.txt", "content": "mutated", "baseHash": shaHex("vault-untouched"),
+				}, nil)
+			},
+		},
+		{
+			name: "create",
+			kind: "file-create",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/create", map[string]any{
+					"root": "vault", "relParentDir": "", "basename": "created.txt", "kind": "file",
+				}, nil)
+			},
+		},
+		{
+			name: "rename",
+			kind: "file-rename",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/rename", map[string]any{
+					"root": "vault", "relFrom": "note.txt", "relTo": "moved.txt",
+				}, nil)
+			},
+		},
+		{
+			name: "delete",
+			kind: "file-delete",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/delete", map[string]any{
+					"root": "vault", "rel": "note.txt",
+				}, nil)
+			},
+		},
+		{
+			name: "trash-restore",
+			kind: "file-trash-restore",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return postJSON(t, env, "/api/files/trash/restore", map[string]any{
+					"root": "vault", "trashRel": ".jax-trash/20261203T100000Z/old.txt",
+				}, nil)
+			},
+		},
+		{
+			name: "upload",
+			kind: "file-upload",
+			call: func(t *testing.T, env *testEnv) map[string]any {
+				return uploadRequest(t, env, "vault", "", "uploaded.txt", "mutated", nil)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, repos := newFilesEnv(t)
+			vault := filepath.Join(env.userHome, "vault")
+			writeRepoFile(t, filepath.Join(vault, "note.txt"), "vault-untouched")
+			writeRepoFile(t, filepath.Join(vault, files.TrashDir, "20261203T100000Z", "old.txt"), "trashed")
+			writeSettingsFile(t, env.jaxosHome, `{"reposRoot": "`+repos+`", "vaultPath": "`+vault+`", "integrations": {"vault": false}}`)
+
+			body := tc.call(t, env)
+			assertRefusalAudit(t, env, tc.kind, body, "disabled", false)
+
+			if data, err := os.ReadFile(filepath.Join(vault, "note.txt")); err != nil || string(data) != "vault-untouched" {
+				t.Fatalf("vault note mutated: %q %v", data, err)
+			}
+			for _, name := range []string{"created.txt", "moved.txt", "old.txt", "uploaded.txt"} {
+				if _, err := os.Stat(filepath.Join(vault, name)); !os.IsNotExist(err) {
+					t.Fatalf("unexpected vault file %s: %v", name, err)
+				}
+			}
+		})
+	}
+}
