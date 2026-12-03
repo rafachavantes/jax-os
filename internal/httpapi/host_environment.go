@@ -124,6 +124,14 @@ func (s *Server) defaultEnvironmentDeps() host.EnvironmentDeps {
 			if !info.IsDir() {
 				return errors.New("not a directory")
 			}
+			f, err := os.Open(root)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = f.Close() }()
+			if _, err := f.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
 			return nil
 		},
 		ListPanes: func(ctx context.Context) ([]host.LivePane, error) {

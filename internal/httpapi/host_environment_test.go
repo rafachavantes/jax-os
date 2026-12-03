@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -348,5 +350,44 @@ func TestEnvironmentDBCallbacksDeadlineAndSharedFlight(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < 150*time.Millisecond || elapsed > 600*time.Millisecond {
 		t.Fatalf("slow OwnDB elapsed = %s, want ~200ms", elapsed)
+	}
+}
+
+func TestEnvironmentProjectsUnreadableRootFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permission checks")
+	}
+
+	fakeRunner := &hostFakeRunner{respond: func(cmd host.Command) (host.CommandResult, error) {
+		return host.CommandResult{}, nil
+	}}
+	env := newTestEnv(t, func(opts *Options) { opts.Runner = fakeRunner })
+	reposDir := filepath.Join(env.userHome, "repos")
+	if err := os.MkdirAll(reposDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(reposDir, 0o755) })
+	if err := os.Chmod(reposDir, 0o111); err != nil {
+		t.Fatal(err)
+	}
+
+	body := decodeBody(t, env.do(t, "GET", "/api/environment", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("body = %v", body)
+	}
+	projects := body["data"].(map[string]any)["components"].([]any)[1].(map[string]any)
+	if projects["id"] != "projects" || projects["state"] != "failed" || projects["detail"] != "root-unreadable" {
+		t.Fatalf("projects component = %v, want failed/root-unreadable", projects)
+	}
+
+	// Verify a readable empty directory passes.
+	readableEnv := newTestEnv(t, func(opts *Options) { opts.Runner = fakeRunner })
+	if err := os.MkdirAll(filepath.Join(readableEnv.userHome, "repos"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readableBody := decodeBody(t, readableEnv.do(t, "GET", "/api/environment", "", nil))
+	readableProjects := readableBody["data"].(map[string]any)["components"].([]any)[1].(map[string]any)
+	if readableProjects["id"] != "projects" || readableProjects["state"] != "healthy" {
+		t.Fatalf("readable projects component = %v, want healthy", readableProjects)
 	}
 }
