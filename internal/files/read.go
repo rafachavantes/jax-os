@@ -272,7 +272,7 @@ func ContentDisposition(filename string) (string, error) {
 			encoded.WriteByte(b)
 			continue
 		}
-		encoded.WriteString(fmt.Sprintf("%%%02X", b))
+		fmt.Fprintf(&encoded, "%%%02X", b)
 	}
 	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, fallback.String(), encoded.String()), nil
 }
