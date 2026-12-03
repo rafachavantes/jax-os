@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type runnerCall struct {
@@ -222,5 +224,48 @@ func TestSortProjectsMixedOffsets(t *testing.T) {
 	}
 	if strings.Join(order, ",") != "old,new,bad,zzz" {
 		t.Fatalf("order = %v", order)
+	}
+}
+
+func TestScanProjectsFIFODoesNotBlock(t *testing.T) {
+	root := t.TempDir()
+
+	fifoGitDir := filepath.Join(root, "fifo-git")
+	if err := os.MkdirAll(fifoGitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(fifoGitDir, ".git"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeStatus(t, fifoGitDir, statusText(""))
+
+	fifoStatusDir := filepath.Join(root, "fifo-status", ".jax-os")
+	if err := os.MkdirAll(fifoStatusDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(fifoStatusDir, "status.md"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		scan ProjectScan
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		scan, err := ScanProjects(root)
+		done <- result{scan: scan, err: err}
+	}()
+
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		if len(res.scan.Projects) != 1 || res.scan.Projects[0].Dir != "fifo-git" || res.scan.Skipped != 1 {
+			t.Fatalf("scan = %+v", res.scan)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ScanProjects stalled on FIFO")
 	}
 }

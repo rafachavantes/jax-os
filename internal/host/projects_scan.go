@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
@@ -18,32 +21,41 @@ func resolvePath(base, target string) string {
 	return filepath.Clean(filepath.Join(base, target))
 }
 
+func readBoundedRegularFile(path string, extraFlags int, cap int64) ([]byte, time.Time, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|extraFlags, 0)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
+		return nil, time.Time{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return nil, time.Time{}, errors.New("not a regular file")
+	}
+	if st.Size > cap {
+		_ = unix.Close(fd)
+		return nil, time.Time{}, errors.New("file too large")
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, cap+1))
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if int64(len(data)) > cap {
+		return nil, time.Time{}, errors.New("file too large")
+	}
+	return data, time.Unix(st.Mtim.Unix()), nil
+}
+
 // readBoundedRegular reads at most cap bytes from a regular file, failing on
 // anything larger or non-regular.
 func readBoundedRegular(path string, cap int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	if info.Size() > cap {
-		return nil, errors.New("file too large")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, cap+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > cap {
-		return nil, errors.New("file too large")
-	}
-	return data, nil
+	data, _, err := readBoundedRegularFile(path, 0, cap)
+	return data, err
 }
 
 func parseGitdirRef(content string) (string, bool) {
@@ -140,26 +152,14 @@ func readCandidateStatus(rootCanonical, checkout string) statusRead {
 	if !containedInRoot(rootCanonical, canonical) {
 		return statusRead{kind: statusFailed}
 	}
-	f, err := os.Open(canonical)
+	data, mtime, err := readBoundedRegularFile(canonical, unix.O_NOFOLLOW, statusCap)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return statusRead{kind: statusMissing}
 		}
 		return statusRead{kind: statusFailed}
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return statusRead{kind: statusFailed}
-	}
-	if !info.Mode().IsRegular() || info.Size() > statusCap {
-		return statusRead{kind: statusFailed}
-	}
-	data, err := io.ReadAll(io.LimitReader(f, statusCap+1))
-	if err != nil || int64(len(data)) > statusCap {
-		return statusRead{kind: statusFailed}
-	}
-	return statusRead{kind: statusOK, text: string(data), mtime: core.FormatTS(info.ModTime())}
+	return statusRead{kind: statusOK, text: string(data), mtime: core.FormatTS(mtime)}
 }
 
 type candidate struct {
