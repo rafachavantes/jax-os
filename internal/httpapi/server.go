@@ -1,0 +1,68 @@
+package httpapi
+
+import (
+	"net/http"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
+)
+
+// Options carries every dependency the HTTP layer needs, so handlers never
+// touch process globals and tests run fully isolated against t.TempDir().
+type Options struct {
+	DB              *db.DbHandle
+	JaxosHome       string
+	UserHome        string
+	Env             *core.EnvSnapshot
+	LookupEnv       func(string) (string, bool)
+	HTTPClient      *http.Client
+	Now             func() time.Time
+	Cores           func() int
+	Hostname        func() (string, error)
+	ClaudeConfigDir string
+	CodexHome       string
+}
+
+type Server struct {
+	opts        Options
+	ruleApplier *RuleFileApplier
+}
+
+// New applies production defaults for nil dependencies.
+func New(opts Options) *Server {
+	if opts.LookupEnv == nil {
+		opts.LookupEnv = os.LookupEnv
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Cores == nil {
+		opts.Cores = runtime.NumCPU
+	}
+	if opts.Hostname == nil {
+		opts.Hostname = os.Hostname
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = &http.Client{Timeout: 800 * time.Millisecond}
+	}
+	if opts.Env == nil {
+		opts.Env = core.PreloadEnv(opts.JaxosHome, opts.LookupEnv)
+	}
+	return &Server{opts: opts, ruleApplier: newRuleFileApplier()}
+}
+
+// Handler wires every Wave 1 route and applies the shared no-store middleware.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	return noStoreMiddleware(mux)
+}
+
+// webhookEnabled is fail-closed and must be read before taking the DbWriter
+// lock (never inside BEGIN IMMEDIATE).
+func (s *Server) webhookEnabled() bool {
+	settings, err := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
+	return err == nil && settings.Integrations.Webhook
+}

@@ -142,14 +142,14 @@ func WithVerifiedRuleApplyTx[T any](
 			return err
 		}
 		if core.SHA256Hex([]byte(docs.Global)) != expectedGlobalRev {
-			return ErrStaleRevision
+			return ErrStaleCanonicalRevision
 		}
 		exception, ok := ruleDocForSlot(docs, app)
 		if !ok {
 			return ErrRuleDocsUninitialized
 		}
 		if core.SHA256Hex([]byte(exception)) != expectedExceptionRev {
-			return ErrStaleRevision
+			return ErrStaleExceptionRevision
 		}
 		value, err := applyFn(core.Compose(exception, docs.Global))
 		if err != nil {
