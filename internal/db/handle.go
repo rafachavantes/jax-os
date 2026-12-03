@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	sqliteDriver "modernc.org/sqlite"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 // Tx is the opaque transaction handle passed to WriteTx callbacks. It never
@@ -214,4 +217,43 @@ func OpenInMemory(ctx context.Context) (*DbHandle, error) {
 		return nil, err
 	}
 	return &DbHandle{writer: writer, reader: &DbReader{writer: writer}}, nil
+}
+
+// OpenHome opens $JAXOS_HOME/jaxos.db and runs the Wave 1 coexistence-safe
+// startup hooks. AbandonInjectingAnswers is intentionally NOT called while
+// Next.js still owns live answer delivery.
+func OpenHome(ctx context.Context, jaxosHome, userHome, templatesDir string) (*DbHandle, error) {
+	if err := os.MkdirAll(jaxosHome, 0o700); err != nil {
+		return nil, err
+	}
+	h, err := OpenFile(ctx, filepath.Join(jaxosHome, "jaxos.db"))
+	if err != nil {
+		return nil, err
+	}
+	if err := ImportMutationsLog(ctx, h.Writer(), filepath.Join(jaxosHome, "mutations.log")); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	starterFn := func() (core.RuleDocs, error) {
+		if templatesDir != "" {
+			return ReadStarterRuleDocsFromDir(templatesDir)
+		}
+		return ReadEmbeddedStarterRuleDocs()
+	}
+	readSources := func() (SeedSources, error) {
+		starter, err := starterFn()
+		if err != nil {
+			return SeedSources{}, err
+		}
+		claudeRaw, codexRaw, err := ReadLegacyRuleFiles(userHome, os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("CODEX_HOME"))
+		if err != nil {
+			return SeedSources{}, err
+		}
+		return SeedSources{Starter: starter, ClaudeRaw: claudeRaw, CodexRaw: codexRaw}, nil
+	}
+	if err := SeedRuleDocsIfNeeded(ctx, h.Writer(), readSources, starterFn); err != nil {
+		_ = h.Close()
+		return nil, err
+	}
+	return h, nil
 }
