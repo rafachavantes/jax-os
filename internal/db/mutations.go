@@ -275,7 +275,7 @@ func QueryMutations(ctx context.Context, reader *DbReader, q MutationQuery) (Mut
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		raw := make([]rawMutationRow, 0, q.Limit+1)
 		for rows.Next() {
 			var r rawMutationRow
@@ -306,7 +306,7 @@ func QueryMutations(ctx context.Context, reader *DbReader, q MutationQuery) (Mut
 		if err != nil {
 			return err
 		}
-		defer kindRows.Close()
+		defer func() { _ = kindRows.Close() }()
 		for kindRows.Next() {
 			var k string
 			if err := kindRows.Scan(&k); err != nil {

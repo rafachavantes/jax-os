@@ -461,14 +461,16 @@ func TestRules(t *testing.T) {
 	if _, err := WithVerifiedRuleApplyTx(testCtx(), h.Writer(), "claude", strings.Repeat("0", 64), claudeRev, func(string) (int, error) {
 		called = true
 		return 0, nil
-	}); !errors.Is(err, ErrStaleRevision) || called {
+	}); !errors.Is(err, ErrStaleRevision) || !errors.Is(err, ErrStaleCanonicalRevision) ||
+		errors.Is(err, ErrStaleExceptionRevision) || called {
 		t.Fatalf("stale apply err = %v called = %v", err, called)
 	}
 	called = false
 	if _, err := WithVerifiedRuleApplyTx(testCtx(), h.Writer(), "claude", globalRev, strings.Repeat("0", 64), func(string) (int, error) {
 		called = true
 		return 0, nil
-	}); !errors.Is(err, ErrStaleRevision) || called {
+	}); !errors.Is(err, ErrStaleRevision) || !errors.Is(err, ErrStaleExceptionRevision) ||
+		errors.Is(err, ErrStaleCanonicalRevision) || called {
 		t.Fatalf("stale exception err = %v called = %v", err, called)
 	}
 }

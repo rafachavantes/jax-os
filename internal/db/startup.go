@@ -204,7 +204,7 @@ func AbandonInjectingAnswers(ctx context.Context, writer *DbWriter) (int, error)
 		for rows.Next() {
 			var c claim
 			if err := rows.Scan(&c.sourceEventID, &c.mutationID); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			claims = append(claims, c)
@@ -263,7 +263,7 @@ func presentRuleSlots(ctx context.Context, writer *DbWriter) (map[string]bool, e
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var slot string
 			if err := rows.Scan(&slot); err != nil {

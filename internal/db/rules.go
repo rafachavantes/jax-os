@@ -50,7 +50,7 @@ func getRuleDocsTx(ctx context.Context, tx *Tx) (core.RuleDocs, error) {
 	if err != nil {
 		return core.RuleDocs{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	bySlot := make(map[string]string)
 	for rows.Next() {
 		var slot, content string
@@ -73,7 +73,7 @@ func GetRuleDocs(ctx context.Context, reader *DbReader) (core.RuleDocs, error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		bySlot := make(map[string]string)
 		for rows.Next() {
 			var slot, content string
@@ -142,14 +142,14 @@ func WithVerifiedRuleApplyTx[T any](
 			return err
 		}
 		if core.SHA256Hex([]byte(docs.Global)) != expectedGlobalRev {
-			return ErrStaleRevision
+			return ErrStaleCanonicalRevision
 		}
 		exception, ok := ruleDocForSlot(docs, app)
 		if !ok {
 			return ErrRuleDocsUninitialized
 		}
 		if core.SHA256Hex([]byte(exception)) != expectedExceptionRev {
-			return ErrStaleRevision
+			return ErrStaleExceptionRevision
 		}
 		value, err := applyFn(core.Compose(exception, docs.Global))
 		if err != nil {

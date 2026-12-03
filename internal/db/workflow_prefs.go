@@ -179,7 +179,7 @@ func GetProjectPrefs(ctx context.Context, reader *DbReader) (map[string]ProjectP
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var project string
 			var pinned int
