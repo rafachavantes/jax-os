@@ -352,6 +352,15 @@ func TestRulesApplyValidation(t *testing.T) {
 	if rec.Code != http.StatusConflict || decodeBody(t, rec)["error"] != "settings-unreadable" {
 		t.Fatalf("unreadable = %d %v", rec.Code, rec.Body.String())
 	}
+
+	if err := os.RemoveAll(filepath.Join(env.jaxosHome, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	writeSettingsFile(t, env.jaxosHome, "{")
+	rec = env.do(t, "POST", "/api/rules/apply", body, nil)
+	if rec.Code != http.StatusConflict || decodeBody(t, rec)["error"] != "settings-malformed" {
+		t.Fatalf("malformed = %d %v", rec.Code, rec.Body.String())
+	}
 }
 
 func TestRulesApplyStaleness(t *testing.T) {
