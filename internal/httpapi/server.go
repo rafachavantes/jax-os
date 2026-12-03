@@ -74,6 +74,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/mission/status", s.handleMissionStatus)
 	mux.HandleFunc("POST /api/mission/milestone", s.handleMissionMilestone)
 	mux.HandleFunc("POST /api/mission/finish", s.handleMissionFinish)
+	mux.HandleFunc("GET /api/rules", s.handleRulesGet)
+	mux.HandleFunc("POST /api/rules/canonical", s.handleRulesCanonical)
+	mux.HandleFunc("POST /api/rules/exception", s.handleRulesException)
+	mux.HandleFunc("POST /api/rules/apply", s.handleRulesApply)
 	return noStoreMiddleware(mux)
 }
 
