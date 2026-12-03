@@ -3,11 +3,13 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"sync"
+	"time"
 
-	_ "modernc.org/sqlite"
+	sqliteDriver "modernc.org/sqlite"
 )
 
 // Tx is the opaque transaction handle passed to WriteTx callbacks. It never
@@ -140,6 +142,27 @@ func fileDSN(path, rawQuery string) string {
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: rawQuery}).String()
 }
 
+// enableWAL switches a file DB to WAL. A concurrent journal-mode switch can
+// return SQLITE_BUSY without invoking SQLite's busy handler, so retry briefly.
+func enableWAL(ctx context.Context, db *sql.DB) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL")
+		if err == nil {
+			return nil
+		}
+		var sqliteErr *sqliteDriver.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != 5 || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
 func openWriter(dsn string) (*DbWriter, error) {
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -161,7 +184,7 @@ func OpenFile(ctx context.Context, path string) (*DbHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := writer.db.ExecContext(ctx, "PRAGMA journal_mode = WAL"); err != nil {
+	if err := enableWAL(ctx, writer.db); err != nil {
 		_ = writer.db.Close()
 		return nil, err
 	}
