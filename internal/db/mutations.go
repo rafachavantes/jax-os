@@ -49,10 +49,10 @@ type MutationPage struct {
 	NextCursor *string       `json:"nextCursor"`
 }
 
-// FormatTS renders UTC RFC3339 with millisecond precision, matching JS
-// Date.prototype.toISOString().
+// FormatTS forwards to core.FormatTS so every package shares one timestamp
+// formatter without breaking the Wave 1 callers.
 func FormatTS(t time.Time) string {
-	return t.UTC().Format("2006-01-02T15:04:05.000Z")
+	return core.FormatTS(t)
 }
 
 func EncodeMutationCursor(ts string, id int64) string {
