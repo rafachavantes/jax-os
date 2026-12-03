@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -119,5 +120,61 @@ func TestGetAlertsPendingDoesNotCancelFlight(t *testing.T) {
 	done, pending := observer.Await(context.Background(), 5*time.Second)
 	if pending || done == nil {
 		t.Fatalf("flight was cancelled: pending=%v obs=%+v", pending, done)
+	}
+}
+
+func TestGetAlertsOverlapsHostAndPackageProbes(t *testing.T) {
+	hostEntered := make(chan struct{})
+	pkgEntered := make(chan struct{})
+	var pkgOnce sync.Once
+
+	hostRunner := &fakeRunner{respond: func(cmd Command) (CommandResult, error) {
+		switch cmd.Name {
+		case "df":
+			close(hostEntered)
+			select {
+			case <-pkgEntered:
+			case <-time.After(2 * time.Second):
+				return CommandResult{}, errors.New("package probe did not overlap with host probes")
+			}
+			return CommandResult{Stdout: "Filesystem Blocks Used Avail Cap Mount\n/dev/sda1 100 90 10 90% /\n"}, nil
+		case "ps":
+			return CommandResult{Stdout: "PID PPID STAT ELAPSED COMMAND\n101 1 Z 30 zombie proc\n"}, nil
+		}
+		return CommandResult{}, errors.New("unexpected")
+	}}
+
+	pkgRunner := &fakeRunner{respond: func(cmd Command) (CommandResult, error) {
+		pkgOnce.Do(func() { close(pkgEntered) })
+		select {
+		case <-hostEntered:
+		case <-time.After(2 * time.Second):
+			return CommandResult{}, errors.New("host probe did not overlap with package probe")
+		}
+		switch cmd.Name {
+		case "apt":
+			return CommandResult{Stdout: "Listing...\ncurl/stable 8.0-2 amd64 [upgradable from: 8.0-1]\n"}, nil
+		case "apt-mark":
+			return CommandResult{Stdout: ""}, nil
+		case "apt-get":
+			return CommandResult{Stdout: "Inst curl [8.0-1] (8.0-2 Debian:12/stable [amd64])\n1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"}, nil
+		case "dpkg":
+			return CommandResult{Stdout: "amd64\n"}, nil
+		}
+		return CommandResult{}, errors.New("unexpected")
+	}}
+
+	observer := NewPackageObserver(pkgRunner, func(string) (string, error) { return "/usr/bin/tool", nil }, pkgTime)
+	alerts := GetAlerts(context.Background(), hostRunner, observer, 4, func() (string, error) {
+		return "0.1 9.0 0.2 1/100 1\n", nil
+	})
+	if len(alerts) != 4 {
+		t.Fatalf("alerts = %+v, want 4", alerts)
+	}
+	wantKinds := []string{"disk", "load", "zombies", "updates"}
+	for i, want := range wantKinds {
+		if alerts[i].Kind != want {
+			t.Fatalf("alerts[%d].Kind = %q, want %q (all=%+v)", i, alerts[i].Kind, want, alerts)
+		}
 	}
 }

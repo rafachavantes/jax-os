@@ -163,7 +163,23 @@ func runHostProbes(ctx context.Context, runner CmdRunner, cores int, readLoadAvg
 // GetAlerts runs the three fast host probes alongside the shared packages
 // observation. Each probe fails independently into an explicit source alert.
 func GetAlerts(ctx context.Context, runner CmdRunner, observer *PackageObserver, cores int, readLoadAvg func() (string, error)) []Alert {
-	disk, load, zombies := runHostProbes(ctx, runner, cores, readLoadAvg)
+	var (
+		disk, load, zombies hostProbe
+		observation         *PackageObservation
+		pending             bool
+	)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		disk, load, zombies = runHostProbes(ctx, runner, cores, readLoadAvg)
+	}()
+	go func() {
+		defer wg.Done()
+		observation, pending = observer.Await(ctx, packageAlertBudget)
+	}()
+	wg.Wait()
+
 	alerts := make([]Alert, 0)
 	if disk.failed {
 		alerts = append(alerts, Alert{Kind: "source", Source: "disk", State: "failed"})
@@ -182,7 +198,6 @@ func GetAlerts(ctx context.Context, runner CmdRunner, observer *PackageObserver,
 		alerts = append(alerts, Alert{Kind: "zombies", Count: &count, Rows: zombies.rows})
 	}
 
-	observation, pending := observer.Await(ctx, packageAlertBudget)
 	if observer.DebianToolsMissing() {
 		return alerts
 	}
