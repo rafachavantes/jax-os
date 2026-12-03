@@ -59,6 +59,9 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/audit", s.handleAudit)
+	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
+	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+	mux.HandleFunc("GET /api/tmux/config", s.handleTmuxConfig)
 	return noStoreMiddleware(mux)
 }
 
