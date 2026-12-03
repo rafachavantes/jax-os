@@ -172,3 +172,89 @@ func TestIndexCacheKey(t *testing.T) {
 		t.Fatal("cleaned path should produce the same key")
 	}
 }
+
+func TestSearchByNameAggregateCapWithSingleSubdir(t *testing.T) {
+	base := t.TempDir()
+	for i := 0; i < SearchCap; i++ {
+		mustWrite(t, filepath.Join(base, "match-loose-"+itoa(i)+".txt"), "")
+	}
+	sub := filepath.Join(base, "only")
+	mustMkdir(t, sub)
+	for i := 0; i < SearchCap; i++ {
+		mustWrite(t, filepath.Join(sub, "match-sub-"+itoa(i)+".txt"), "")
+	}
+
+	got, err := SearchByName(context.Background(), Roots{Repos: base}, Scope{Kind: ScopeReposOnly}, "match")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hits) != SearchCap || !got.Truncated {
+		t.Fatalf("hits = %d truncated = %v, want %d and true", len(got.Hits), got.Truncated, SearchCap)
+	}
+}
+
+func TestWalkRootFairAggregateBudgetsForIndex(t *testing.T) {
+	base := t.TempDir()
+	for i := 0; i < 50; i++ {
+		mustWrite(t, filepath.Join(base, "loose-"+itoa(i)+".txt"), "")
+	}
+	sub := filepath.Join(base, "only")
+	mustMkdir(t, sub)
+	for i := 0; i < 50; i++ {
+		mustWrite(t, filepath.Join(sub, "sub-"+itoa(i)+".txt"), "")
+	}
+
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchAll := func(string) bool { return true }
+
+	hits, truncated, err := walkRootFair(
+		context.Background(),
+		RootRepos,
+		realBase,
+		SliceCaps{PathsCap: 50, VisitCap: 5000, TimeMs: 5000},
+		time.Now(),
+		matchAll,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 50 || !truncated {
+		t.Fatalf("paths cap: hits = %d truncated = %v, want 50 and true", len(hits), truncated)
+	}
+
+	// Aggregate visit cap: discovery visits 51 entries (50 loose + 1 subdir),
+	// leaving room for at most 9 loose visits across the root bucket and none in subdir.
+	visitHits, visitTrunc, err := walkRootFair(
+		context.Background(),
+		RootRepos,
+		realBase,
+		SliceCaps{PathsCap: 500, VisitCap: 60, TimeMs: 5000},
+		time.Now(),
+		matchAll,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(visitHits) != 9 || !visitTrunc {
+		t.Fatalf("visit cap: hits = %d truncated = %v, want 9 and true", len(visitHits), visitTrunc)
+	}
+
+	// Aggregate elapsed-time cap across slices.
+	timeHits, timeTrunc, err := walkRootFair(
+		context.Background(),
+		RootRepos,
+		realBase,
+		SliceCaps{PathsCap: 500, VisitCap: 5000, TimeMs: 10},
+		time.Now().Add(-time.Second),
+		matchAll,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(timeHits) != 0 || !timeTrunc {
+		t.Fatalf("time cap: hits = %d truncated = %v, want 0 and true", len(timeHits), timeTrunc)
+	}
+}

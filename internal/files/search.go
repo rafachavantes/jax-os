@@ -127,16 +127,16 @@ func walkRootFair(ctx context.Context, root Root, realRoot string, rootTotal Sli
 	subdirNames := []string{}
 	looseFileNames := []string{}
 	truncated := false
-	discoveryVisited := 0
+	totalVisited := 0
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		if discoveryVisited >= rootTotal.VisitCap || elapsedMS(rootBucketStart) >= rootTotal.TimeMs {
+		if totalVisited >= rootTotal.VisitCap || elapsedMS(rootBucketStart) >= rootTotal.TimeMs {
 			truncated = true
 			break
 		}
-		discoveryVisited++
+		totalVisited++
 		if entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
@@ -153,22 +153,30 @@ func walkRootFair(ctx context.Context, root Root, realRoot string, rootTotal Sli
 
 	plan := PlanSlices(subdirNames, rootTotal)
 	hits := []IndexHit{}
+	overAggregate := func(extraHits int) bool {
+		return len(hits)+extraHits >= rootTotal.PathsCap ||
+			totalVisited >= rootTotal.VisitCap ||
+			elapsedMS(rootBucketStart) >= rootTotal.TimeMs
+	}
 
 	{
 		budget := plan.RootBucket
-		visited := discoveryVisited
-		if visited >= budget.VisitCap || elapsedMS(rootBucketStart) >= budget.TimeMs {
+		sliceVisited := totalVisited
+		if sliceVisited >= budget.VisitCap || totalVisited >= rootTotal.VisitCap ||
+			elapsedMS(rootBucketStart) >= budget.TimeMs || elapsedMS(rootBucketStart) >= rootTotal.TimeMs {
 			truncated = true
 		}
 		for _, name := range looseFileNames {
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
 			}
-			if visited >= budget.VisitCap || len(hits) >= budget.PathsCap || elapsedMS(rootBucketStart) >= budget.TimeMs {
+			if sliceVisited >= budget.VisitCap || len(hits) >= budget.PathsCap ||
+				elapsedMS(rootBucketStart) >= budget.TimeMs || overAggregate(0) {
 				truncated = true
 				break
 			}
-			visited++
+			sliceVisited++
+			totalVisited++
 			if match(name) {
 				hits = append(hits, IndexHit{Root: root, Rel: name, Name: name})
 			}
@@ -176,13 +184,23 @@ func walkRootFair(ctx context.Context, root Root, realRoot string, rootTotal Sli
 	}
 
 	for _, name := range subdirNames {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if overAggregate(0) {
+			truncated = true
+			break
+		}
 		budget := plan.Subdirs[name]
 		sliceHits := []IndexHit{}
-		visited := 0
+		sliceVisited := 0
 		sliceTruncated := false
 		start := time.Now()
 		overBudget := func() bool {
-			return len(sliceHits) >= budget.PathsCap || visited >= budget.VisitCap || elapsedMS(start) >= budget.TimeMs
+			return overAggregate(len(sliceHits)) ||
+				len(sliceHits) >= budget.PathsCap ||
+				sliceVisited >= budget.VisitCap ||
+				elapsedMS(start) >= budget.TimeMs
 		}
 		childAbs := filepath.Join(realRoot, name)
 		childReal, err := filepath.EvalSymlinks(childAbs)
@@ -221,8 +239,9 @@ func walkRootFair(ctx context.Context, root Root, realRoot string, rootTotal Sli
 						sliceTruncated = true
 						return nil
 					}
-					visited++
-					if visited > budget.VisitCap {
+					sliceVisited++
+					totalVisited++
+					if sliceVisited > budget.VisitCap || totalVisited > rootTotal.VisitCap {
 						sliceTruncated = true
 						return nil
 					}
@@ -269,7 +288,7 @@ func walkRootFair(ctx context.Context, root Root, realRoot string, rootTotal Sli
 					}
 					if entry.Type().IsRegular() && match(childRel) {
 						sliceHits = append(sliceHits, IndexHit{Root: root, Rel: childRel, Name: entry.Name()})
-						if len(sliceHits) >= budget.PathsCap {
+						if len(sliceHits) >= budget.PathsCap || len(hits)+len(sliceHits) >= rootTotal.PathsCap {
 							sliceTruncated = true
 							return nil
 						}
