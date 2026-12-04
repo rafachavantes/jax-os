@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "use-intl";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useMission } from "@/lib/useMission";
@@ -152,7 +152,7 @@ function HomeCockpit() {
   const restoredRef = useRef(false);
   const scrollRef = useRef(0);
   const uiRef = useRef({ view, filter, expandedKey: expandedDir });
-  uiRef.current = { view, filter, expandedKey: expandedDir };
+  useLayoutEffect(() => { uiRef.current = { view, filter, expandedKey: expandedDir }; }, [view, filter, expandedDir]);
   useEffect(() => {
     const snapshot = readHomeSnapshot(browserSessionStorage());
     if (snapshot) {

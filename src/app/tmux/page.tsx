@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
-import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { fetchEnvelope, type Envelope, type TtydConfig } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";
 import type { Agent } from "@/types/mission";
@@ -138,8 +138,19 @@ export function targetAppliesTo(current: ValidationLifetime, response: Validatio
 
 // A new lifetime is a new query entry: no in-flight or cached result of the previous one exists
 // under it, so an explicit revalidation always issues a real request.
-export function targetQueryKey(selector: string, expected: string, token: number) {
-  return ["tmux", "target", selector, expected, token] as const;
+export function targetQueryKey(selector: string, token: number) {
+  return ["tmux", "target", selector, token] as const;
+}
+
+// A fresh mount must always validate, even when the 5s global staleTime would
+// otherwise serve a cached prior-mount result.
+export function targetQueryConfig(selector: string, token: number) {
+  return {
+    queryKey: targetQueryKey(selector, token),
+    staleTime: 0,
+    refetchOnMount: "always" as const,
+    retry: false,
+  };
 }
 
 export type TargetApplication =
@@ -208,6 +219,10 @@ function pageStateFromSearch(search: string): { view: "mosaic" | "detail"; focus
   return { view: "mosaic", focus: null, lifecycle: initialAccessLifecycle };
 }
 
+// Monotonic across mounts: every focused mount gets a distinct validation lifetime
+// even when it remounts within the same millisecond.
+let nextValidationToken = 1;
+
 function SessionsPageInner() {
   const t = useTranslations("sessions");
   const tm = useTranslations("sessions.mosaic");
@@ -230,13 +245,13 @@ function SessionsPageInner() {
   const [busy, setBusy] = useState(false);
 
   const focusRef = useRef<Focus | null>(null);
-  focusRef.current = focus;
   const expectedRef = useRef<ExpectedSessionTarget | null>(null);
-  expectedRef.current = expected;
   const lifecycleRef = useRef(lifecycle);
-  lifecycleRef.current = lifecycle;
+  useLayoutEffect(() => { focusRef.current = focus; }, [focus]);
+  useLayoutEffect(() => { expectedRef.current = expected; }, [expected]);
+  useLayoutEffect(() => { lifecycleRef.current = lifecycle; }, [lifecycle]);
   const visibleRef = useRef(visible);
-  visibleRef.current = visible;
+  useLayoutEffect(() => { visibleRef.current = visible; }, [visible]);
   const notBeforeRef = useRef(0);
   const expiryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Synchronous duplicate guard: a second click in the same tick never starts a second POST.
@@ -249,8 +264,8 @@ function SessionsPageInner() {
   // release). It is part of the request key, so those actions issue a genuinely fresh request and
   // an in-flight/cached result from a previous lifetime can never stand in for it. A failure or
   // expiry does NOT bump it: ordinary polling continues, but the reducer latches the frame off.
-  const validationRef = useRef(0);
-  const bumpValidation = () => { validationRef.current += 1; return validationRef.current; };
+  const [validationToken, setValidationToken] = useState(() => nextValidationToken++);
+  const bumpValidation = () => { setValidationToken(nextValidationToken++); };
 
   const projects = useMission<ProjectScan>("projects", 10_000, view === "mosaic");
   const hub = useMission<HubEnvelopeData>("hub", 10_000, view === "mosaic");
@@ -269,17 +284,15 @@ function SessionsPageInner() {
   });
 
   const selectorKey = focus ? selectorIdentity(focus.selector) : "";
-  const expectedKey = expected ? `${expected.target}|${expected.incarnation}` : "";
-  const validationToken = validationRef.current;
   const target = useQuery({
     // The lifetime token is part of the key: every explicit revalidation asks a NEW question
     // instead of being answered from an in-flight or cached result of the previous one.
-    queryKey: targetQueryKey(selectorKey, expectedKey, validationToken),
+    ...targetQueryConfig(selectorKey, validationToken),
     queryFn: async ({ signal }): Promise<TargetResponse> => {
       const previous = focusRef.current;
       const previousExpected = expectedRef.current;
       const lifetime: ValidationLifetime = {
-        token: validationRef.current,
+        token: validationToken,
         selector: previous ? selectorIdentity(previous.selector) : "",
         expected: previousExpected ? `${previousExpected.target}|${previousExpected.incarnation}` : "",
       };
@@ -289,7 +302,6 @@ function SessionsPageInner() {
     },
     enabled: mounted && focus !== null && visible,
     refetchInterval: TARGET_POLL_MS,
-    retry: false,
   });
 
   const clearExpiry = useCallback(() => {
@@ -362,7 +374,7 @@ function SessionsPageInner() {
     const selector = focusRef.current?.selector ?? null;
     const binding = expectedRef.current;
     const current: ValidationLifetime = {
-      token: validationRef.current,
+      token: validationToken,
       selector: selector ? selectorIdentity(selector) : "",
       expected: binding ? `${binding.target}|${binding.incarnation}` : "",
     };
@@ -383,16 +395,21 @@ function SessionsPageInner() {
       return;
     }
     setResolved(application.data);
-    if (expectedRef.current === null) setExpected(application.data.expected);
+    if (expectedRef.current === null) {
+      // Record synchronously so the next 5s poll already sends `expected`.
+      expectedRef.current = application.data.expected;
+      setExpected(application.data.expected);
+    }
     const lifecycleNow = lifecycleRef.current;
     if (lifecycleNow.pendingAttach) dispatchLifecycle({ type: "validation", roUrl: application.data.roUrl });
     if (lifecycleNow.pendingAttach || lifecycleNow.frame) armExpiry(receivedAt);
-  }, [target.data, target.dataUpdatedAt, visible, mounted, focus, armExpiry, clearExpiry]);
+  }, [target.data, target.dataUpdatedAt, visible, mounted, focus, validationToken, armExpiry, clearExpiry]);
 
   function openSelector(selector: SessionAccessSelector, origin: Focus["origin"]) {
     clearExpiry();
     setFocus({ selector, origin });
     setResolved(null);
+    expectedRef.current = null;
     setExpected(null);
     setView("detail");
     notBeforeRef.current = Date.now();
@@ -416,6 +433,7 @@ function SessionsPageInner() {
     // Leaving a selection invalidates outstanding Take/validation/expiry before anything else, so
     // an old result can never restore a frame or keep focused polling alive.
     setResolved(null);
+    expectedRef.current = null;
     setExpected(null);
     bumpToken();
     bumpValidation();

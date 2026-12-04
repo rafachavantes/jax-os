@@ -3,7 +3,7 @@ import { apiFetch } from "@/api/client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
-import { useRef, useState } from "react";
+import { useRef, useState, useLayoutEffect } from "react";
 import { fetchEnvelope } from "@/lib/api";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { RelativeTime } from "@/components/RelativeTime";
@@ -68,7 +68,7 @@ export function InventorySection() {
   const data = q.data?.ok ? q.data.data : null;
   const failed = q.isError && !data;
   const stale = q.isError && !!data;
-  sourceStale.current = stale;
+  useLayoutEffect(() => { sourceStale.current = stale; }, [stale]);
   const view = deriveInventoryView(data, { query, executor, kind });
   const selected = view.rows.find((row) => row.id === selectedId) ?? null;
   // Served reload recovery: the unresolved operation bound to the selected item.

@@ -4,7 +4,7 @@ import { apiFetch } from "@/api/client";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useTranslations } from "use-intl";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import type { Root, RepoRef, SearchScope } from "@/types/files";
 import {
   normalizeState,
@@ -126,8 +126,8 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
   const [revealRequest, setRevealRequest] = useState<RevealRequest | null>(null);
   const [lineRevealRequest, setLineRevealRequest] = useState<LineRevealRequest | null>(null);
   const depsRef = useRef({ t, qc });
-  depsRef.current = { t, qc };
-  const ctl = useRef(createFilesController({
+  useLayoutEffect(() => { depsRef.current = { t, qc }; }, [t, qc]);
+  const [ctl] = useState(() => createFilesController({
     getDeps: () => ({
       t: depsRef.current.t,
       confirm: (message) => window.confirm(message),
@@ -172,8 +172,8 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
         }
       },
     }),
-  })).current;
-  ctl.setEmit(() => bump((n) => n + 1));
+  }));
+  useLayoutEffect(() => { ctl.setEmit(() => bump((n) => n + 1)); }, [ctl]);
   const treeSnap = ctl.treeSnapshot();
   const editSnap = ctl.editSnapshot();
 

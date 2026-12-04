@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SETTINGS_QUERY_KEY } from "@/lib/settingsQuery";
 import { useLocale, useTranslations } from "use-intl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { fetchEnvelope } from "@/lib/api";
 import {
@@ -58,7 +58,7 @@ export function OpenCodeProvidersSection({
   const qc = useQueryClient();
   const tools = useToolsDraft();
   const applyRef = useRef(tools.applyServer);
-  applyRef.current = tools.applyServer;
+  useLayoutEffect(() => { applyRef.current = tools.applyServer; }, [tools.applyServer]);
   const [query, setQuery] = useState("");
   const [modelQuery, setModelQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);

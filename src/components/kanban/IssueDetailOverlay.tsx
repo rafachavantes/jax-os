@@ -88,7 +88,7 @@ export function IssueDetailOverlay({
   // increments on every keystroke so a success can only clear the exact text
   // that was sent — a newer draft typed during submission always survives.
   const revisionRef = useRef(0);
-  const sender = useRef(createCommentSender((issueId, body) => write("/api/kanban/comment", { issueId, body }))).current;
+  const [sender] = useState(() => createCommentSender((issueId, body) => write("/api/kanban/comment", { issueId, body })));
 
   const [editing, setEditing] = useState<"title" | "description" | null>(null);
   const [draft, setDraft] = useState("");
@@ -96,7 +96,7 @@ export function IssueDetailOverlay({
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [descDirty, setDescDirty] = useState(false);
   const [pendingDiscard, setPendingDiscard] = useState<"close" | "description" | null>(null);
-  const fieldInflight = useRef(new Set<string>()).current;
+  const [fieldInflight] = useState(() => new Set<string>());
 
   const detail = useQuery<DetailEnvelope>({
     queryKey: ["kanban", "issue", issueId],

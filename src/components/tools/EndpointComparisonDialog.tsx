@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, useLayoutEffect } from "react";
 import { useTranslations } from "use-intl";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";
@@ -120,7 +120,7 @@ export const EndpointComparisonDialog = forwardRef<
   const t = useTranslations("tools");
   const dialogRef = useRef<HTMLDialogElement>(null);
   const contextRef = useRef({ connection, model });
-  contextRef.current = { connection, model };
+  useLayoutEffect(() => { contextRef.current = { connection, model }; }, [connection, model]);
   const controllerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const [state, setState] = useState<RequestState>({ status: "idle", data: null, error: null, stale: false });

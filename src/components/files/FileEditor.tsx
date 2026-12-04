@@ -6,7 +6,7 @@ import type { BeforeMount, Monaco, OnMount } from "@monaco-editor/react";
 import dynamic from "next/dynamic";
 import { useLocale, useTranslations } from "use-intl";
 import { ChevronLeft } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import type { Envelope } from "@/lib/api";
 import type { FileRead, Root } from "@/types/files";
 import { tabKey, type EditPatch, type EditState } from "@/lib/filesState";
@@ -334,7 +334,7 @@ export function FileEditor({ file, onClose }: Props) {
   // Ctrl/Cmd+S: the command is registered once on mount; a ref keeps it
   // pointing at the latest save closure (file/edit change every render).
   const saveRef = useRef<() => void>(() => {});
-  saveRef.current = () => void save();
+  useLayoutEffect(() => { saveRef.current = () => void save(); });
 
   // ThemeToggle flips data-theme client-side with no event/context, so watch the
   // attribute directly and recompute the Monaco theme on flip. Observer lives on

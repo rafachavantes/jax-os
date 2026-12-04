@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "use-intl";
-import { Suspense, useEffect, useReducer, useRef } from "react";
+import { Suspense, useEffect, useReducer, useRef, useLayoutEffect } from "react";
 import { parseAuditSearch, searchHref, serializeAuditSearch } from "@/lib/cockpitUrl";
 import { fetchEnvelope, type Envelope } from "@/lib/api";
 import type { MutationPage } from "@/types/audit";
@@ -69,7 +69,7 @@ function AuditPageInner() {
 
   const display = view.identity === identity ? view : emptyAuditState(identity);
   const viewRef = useRef(display);
-  viewRef.current = display;
+  useLayoutEffect(() => { viewRef.current = display; }, [display]);
 
   function setFilters(nextKind: string, nextPreset: Preset) {
     router.replace(

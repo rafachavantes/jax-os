@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { fetchEnvelope } from "@/lib/api";
 import {
@@ -55,7 +55,7 @@ export function AgentSettingsSection({
   const qc = useQueryClient();
   const tools = useToolsDraft();
   const applyRef = useRef(tools.applyServer);
-  applyRef.current = tools.applyServer;
+  useLayoutEffect(() => { applyRef.current = tools.applyServer; }, [tools.applyServer]);
   const submitRef = useRef(false);
   const [status, setStatus] = useState<{ tone: "success" | "error" | "pending"; text: string } | null>(null);
   const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null);

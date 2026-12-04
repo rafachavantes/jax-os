@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "use-intl";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { RelativeTime } from "@/components/RelativeTime";
@@ -96,6 +96,25 @@ function errorText(t: ReturnType<typeof useTranslations>, provider: string, erro
   return `${t("errors.generic")} (${error})`;
 }
 
+type HeldProviders = Partial<Record<(typeof PROVIDERS)[number]["key"], { data: ProviderUsage; updatedAt: number }>>;
+
+// Fold every successful provider snapshot into the held map. Two identical successful
+// polls still advance updatedAt; a later failure leaves the retained success untouched.
+export function mergeHeld(prev: HeldProviders, payload: SubscriptionsPayload, now: number): HeldProviders {
+  let changed = false;
+  const next = { ...prev };
+  for (const p of PROVIDERS) {
+    const incoming = payload[p.key];
+    if (!incoming) continue;
+    const retained = retainOkMeta(prev[p.key], incoming, now);
+    if (retained.data && !retained.error) {
+      next[p.key] = { data: retained.data, updatedAt: retained.updatedAt ?? now };
+      changed = true;
+    }
+  }
+  return changed ? next : prev;
+}
+
 export function SubscriptionCards() {
   const { data: settings } = useGeneralSettings();
   const agents = settings?.ok === true ? settings.data.integrations.agents : undefined;
@@ -109,18 +128,24 @@ export function SubscriptionCards() {
   if (agents?.agy) enabledKeys.add("gemini");
   const payload = data?.ok ? data.data : undefined;
   const envelopeFailed = isError && !payload;
-  const hold = useRef<Partial<Record<(typeof PROVIDERS)[number]["key"], { data: ProviderUsage; updatedAt: number }>>>({});
+  const [hold, setHold] = useState<HeldProviders>({});
   const now = dataUpdatedAt || Date.now();
+  // Two identical successful polls must still advance the held last-success timestamp;
+  // render reads state only, the effect owns the write.
+  useEffect(() => {
+    if (!payload) return;
+    setHold((prev) => {
+      const next = mergeHeld(prev, payload, now);
+      return next === prev ? prev : next;
+    });
+  }, [data, dataUpdatedAt, now, payload]);
   return (
     <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
       {PROVIDERS.filter((p) => enabledKeys.has(p.key)).map((p) => {
         const incoming = payload?.[p.key];
         const retained = incoming
-          ? retainOkMeta(hold.current[p.key], incoming, now)
-          : { data: hold.current[p.key]?.data, error: undefined as string | undefined, updatedAt: hold.current[p.key]?.updatedAt };
-        if (retained.data && !retained.error) {
-          hold.current[p.key] = { data: retained.data, updatedAt: retained.updatedAt ?? now };
-        }
+          ? retainOkMeta(hold[p.key], incoming, now)
+          : { data: hold[p.key]?.data, error: undefined as string | undefined, updatedAt: hold[p.key]?.updatedAt };
         return (
           <ProviderCard
             key={p.key}

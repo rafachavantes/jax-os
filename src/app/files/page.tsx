@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "use-intl";
 import { Search, X } from "lucide-react";
@@ -40,7 +40,7 @@ function FilesPageInner() {
     if (phoneEditorHistoryPushed.current) { phoneEditorHistoryPushed.current = false; history.back(); }
   }
   const wsRef = useRef(ws);
-  wsRef.current = ws;
+  useLayoutEffect(() => { wsRef.current = ws; }, [ws]);
   const urlApplied = useRef(false);
   const prevActiveRef = useRef<{ root: Root; rel: string; pinned: boolean } | null>(null);
   const lastWrittenUrlRef = useRef<string | null>(null);
