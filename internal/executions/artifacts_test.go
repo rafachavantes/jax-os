@@ -71,6 +71,37 @@ func TestInspectArtifactsRejectsSymlinkedReports(t *testing.T) {
 	}
 }
 
+func TestInspectArtifactsRejectsParentSymlinkAtRunDir(t *testing.T) {
+	root, project, runID := artifactFixture(t)
+	outside := t.TempDir()
+	manifest := `{"run_id":"` + runID + `","project":"proj","repo":"` + project + `","kind":"build","role":"builder","branch":"feat/escaped"}`
+	writeFile(t, filepath.Join(outside, "manifest.json"), manifest)
+	runDir := filepath.Join(project, ".local", "runs", runID)
+	if err := os.RemoveAll(runDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, runDir); err != nil {
+		t.Fatal(err)
+	}
+	facts, internal := InspectArtifactsDetailed(context.Background(),
+		[]struct{ Destination, RunID string }{{"proj", runID}}, artifactDeps(root))
+	if facts[0].Branch != nil {
+		t.Fatalf("outside-root symlinked .local/runs/<id> must not be read, got branch %q", *facts[0].Branch)
+	}
+	if internal[ArtifactKey("proj", runID)].ManifestPath != nil {
+		t.Fatalf("expected nil ManifestPath on parent symlink escape, got %q", *internal[ArtifactKey("proj", runID)].ManifestPath)
+	}
+	foundMissing := false
+	for _, w := range facts[0].Warnings {
+		if w == "manifest-missing" {
+			foundMissing = true
+		}
+	}
+	if !foundMissing {
+		t.Fatalf("expected manifest-missing warning, got %+v", facts[0].Warnings)
+	}
+}
+
 func TestInspectArtifactsManifestMismatch(t *testing.T) {
 	root, project, runID := artifactFixture(t)
 	manifest := `{"run_id":"111111111111","project":"other","repo":"` + project + `","kind":"build","role":"builder"}`

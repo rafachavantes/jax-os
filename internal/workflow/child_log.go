@@ -15,7 +15,8 @@ import (
 const ChildLogTailBytes = 65536
 
 // ChildLogPath mirrors scripts/jaxflow_run.py's child_log_path. Both inputs are
-// validated before any join: run_id shape, repo inside the files allowlist.
+// validated before any join: run_id shape, repo inside the files allowlist, and
+// any existing ancestor directory (.local/runs/<id>) canonicalizing within repo.
 func ChildLogPath(reposRoot, repo, runID string) *string {
 	if !core.RunIDRe.MatchString(runID) {
 		return nil
@@ -23,7 +24,43 @@ func ChildLogPath(reposRoot, repo, runID string) *string {
 	if _, ok := files.RelativeWithin(reposRoot, repo); !ok {
 		return nil
 	}
-	path := filepath.Join(repo, ".local", "runs", runID, "child.log")
+	canonRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		return nil
+	}
+	current := canonRepo
+	for _, part := range []string{".local", "runs", runID} {
+		next := filepath.Join(current, part)
+		if _, err := os.Lstat(next); err != nil {
+			if os.IsNotExist(err) {
+				path := filepath.Join(canonRepo, ".local", "runs", runID, "child.log")
+				return &path
+			}
+			return nil
+		}
+		canonNext, err := filepath.EvalSymlinks(next)
+		if err != nil {
+			return nil
+		}
+		if _, ok := files.RelativeWithin(canonRepo, canonNext); !ok {
+			return nil
+		}
+		if _, ok := files.RelativeWithin(reposRoot, canonNext); !ok {
+			return nil
+		}
+		current = canonNext
+	}
+	path := filepath.Join(current, "child.log")
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if _, ok := files.RelativeWithin(canonRepo, path); !ok {
+			return nil
+		}
+	} else if !os.IsNotExist(err) {
+		return nil
+	}
 	return &path
 }
 

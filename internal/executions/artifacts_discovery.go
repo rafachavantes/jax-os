@@ -181,11 +181,16 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 			if !statusKnown {
 				uncertain = true
 			} else if statusPresent {
-				data, err := readBoundedFile(filepath.Join(candidate.abs, ".jax-os", "status.md"), 256*1024)
-				if err != nil {
+				candCanonical, err := canonicalize(candidate.abs)
+				if err != nil || !containedPath(rootCanonical, candCanonical) {
 					uncertain = true
 				} else {
-					owner = statusMDValue(candidate.dir, string(data))
+					data, _, err := readBoundedFileInside(filepath.Join(candidate.abs, ".jax-os", "status.md"), candCanonical, 256*1024, canonicalize)
+					if err != nil {
+						uncertain = true
+					} else {
+						owner = statusMDValue(candidate.dir, string(data))
+					}
 				}
 			}
 		}

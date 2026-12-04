@@ -131,7 +131,7 @@ func resolveAgainst(cwd, path string) string {
 var projectLabelRe = regexp.MustCompile(`^[\x20-\x7e]{1,64}$`)
 
 func readBoundedFile(path string, cap int64) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -157,12 +157,32 @@ func readBoundedFile(path string, cap int64) ([]byte, error) {
 	return data, nil
 }
 
-func canonicalContained(canonicalize func(string) (string, error), base, candidate string) bool {
-	value, err := canonicalize(candidate)
-	if err != nil {
-		return false
+func resolveContainedPath(canonicalize func(string) (string, error), rootCanonical, path string) (string, string, error) {
+	if canonicalize == nil {
+		canonicalize = defaultRealpath
 	}
-	return containedPath(base, value)
+	canonParent, err := canonicalize(filepath.Dir(path))
+	if err != nil || !containedPath(rootCanonical, canonParent) {
+		return "", "", errors.New("outside root")
+	}
+	resolved := filepath.Join(canonParent, filepath.Base(path))
+	canonFull, err := canonicalize(resolved)
+	if err != nil || !containedPath(rootCanonical, canonFull) {
+		return "", "", errors.New("outside root")
+	}
+	return resolved, canonFull, nil
+}
+
+func readBoundedFileInside(path, rootCanonical string, cap int64, canonicalize func(string) (string, error)) ([]byte, string, error) {
+	resolved, canonFull, err := resolveContainedPath(canonicalize, rootCanonical, path)
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := readBoundedFile(resolved, cap)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, canonFull, nil
 }
 
 func regularFileInside(path, rootCanonical string, deps ArtifactDeps) bool {
@@ -170,17 +190,18 @@ func regularFileInside(path, rootCanonical string, deps ArtifactDeps) bool {
 	if canonicalize == nil {
 		canonicalize = defaultRealpath
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	resolved, _, err := resolveContainedPath(canonicalize, rootCanonical, path)
 	if err != nil {
 		return false
 	}
-	file := os.NewFile(uintptr(fd), path)
-	defer func() { _ = file.Close() }()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+	fd, err := unix.Open(resolved, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
 		return false
 	}
-	return canonicalContained(canonicalize, rootCanonical, path)
+	file := os.NewFile(uintptr(fd), resolved)
+	defer func() { _ = file.Close() }()
+	var st unix.Stat_t
+	return unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG
 }
 
 type manifest struct {

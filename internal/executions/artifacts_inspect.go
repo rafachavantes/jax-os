@@ -37,8 +37,10 @@ func inspectOne(ctx context.Context, destination, runID string, roots map[string
 	root := candidates[0]
 	warnings := make([]string, 0)
 	manifestPath := filepath.Join(root.Abs, ".local", "runs", runID, "manifest.json")
+	var manifestCanonical string
 	var parsed *manifest
-	if raw, err := readBoundedFile(manifestPath, 64*1024); err == nil {
+	if raw, canon, err := readBoundedFileInside(manifestPath, _rootCanonical, 64*1024, canonicalize); err == nil && containedPath(reposCanonical, canon) {
+		manifestCanonical = canon
 		parsed = parseManifest(string(raw))
 		if parsed != nil && parsed.RunID == runID && parsed.Project == destination {
 			repoCanonical, err := canonicalize(parsed.Repo)
@@ -122,7 +124,7 @@ func inspectOne(ctx context.Context, destination, runID string, roots map[string
 	}
 	internal := ExecutionArtifactInternal{}
 	if parsed != nil {
-		internal.ManifestPath = &manifestPath
+		internal.ManifestPath = &manifestCanonical
 		internal.Repo = &_rootCanonical
 	}
 	return facts, internal

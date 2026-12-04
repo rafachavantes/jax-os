@@ -99,6 +99,26 @@ func TestChildLogPathValidation(t *testing.T) {
 	}
 }
 
+func TestChildLogPathRejectsParentSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	runID := "0123456789ab"
+	if err := os.WriteFile(filepath.Join(outside, "child.log"), []byte(`{"type":"text","part":{"text":"secret"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runsDir := filepath.Join(repo, ".local", "runs")
+	if err := os.MkdirAll(runsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(runsDir, runID)); err != nil {
+		t.Fatal(err)
+	}
+	if got := ChildLogPath(root, repo, runID); got != nil {
+		t.Fatalf("parent symlink at .local/runs/<id> escaping root must be rejected, got %q", *got)
+	}
+}
+
 func TestReadChildLogTailRejectsSymlinkAndTails(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.log")
