@@ -7,7 +7,7 @@ import type { ConnectionChoice, EditorRevision } from "@/lib/agent-settings";
 import { classifyWrite, postJson, writeKindText } from "./ToolsDraftProvider";
 import { BTN, FIELD, GHOST } from "./ui";
 import { ModalDialog } from "../ModalDialog";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 const ADAPTERS = ["xai", "openrouter", "openai-compatible"] as const;
 const CONNECTION_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;

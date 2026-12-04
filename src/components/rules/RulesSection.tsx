@@ -16,7 +16,7 @@ import {
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import type { RulesData } from "@/types/tools"; // type-only
 import { RuleDiffModal } from "./RuleDiffModal";
-import css from "./rules.module.css";
+import { ruleStyles as css } from "./ruleStyles";
 
 // rules-namespace guidance for the shared classified write outcome
 function ruleWriteText(t: Translator, outcome: WriteOutcome): string {
@@ -212,6 +212,10 @@ export function RulesSection() {
     setPreview((p) => previewAfterAgents(p, agents));
   }, [slot, agents]);
 
+  const ruleWriteMutation = useMutation({
+    mutationFn: ({ url, body }: { url: string; body: unknown }) => write(url, body),
+  });
+
   const data = q.data?.ok ? q.data.data : null;
   const failed = q.isError && !data;
 
@@ -282,10 +286,6 @@ export function RulesSection() {
       return { ...prev, [slot]: { ...current, text } };
     });
   }
-
-  const ruleWriteMutation = useMutation({
-    mutationFn: ({ url, body }: { url: string; body: unknown }) => write(url, body),
-  });
 
   async function saveSource() {
     const d = drafts[slot];
@@ -537,7 +537,7 @@ export function RulesSection() {
               <article key={app} className={`${css.card} ${css.destination}`}>
                 <div className={css.destTitle}>
                   <h3>{t(`apps.${app}`)}</h3>
-                  <span className={`${css.tag} ${tagClass === "tag" ? "" : css[tagClass]}`}>
+                  <span className={css[tagClass]}>
                     {t(`status.${info.status}`)}
                   </span>
                 </div>

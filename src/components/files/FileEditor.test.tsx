@@ -159,7 +159,7 @@ describe("FileEditor query wiring and the removed confirm", () => {
     expect(harness.queryOpts).toMatchObject({ refetchInterval: 5000, enabled: true });
     renderToStaticMarkup(createElement(FileEditor, { file: null })); // render()'s own param type excludes null
     expect(harness.queryOpts).toMatchObject({ enabled: false });
-    const source = readFileSync(new URL("./FileEditor.tsx", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../../features/files/FileEditor.tsx", import.meta.url), "utf8");
     expect(source).not.toContain("window.confirm");
   });
 });

@@ -34,6 +34,12 @@ describe("SettingsPage tabs", () => {
     }
   });
 
+  it("keeps the tab strip horizontally scrollable at narrow widths", () => {
+    const html = renderToStaticMarkup(createElement(SettingsPage));
+    expect(html).toContain("overflow-x-auto");
+    expect(html).toContain("min-[601px]:gap-[26px]");
+  });
+
   it("renders a general tab button first, before agents", () => {
     const html = renderToStaticMarkup(createElement(SettingsPage));
     const generalIdx = html.indexOf('id="tools-tab-general"');

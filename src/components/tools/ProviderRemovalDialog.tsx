@@ -3,7 +3,7 @@
 import { useTranslations } from "use-intl";
 import { GHOST } from "./ui";
 import { ModalDialog } from "../ModalDialog";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 const BTN =
   "rounded-md bg-danger px-3 py-1.5 text-[12.5px] font-medium text-on-brand hover:bg-danger/90 disabled:opacity-60";

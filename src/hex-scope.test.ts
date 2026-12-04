@@ -3,11 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const SRC_ROOT = fileURLToPath(new URL(".", import.meta.url));
 
-const HEX_RE = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F])/;
-const FN_DECL_RE = /function\s+(\w+)\s*\(/;
+const HEX_RE = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F])/g;
 
 // Paths this rule does not govern:
 // - styles/ds/**: the token DEFINITIONS themselves, not a consumer of them.
@@ -19,21 +19,11 @@ function isExcludedPath(relPath: string): boolean {
   return relPath.startsWith("styles/ds/") || /\.test\.tsx?$/.test(relPath);
 }
 
-// Two documented single-line exceptions (AGENTS.md): --body-ink's two theme values, and
-// FileEditor.tsx's resolveHex() "#000000" fallback -- the one sanctioned Monaco chrome
-// color-conversion path. `fnName` is the innermost enclosing `function NAME(` at that line,
-// tracked by findUnscopedHex below -- narrows the FileEditor exception to resolveHex() itself,
-// never any future unrelated "#000000" return elsewhere in the same file (cold review F3).
-function isExcludedLine(relPath: string, line: string, fnName = ""): boolean {
-  if (relPath === "app/globals.css" && line.includes("--body-ink:")) return true;
-  if (
-    relPath === "components/files/FileEditor.tsx" &&
-    fnName === "resolveHex" &&
-    /return "#000000"/.test(line)
-  ) {
-    return true;
-  }
-  return false;
+// Documented globals.css exception (AGENTS.md): --body-ink's two theme values.
+// monacoTheme's resolveHex() "#000000" fallback is exempted by exact AST string-literal
+// character offset spans below (never by line), so trailing hex on the same line is caught.
+function isExcludedLine(relPath: string, line: string): boolean {
+  return relPath === "app/globals.css" && line.includes("--body-ink:");
 }
 
 function listSourceFiles(root: string): string[] {
@@ -42,18 +32,60 @@ function listSourceFiles(root: string): string[] {
     .filter((p) => statSync(`${root}/${p}`).isFile());
 }
 
+// Exact [start, end] character offset spans of `return "#000000"` string literals inside
+// `function resolveHex(...) { ... }`, parsed by the real TypeScript AST — immune to braces
+// inside strings/comments, never bleeding past the literal itself, and never exempting
+// nested functions or trailing declarations on the same line.
+function resolveHexFallbackSpans(content: string, fileName: string): { start: number; end: number }[] {
+  const kind = fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true, kind);
+  const spans: { start: number; end: number }[] = [];
+  const collectReturns = (node: ts.Node) => {
+    if (ts.isFunctionLike(node)) return;
+    if (
+      ts.isReturnStatement(node) &&
+      node.expression &&
+      ts.isStringLiteral(node.expression) &&
+      node.expression.text === "#000000"
+    ) {
+      spans.push({ start: node.expression.getStart(source), end: node.expression.getEnd() });
+    }
+    ts.forEachChild(node, collectReturns);
+  };
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "resolveHex" && node.body) {
+      ts.forEachChild(node.body, collectReturns);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return spans;
+}
+
 function findUnscopedHex(root: string): string[] {
   const violations: string[] = [];
   for (const rel of listSourceFiles(root)) {
     if (isExcludedPath(rel)) continue;
     const content = readFileSync(`${root}/${rel}`, "utf-8");
-    let currentFn = "";
-    content.split("\n").forEach((line, i) => {
-      const fnMatch = line.match(FN_DECL_RE);
-      if (fnMatch) currentFn = fnMatch[1];
-      if (isExcludedLine(rel, line, currentFn)) return;
-      if (HEX_RE.test(line)) violations.push(`${rel}:${i + 1}`);
-    });
+    const exemptSpans = rel === "features/files/monacoTheme.ts" ? resolveHexFallbackSpans(content, rel) : [];
+    let lineStart = 0;
+    const lines = content.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const lineNo = i + 1;
+      if (!isExcludedLine(rel, line)) {
+        for (const match of line.matchAll(HEX_RE)) {
+          const matchStart = lineStart + (match.index ?? 0);
+          const matchEnd = matchStart + match[0].length;
+          const exempt = exemptSpans.some((span) => matchStart >= span.start && matchEnd <= span.end);
+          if (!exempt) {
+            violations.push(`${rel}:${lineNo}`);
+            break;
+          }
+        }
+      }
+      lineStart += line.length + 1;
+    }
   }
   return violations;
 }
@@ -72,10 +104,17 @@ describe("no unscoped raw hex in src/", () => {
     expect(isExcludedLine("app/globals.css", "  --something-else: #123456;")).toBe(false);
   });
 
-  it("FileEditor.tsx's resolveHex() fallback is excluded only inside resolveHex() itself; the identical line text under another function name is not", () => {
-    expect(isExcludedLine("components/files/FileEditor.tsx", '  return "#000000";', "resolveHex")).toBe(true);
-    expect(isExcludedLine("components/files/FileEditor.tsx", '  return "#000000";', "otherFn")).toBe(false);
-    expect(isExcludedLine("components/files/FileEditor.tsx", '  const x = "#abcdef";', "resolveHex")).toBe(false);
+  it("resolveHexFallbackSpans captures only the exact \"#000000\" return literal inside resolveHex()", () => {
+    const src = [
+      "function resolveHex(varName: string): string {",
+      '  const x = "#abcdef";',
+      '  return "#000000";',
+      "}",
+      'function other(): string { return "#000000"; }',
+    ].join("\n");
+    const spans = resolveHexFallbackSpans(src, "features/files/monacoTheme.ts");
+    expect(spans).toHaveLength(1);
+    expect(src.slice(spans[0].start, spans[0].end)).toBe('"#000000"');
   });
 
   it("a *.test.ts(x) fixture file is excluded by path", () => {
@@ -93,24 +132,40 @@ describe("no unscoped raw hex in src/", () => {
     }
   });
 
-  it("findUnscopedHex exempts only the resolveHex() fallback in a FileEditor.tsx-shaped fixture, not a later unrelated return (cold review F3)", () => {
+  it("findUnscopedHex exempts only the resolveHex() return literal in a monacoTheme-shaped fixture, even with braces inside strings and a later arrow return (cold review F3)", () => {
     const dir = mkdtempSync(join(tmpdir(), "hex-scope-fixture-"));
     try {
-      mkdirSync(join(dir, "components", "files"), { recursive: true });
+      mkdirSync(join(dir, "features", "files"), { recursive: true });
       writeFileSync(
-        join(dir, "components", "files", "FileEditor.tsx"),
+        join(dir, "features", "files", "monacoTheme.ts"),
         [
           "function resolveHex(varName: string): string {",
+          '  const x = "{";',
           '  if (typeof document === "undefined") return "#000000";',
           "  return String(varName);",
           "}",
+          'const leak = () => { return "#000000"; };',
           "",
           "function otherFn(): string {",
-          '  return "#111111";',
+          '  return "#000000";',
           "}",
         ].join("\n"),
       );
-      expect(findUnscopedHex(dir)).toEqual(["components/files/FileEditor.tsx:7"]);
+      expect(findUnscopedHex(dir)).toEqual(["features/files/monacoTheme.ts:6", "features/files/monacoTheme.ts:9"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("findUnscopedHex reports a trailing hex leak on the same line after resolveHex() closes (cold review F5)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hex-scope-fixture-"));
+    try {
+      mkdirSync(join(dir, "features", "files"), { recursive: true });
+      writeFileSync(
+        join(dir, "features", "files", "monacoTheme.ts"),
+        'function resolveHex(varName: string): string { return "#000000"; } const leak = "#123456";\n',
+      );
+      expect(findUnscopedHex(dir)).toEqual(["features/files/monacoTheme.ts:1"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

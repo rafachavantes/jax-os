@@ -33,7 +33,7 @@ describe("InventoryReconcileDialog", () => {
     expect(html).toContain("reconcileConfirm");
     expect(html).toContain('type="checkbox"');
     expect(html).toContain("cancel");
-    expect(html).toMatch(/primaryButton[^>]*disabled/);
+    expect(html).toMatch(/primaryButton[^>]*\sdisabled(?:="")?(?=[\s>])/);
   });
 
   it("shows a refused reconciliation error in an accessible live region", () => {
@@ -72,8 +72,8 @@ describe("InventoryReconcileDialog", () => {
         onCancel: () => {},
       }),
     );
-    expect(fresh).toMatch(/primaryButton(?![^>]*disabled)[^>]*>reconcile</);
-    expect(html).toMatch(/primaryButton[^>]*disabled/);
-    expect(html.match(/<button[^>]*compareButton[^>]*>cancel<\/button>/)?.[0]).not.toMatch(/\bdisabled\b/);
+    expect(fresh).toMatch(/primaryButton(?![^>]*\sdisabled(?:="")?(?=[\s>]))[^>]*>reconcile</);
+    expect(html).toMatch(/primaryButton[^>]*\sdisabled(?:="")?(?=[\s>])/);
+    expect(html.match(/<button[^>]*compareButton[^>]*>cancel<\/button>/)?.[0]).not.toMatch(/\sdisabled(?:="")?(?=[\s>])/);
   });
 });

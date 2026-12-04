@@ -211,7 +211,7 @@ describe("FileTree", () => {
   });
 
   it("no longer imports the combined useFilesWorkspace hook (spec §3 — must use the narrow tree hook)", () => {
-    const src = readFileSync(fileURLToPath(new URL("./FileTree.tsx", import.meta.url)), "utf8");
+    const src = readFileSync(fileURLToPath(new URL("../../features/files/FileTree.tsx", import.meta.url)), "utf8");
     expect(src).not.toMatch(/\buseFilesWorkspace\b/);
     expect(src).toContain("useFilesTreeWorkspace");
   });
@@ -461,7 +461,7 @@ describe("FileTree — 'all' scope renders a flat repo+vault picker, not the tre
     expect(html).not.toContain('role="tree"');
   });
   it("wires rows to ws.setScope and fetches via the RepoSwitcher/ScopeChip query key", () => {
-    const src = readFileSync(fileURLToPath(new URL("./FileTree.tsx", import.meta.url)), "utf8");
+    const src = readFileSync(fileURLToPath(new URL("../../features/files/FileTree.tsx", import.meta.url)), "utf8");
     expect(src).toContain('queryKey: ["files", "repoNames"]');
     expect(src).toContain('ws.setScope({ kind: "repo", name })');
     expect(src).toContain('ws.setScope({ kind: "vault" })');

@@ -5,7 +5,7 @@ import { useTranslations } from "use-intl";
 import { useGeneralSettings, useUpdateGeneralSettingsMutation, type GeneralSettings } from "../../lib/settingsQuery";
 import { Switch } from "../Switch";
 import { SourceWarning } from "../mission/SourceWarning";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 // Same shape as server/settings.ts's defaultSettings() — kept local (not imported) so this
 // client component never pulls in the node:fs-touching server module (F1: settings-malformed

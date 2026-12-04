@@ -7,7 +7,7 @@ import { validateModelInput, type EditorRevision, type ModelChoice } from "@/lib
 import { classifyWrite, postJson, writeKindText } from "./ToolsDraftProvider";
 import { BTN, FIELD, GHOST } from "./ui";
 import { ModalDialog } from "../ModalDialog";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 export function resolveEffortSource(
   editing: boolean,

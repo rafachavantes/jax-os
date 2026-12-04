@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslations } from "use-intl";
 import { diffLines } from "@/lib/rulesDiff";
 import { ModalDialog } from "../ModalDialog";
-import css from "./rules.module.css";
+import { ruleStyles as css } from "./ruleStyles";
 
 export function RuleDiffModal({
   appLabel,

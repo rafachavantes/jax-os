@@ -11,7 +11,7 @@ import { deriveInventoryView, labelKey, stageKey } from "@/lib/tools";
 import type { InventoryChange, InventoryData, InventoryExecutor, InventoryItem, InventoryKind, InventoryPreview } from "@/types/tools"; // type-only
 import { InventoryActionDialog } from "./InventoryActionDialog";
 import { InventoryReconcileDialog } from "./InventoryReconcileDialog";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 type PostResult<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; effect?: string };
 
@@ -307,7 +307,7 @@ export function InventorySection() {
               type="button"
               aria-pressed={row.id === selectedId}
               onClick={() => setSelectedId(row.id)}
-              className={`${css.invRow}${row.id === selectedId ? ` ${css.invRowSelected}` : ""}`}
+              className={row.id === selectedId ? css.invRowSelected : css.invRow}
             >
               <span>
                 <strong>{row.name}</strong>

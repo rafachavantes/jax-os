@@ -25,7 +25,7 @@ import { agentsOf, useGeneralSettings, SETTINGS_QUERY_KEY, type Agents } from "@
 import { OpenRouterRouting } from "./OpenRouterRouting";
 import { classifyWrite, postJson, useToolsDraft, writeKindText } from "./ToolsDraftProvider";
 import { BTN, GHOST } from "./ui";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 type Payload = {
   editor_revision?: EditorRevision;
@@ -280,7 +280,7 @@ function ProfileCard({
           </h3>
           <p>{name === "default" ? t("profileDefaultHint") : t("profileFallbackHint")}</p>
         </div>
-        <span className={`${css.tag} ${name === "default" ? css.brand : ""}`}>
+        <span className={name === "default" ? css.tagBrand : css.tag}>
           {name === "default" ? t("profilePrimary") : t("profileAlternative")}
         </span>
       </div>

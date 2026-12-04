@@ -299,6 +299,30 @@ describe("Agents tab follows the agent switches", () => {
     expect(html).toContain(pt.tools.reviewersNone);
     expect(html).not.toContain("Modelo do revisor");
   });
+
+  it("renders the default builder brand badge and top-only card border without conflicting color utilities", () => {
+    const html = render(api(), "pt-BR", A(true, true, true));
+    const primaryBadge = html.match(new RegExp(`<span class="([^"]+)">${pt.tools.profilePrimary}</span>`));
+    const fallbackBadge = html.match(new RegExp(`<span class="([^"]+)">${pt.tools.profileAlternative}</span>`));
+    expect(primaryBadge).not.toBeNull();
+    expect(fallbackBadge).not.toBeNull();
+    const primaryTokens = primaryBadge![1].split(/\s+/);
+    const fallbackTokens = fallbackBadge![1].split(/\s+/);
+    expect(primaryTokens).toContain("bg-brand-soft");
+    expect(primaryTokens).toContain("border-brand-soft-border");
+    expect(primaryTokens).toContain("text-brand");
+    expect(primaryTokens).not.toContain("border-line");
+    expect(primaryTokens).not.toContain("text-muted");
+    expect(fallbackTokens).toContain("border-line");
+    expect(fallbackTokens).toContain("text-muted");
+    expect(fallbackTokens).not.toContain("bg-brand-soft");
+    expect(fallbackTokens).not.toContain("text-brand");
+    const builderCard = html.match(/<article class="([^"]*builderCard[^"]*)"/);
+    expect(builderCard).not.toBeNull();
+    const cardTokens = builderCard![1].split(/\s+/);
+    expect(cardTokens).toContain("border-t-line-strong");
+    expect(cardTokens).not.toContain("border-line-strong");
+  });
 });
 
 describe("classifyWrite outcome classification", () => {

@@ -231,6 +231,24 @@ describe("OpenCodeProvidersSection", () => {
     expect(html).toContain("modelEffort: modelEffortUnknown");
     expect(html).not.toContain("modelEffort: effortDefault");
   });
+
+  it("renders mutually exclusive row surface/border classes for selected vs unselected provider rows", () => {
+    const html = render([connection({ id: "alpha" }), connection({ id: "beta" })]);
+    const selectedMatch = html.match(/aria-pressed="true" class="([^"]+)"/);
+    const unselectedMatch = html.match(/aria-pressed="false" class="([^"]+)"/);
+    expect(selectedMatch).not.toBeNull();
+    expect(unselectedMatch).not.toBeNull();
+    const selectedTokens = selectedMatch![1].split(/\s+/);
+    const unselectedTokens = unselectedMatch![1].split(/\s+/);
+    expect(selectedTokens).toContain("bg-surface-2");
+    expect(selectedTokens).toContain("border-line");
+    expect(selectedTokens).not.toContain("bg-transparent");
+    expect(selectedTokens).not.toContain("border-transparent");
+    expect(unselectedTokens).toContain("bg-transparent");
+    expect(unselectedTokens).toContain("border-transparent");
+    expect(unselectedTokens).not.toContain("bg-surface-2");
+    expect(unselectedTokens).not.toContain("border-line");
+  });
 });
 
 function button(html: string, label: string): string {

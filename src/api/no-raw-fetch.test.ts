@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const SRC_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-const SCANNED_DIRS = ["app", "components", "lib", "spa"];
+const SCANNED_DIRS = ["app", "components", "lib", "spa", "features"];
 const EXCLUDED_DIRS = ["app/api"];
 
 function isExcludedPath(relPath: string): boolean {
