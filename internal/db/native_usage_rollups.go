@@ -5,17 +5,19 @@ import (
 	"database/sql"
 )
 
-const usageCanonicalPredicate = `(i.harness <> 'opencode' OR i.projection = 'v2' OR NOT EXISTS (
+const usageHasOpenCodeV2 = `(EXISTS (
   SELECT 1 FROM native_usage_items v2
    WHERE v2.harness = 'opencode' AND v2.projection = 'v2' AND v2.session_id = i.session_id
+) OR EXISTS (
+  SELECT 1 FROM native_usage_session_facts sf
+   WHERE sf.harness = 'opencode' AND sf.session_id = i.session_id AND sf.projection = 'v2'
 ))`
+
+const usageCanonicalPredicate = `(i.harness <> 'opencode' OR i.projection = 'v2' OR NOT ` + usageHasOpenCodeV2 + `)`
 
 const usageV1GapPredicate = `(i.harness = 'opencode' AND i.projection = 'v1'
   AND substr(i.item_id, -3) = '|v1'
-  AND EXISTS (
-    SELECT 1 FROM native_usage_items v2
-     WHERE v2.harness = 'opencode' AND v2.projection = 'v2' AND v2.session_id = i.session_id
-  )
+  AND ` + usageHasOpenCodeV2 + `
   AND NOT EXISTS (
     SELECT 1 FROM native_usage_items mirror
      WHERE mirror.harness = 'opencode' AND mirror.projection = 'v2'

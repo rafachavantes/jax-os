@@ -395,3 +395,53 @@ func TestRecomputeCanonicalizesOpenCodeV2OverV1(t *testing.T) {
 		t.Fatalf("gaps = %d", gaps)
 	}
 }
+
+func TestPruneDoesNotResurrectOpenCodeV1WhenV2Pruned(t *testing.T) {
+	handle := openMemory(t)
+	oldV2 := baseItem("opencode", "ses-mixed|old|v2", "ses-mixed", "2026-08-01", 100, 20)
+	oldV2.Agent = "OpenCode"
+	oldV2.Projection = ptrOf("v2")
+	oldV2.Ts = usageNow - 109*86400
+	oldV2.UpdatedTs = oldV2.Ts
+
+	newV1 := baseItem("opencode", "ses-mixed|new|v1", "ses-mixed", "2026-11-17", 50, 10)
+	newV1.Agent = "OpenCode"
+	newV1.Projection = ptrOf("v1")
+	newV1.Ts = usageNow - 86400
+	newV1.UpdatedTs = newV1.Ts
+
+	mustInsertItem(t, handle, oldV2)
+	mustInsertItem(t, handle, newV1)
+	recomputeAll(t, handle)
+
+	deleted, err := PruneNativeUsage(usageCtx(), handle.Writer(), usageNow)
+	if err != nil || deleted != 1 {
+		t.Fatalf("prune deleted = %d err = %v", deleted, err)
+	}
+	var retainedV2Facts int
+	if err := handle.Writer().WriteTx(usageCtx(), func(tx *Tx) error {
+		return tx.QueryRowContext(usageCtx(),
+			`SELECT COUNT(*) FROM native_usage_session_facts
+			  WHERE harness = 'opencode' AND session_id = 'ses-mixed' AND projection = 'v2'`).Scan(&retainedV2Facts)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if retainedV2Facts != 1 {
+		t.Fatalf("retained v2 session facts = %d want 1", retainedV2Facts)
+	}
+
+	if err := RefreshUsageRollups(usageCtx(), handle.Writer(), usageNow); err != nil {
+		t.Fatal(err)
+	}
+	recent := querySnapshot(t, handle, UsageQueryParams{Range: 30})
+	if recent.TotalTokens != 0 {
+		t.Fatalf("v1 resurrected in recent totals: %+v", recent)
+	}
+	if recent.ExcludedV1Items != 1 || recent.MixedProjectionSessions != 1 {
+		t.Fatalf("v1 gap diagnostics = items:%d sessions:%d want 1/1", recent.ExcludedV1Items, recent.MixedProjectionSessions)
+	}
+	frozen := querySnapshot(t, handle, UsageQueryParams{From: ptrOf("2026-08-01"), To: ptrOf("2026-08-05")})
+	if frozen.TotalTokens != 120 {
+		t.Fatalf("frozen v2 total = %d want 120", frozen.TotalTokens)
+	}
+}
