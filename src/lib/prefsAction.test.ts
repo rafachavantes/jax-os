@@ -59,9 +59,9 @@ describe("postPrefsPatch (item 2, no jsdom)", () => {
 });
 
 // --- Wave 4B Task 3: race-proof prefs reconciliation -------------------------------
-import { MutationObserver } from "@tanstack/react-query";
+import { MutationCache, MutationObserver } from "@tanstack/react-query";
 import {
-  beginHubFetch, prefsMutationOptions, reconcileHubEnvelope,
+  beginHubFetch, prefsMutationOptions, reconcileHubEnvelope, wrapPrefsMutation,
 } from "./prefsAction";
 
 function deferredProjectPrefs() {
@@ -383,5 +383,104 @@ describe("prefsAction reconciliation (Wave 4B Task 3)", () => {
     expect(serverState).toEqual({ pinned: false, hiddenAt: null });
     expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
       .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+  });
+
+  it("reserves FIFO slot synchronously in wrapped mutate BEFORE async MutationCache.onMutate runs (F1)", async () => {
+    let releaseCacheOnMutate!: () => void;
+    const cacheOnMutateGate = new Promise<void>((resolve) => {
+      releaseCacheOnMutate = resolve;
+    });
+    const client = new QueryClient({
+      mutationCache: new MutationCache({
+        onMutate: async () => {
+          await cacheOnMutateGate;
+        },
+      }),
+    });
+    client.setQueryData(HUB_QUERY_KEY, hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+
+    const first = deferredProjectPrefs();
+    const second = deferredProjectPrefs();
+    const postedOrder: unknown[] = [];
+    let serverState: ProjectPrefs = { pinned: false, hiddenAt: null };
+    const post = vi.fn((_url: string, body: unknown) => {
+      postedOrder.push(body);
+      const patch = body as { pinned?: boolean };
+      if (patch.pinned !== undefined) {
+        serverState = { ...serverState, pinned: patch.pinned };
+      }
+      return postedOrder.length === 1 ? first.promise : second.promise;
+    });
+
+    const obs = observer(client, "p1", post);
+    const wrapped = wrapPrefsMutation(client, "p1", {
+      mutate: (patch, opts?) => {
+        void obs.mutate(patch, opts).catch(() => undefined);
+      },
+      mutateAsync: (patch, opts?) => obs.mutate(patch, opts),
+    });
+
+    // Write 1 enters via wrapped mutate and pauses inside async MutationCache.onMutate
+    wrapped.mutate({ pinned: true });
+    // Before MutationCache.onMutate resolves, Write 2 enters via postPrefsPatch
+    const p2 = postPrefsPatch(client, "p1", { pinned: false }, post);
+
+    // Flush microtasks: Write 2 MUST wait behind Write 1's pre-reserved slot
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postedOrder).toHaveLength(0);
+
+    // Resolve MutationCache.onMutate -> Write 1 POSTs FIRST
+    releaseCacheOnMutate();
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(1));
+    expect(postedOrder[0]).toEqual({ project: "p1", pinned: true });
+
+    // Write 2 must STILL wait until Write 1 settles
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postedOrder).toHaveLength(1);
+    expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
+      .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+
+    // Settle Write 1 -> Write 2 POSTs SECOND
+    first.resolve({ ok: true, data: { pinned: true, hiddenAt: null } });
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(2));
+    expect(postedOrder).toEqual([
+      { project: "p1", pinned: true },
+      { project: "p1", pinned: false },
+    ]);
+
+    second.resolve({ ok: true, data: { pinned: false, hiddenAt: null } });
+    await p2;
+    // Write 2 wins on BOTH the server and the hub cache
+    expect(serverState).toEqual({ pinned: false, hiddenAt: null });
+    expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
+      .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+  });
+
+  it("releases pre-reserved slot if MutationCache.onMutate rejects so later writes never deadlock (F1)", async () => {
+    const client = new QueryClient({
+      mutationCache: new MutationCache({
+        onMutate: async () => {
+          throw new Error("cache hook failed");
+        },
+      }),
+    });
+    client.setQueryData(HUB_QUERY_KEY, hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+
+    const post = vi.fn(async () => ({ ok: true as const, data: { pinned: true, hiddenAt: null } }));
+    const obs = observer(client, "p1", post);
+    const wrapped = wrapPrefsMutation(client, "p1", {
+      mutate: (patch, opts?) => {
+        void obs.mutate(patch, opts).catch(() => undefined);
+      },
+      mutateAsync: (patch, opts?) => obs.mutate(patch, opts),
+    });
+
+    await expect(wrapped.mutateAsync({ hidden: true })).rejects.toThrow("cache hook failed");
+    const res = await postPrefsPatch(client, "p1", { pinned: true }, post);
+    expect(res).toEqual({ ok: true, data: { pinned: true, hiddenAt: null } });
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });

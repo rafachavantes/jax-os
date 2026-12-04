@@ -1,6 +1,7 @@
 import {
   useMutation,
   useQueryClient,
+  type MutateOptions,
   type QueryClient,
   type UseMutationOptions,
 } from "@tanstack/react-query";
@@ -32,7 +33,38 @@ export type DirSlot = {
 };
 
 const states = new WeakMap<QueryClient, PrefsState>();
+const submittedSlots = new WeakMap<PrefsPatch, DirSlot>();
 const executionSlots = new WeakMap<object, DirSlot>();
+
+function tagPatchWithSlot(
+  queryClient: QueryClient,
+  dir: string,
+  patch: PrefsPatch,
+): { tagged: PrefsPatch; slot: DirSlot } {
+  const slot = reserveDirSlot(queryClient, dir);
+  const tagged: PrefsPatch = { ...patch };
+  submittedSlots.set(tagged, slot);
+  return { tagged, slot };
+}
+
+function claimSlot(
+  queryClient: QueryClient,
+  dir: string,
+  patch: PrefsPatch,
+  mutationCtx: object,
+): DirSlot {
+  const existing = executionSlots.get(mutationCtx);
+  if (existing) return existing;
+  const preReserved = submittedSlots.get(patch);
+  if (preReserved) {
+    submittedSlots.delete(patch);
+    executionSlots.set(mutationCtx, preReserved);
+    return preReserved;
+  }
+  const slot = reserveDirSlot(queryClient, dir);
+  executionSlots.set(mutationCtx, slot);
+  return slot;
+}
 
 function stateOf(queryClient: QueryClient): PrefsState {
   let state = states.get(queryClient);
@@ -239,13 +271,11 @@ export function prefsMutationOptions(
   return {
     mutationKey: [...PREFS_MUTATION_KEY, dir],
     onMutate: (patch, mutationCtx) => {
-      const slot = reserveDirSlot(queryClient, dir);
-      executionSlots.set(mutationCtx, slot);
+      const slot = claimSlot(queryClient, dir, patch, mutationCtx);
       return beginPrefsMutation(queryClient, dir, patch, slot);
     },
     mutationFn: async (patch, mutationCtx) => {
-      const slot = executionSlots.get(mutationCtx) ?? reserveDirSlot(queryClient, dir);
-      executionSlots.set(mutationCtx, slot);
+      const slot = claimSlot(queryClient, dir, patch, mutationCtx);
       await slot.waitTurn();
       return postPrefs(dir, patch, post);
     },
@@ -255,13 +285,44 @@ export function prefsMutationOptions(
     onError: (_error, _patch, context) => {
       if (context) failPrefsMutation(queryClient, context);
     },
-    onSettled: (_data, _error, _patch, context, mutationCtx) => {
+    onSettled: (_data, _error, patch, context, mutationCtx) => {
       if (context) settlePrefsMutation(queryClient, context);
-      const slot = context?.slot ?? executionSlots.get(mutationCtx);
+      const slot = context?.slot ?? executionSlots.get(mutationCtx) ?? submittedSlots.get(patch);
       slot?.release();
       executionSlots.delete(mutationCtx);
+      submittedSlots.delete(patch);
     },
   };
+}
+
+type PrefsMutateOptions = MutateOptions<ProjectPrefs, Error, PrefsPatch, PrefsMutationContext>;
+
+export function wrapPrefsMutation<
+  T extends {
+    mutate: (variables: PrefsPatch, options?: PrefsMutateOptions) => void;
+    mutateAsync: (variables: PrefsPatch, options?: PrefsMutateOptions) => Promise<ProjectPrefs>;
+  },
+>(queryClient: QueryClient, dir: string, mutation: T): T {
+  const mutate = (patch: PrefsPatch, options?: PrefsMutateOptions) => {
+    const { tagged, slot } = tagPatchWithSlot(queryClient, dir, patch);
+    try {
+      mutation.mutate(tagged, options);
+    } catch (error) {
+      submittedSlots.delete(tagged);
+      slot.release();
+      throw error;
+    }
+  };
+  const mutateAsync = async (patch: PrefsPatch, options?: PrefsMutateOptions) => {
+    const { tagged, slot } = tagPatchWithSlot(queryClient, dir, patch);
+    try {
+      return await mutation.mutateAsync(tagged, options);
+    } finally {
+      submittedSlots.delete(tagged);
+      slot.release();
+    }
+  };
+  return { ...mutation, mutate, mutateAsync };
 }
 
 export function useProjectPrefsMutation(
@@ -269,7 +330,7 @@ export function useProjectPrefsMutation(
   post: PrefsPost = postWorkflowAction,
 ) {
   const queryClient = useQueryClient();
-  return useMutation(prefsMutationOptions(queryClient, dir, post));
+  return wrapPrefsMutation(queryClient, dir, useMutation(prefsMutationOptions(queryClient, dir, post)));
 }
 
 // Backward-compatible helper used by the card tests: performs the exact same

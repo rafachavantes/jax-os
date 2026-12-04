@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -33,23 +33,26 @@ function stripCommentsPreserveLines(source: string): string {
 // normalized against the importing file's directory.
 const FROM_SPECIFIER_RE = /\bfrom\s+["']([^"']+)["']/g;
 
-function resolveImportToSrc(relFile: string, specifier: string): string | null {
+function resolveImportPath(root: string, relFile: string, specifier: string): string | null {
   if (specifier.startsWith("@/")) {
-    return posix.normalize(specifier.slice(2));
+    return resolve(root, specifier.slice(2));
   }
   if (specifier.startsWith("./") || specifier.startsWith("../")) {
-    return posix.normalize(posix.join(posix.dirname(relFile), specifier));
+    const absFile = resolve(root, relFile);
+    return resolve(dirname(absFile), specifier);
   }
   return null;
 }
 
 export function findServerImports(root: string): string[] {
+  const serverRoot = resolve(root, "server");
+  const serverPrefix = `${serverRoot}${sep}`;
   const violations: string[] = [];
   for (const rel of listSourceFiles(root)) {
-    const content = stripCommentsPreserveLines(readFileSync(`${root}/${rel}`, "utf-8"));
+    const content = stripCommentsPreserveLines(readFileSync(join(root, rel), "utf-8"));
     for (const match of content.matchAll(FROM_SPECIFIER_RE)) {
-      const resolved = resolveImportToSrc(rel, match[1]);
-      if (resolved && (resolved === "server" || resolved.startsWith("server/"))) {
+      const resolved = resolveImportPath(root, rel, match[1]);
+      if (resolved && (resolved === serverRoot || resolved.startsWith(serverPrefix))) {
         const line = content.slice(0, match.index).split("\n").length;
         violations.push(`${rel}:${line}`);
       }
@@ -90,6 +93,21 @@ describe("frontend has zero @/server type imports", () => {
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("catches relative specifiers that exit and re-enter src/ to reach src/server (F3)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "no-server-imports-reenter-"));
+    try {
+      const srcDir = join(tmp, "src");
+      mkdirSync(join(srcDir, "lib"), { recursive: true });
+      writeFileSync(
+        join(srcDir, "lib", "foo.ts"),
+        'import type { Project } from "../../src/server/collectors/projects";\n',
+      );
+      expect(findServerImports(srcDir)).toEqual(["lib/foo.ts:1"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 
