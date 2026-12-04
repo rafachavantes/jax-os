@@ -2,6 +2,7 @@ package flow
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +11,9 @@ import (
 const usageText = `usage: jaxflow <command> [flags]
 
 Commands:
+  review --spec|--plan|--diff <target>
+                           Dispatch a cold review
+  build                    Dispatch a managed builder
   status <run_id>          Print a run's current state
   result <run_id>          Print a finished run's report
   cancel <run_id>          Kill a running run
@@ -44,10 +48,16 @@ func RunCLI(argv []string, e *Env) int {
 	if len(argv) == 0 {
 		return usageError(e, "missing command")
 	}
+	if argv[0] == "--help" || argv[0] == "-h" {
+		e.printLine("%s", usageText)
+		return OK
+	}
 	if argv[0] == "--run-worker" {
-		e.printErr("not-implemented\n")
-		e.printErr("hint: --run-worker ships in Part 3\n")
-		return REFUSED
+		if len(argv) != 2 || !filepath.IsAbs(argv[1]) {
+			e.printErr("run-worker requires one absolute manifest path\n")
+			return REFUSED
+		}
+		return RunWorker(e, argv[1])
 	}
 	switch argv[0] {
 	case "status":
@@ -95,10 +105,10 @@ func RunCLI(argv []string, e *Env) int {
 		return runReleaseCLI(e, argv[1:])
 	case "merge":
 		return runMergeCLI(e, argv[1:])
-	case "review", "build":
-		e.printErr("not-implemented\n")
-		e.printErr("hint: jaxflow %s ships in Part 3\n", argv[0])
-		return REFUSED
+	case "review":
+		return runReviewCLI(e, argv[1:])
+	case "build":
+		return runBuildCLI(e, argv[1:])
 	default:
 		return usageError(e, "unknown command: "+argv[0])
 	}

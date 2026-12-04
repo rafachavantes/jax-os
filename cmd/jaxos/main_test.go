@@ -194,6 +194,40 @@ func TestFlowAliasAndSubcommandWithoutPython(t *testing.T) {
 	}
 }
 
+func TestFlowDispatchSurfaceWithoutPython(t *testing.T) {
+	bin := ensureBinary(t)
+	dir := t.TempDir()
+	flowLink := filepath.Join(dir, "jaxflow")
+	if err := os.Symlink(bin, flowLink); err != nil {
+		t.Fatal(err)
+	}
+	jaxosHome := t.TempDir()
+	env := replaceEnv(baseEnv(), "PATH", restrictedPATH(t))
+	env = replaceEnv(env, "JAXOS_HOME", jaxosHome)
+	env = replaceEnv(env, "JAXOS_API_URL", "http://127.0.0.1:1")
+
+	code, stdout, stderr := runBinary(t, flowLink, env, "", "--help")
+	if code != 0 || !strings.Contains(stdout, "review --spec|--plan|--diff") {
+		t.Fatalf("help = %d %q %q", code, stdout, stderr)
+	}
+	code, stdout, _ = runBinary(t, flowLink, env, "", "status", "aaaaaaaaaaaa")
+	if code != 0 || !strings.Contains(stdout, "unknown") {
+		t.Fatalf("status missing = %d %q", code, stdout)
+	}
+	code, _, stderr = runBinary(t, flowLink, env, "", "--run-worker", "relative-manifest.json")
+	if code != 2 || !strings.Contains(stderr, "absolute manifest path") {
+		t.Fatalf("run-worker relative = %d %q", code, stderr)
+	}
+	code, _, stderr = runBinary(t, flowLink, env, "", "--run-worker", filepath.Join(jaxosHome, "missing.json"))
+	if code != 2 || !strings.Contains(stderr, "absolute manifest path") {
+		t.Fatalf("run-worker missing = %d %q", code, stderr)
+	}
+	code, _, stderr = runBinary(t, flowLink, env, "", "review")
+	if code != 2 || !strings.Contains(stderr, "exactly one of --spec, --plan, or --diff") {
+		t.Fatalf("review no target = %d %q", code, stderr)
+	}
+}
+
 func TestFlowDeliveryCommandsUseDefaultEnvCwd(t *testing.T) {
 	bin := ensureBinary(t)
 	nonGitDir := t.TempDir()

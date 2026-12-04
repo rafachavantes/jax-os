@@ -97,6 +97,20 @@ type Env struct {
 	WaitPoll   time.Duration
 	CancelWait time.Duration
 	CancelPoll time.Duration
+
+	// Jev integration (diagnosis/tally). Empty JevURL uses the production endpoint;
+	// tests point it at an httptest server.
+	JevURL      string
+	JevChoice   func(window, base string) string
+	ScoreChunks func(chunks []string) map[int]float64
+	NoulBatch   func(newIDs []string, newFindings map[string]string, prevIDs []string, prevFindings map[string]string) (map[string]float64, error)
+
+	// Worker knobs, configurable in tests.
+	WorkerLockRetry   time.Duration
+	WorkerLockBackoff time.Duration
+	SignalGrace       time.Duration
+	NewRunID          func() string
+	ChildPIDWrite     func(path string, pid int) error
 }
 
 func envOr(lookup func(string) string, key, fallback string) string {

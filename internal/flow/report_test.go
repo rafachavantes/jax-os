@@ -1,0 +1,194 @@
+package flow
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rafachavantes/jax-os/internal/core"
+)
+
+const validBuilderReport = `---
+run_id: aaaaaaaaaaaa
+project: demo
+role: builder
+phase: p1
+result: success
+summary: all done
+---
+
+Body.
+`
+
+func TestValidateReportStrictAndLoose(t *testing.T) {
+	t.Run("strict ok", func(t *testing.T) {
+		got := ValidateReport(validBuilderReport, "aaaaaaaaaaaa", "demo", "builder", "p1")
+		if got.Status != "ok" || got.Outcome != "success" || got.Summary != "all done" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("wrong run id falls back to loose scan", func(t *testing.T) {
+		text := strings.Replace(validBuilderReport, "aaaaaaaaaaaa", "bbbbbbbbbbbb", 1)
+		got := ValidateReport(text, "aaaaaaaaaaaa", "demo", "builder", "p1")
+		if got.Status != "ok" || got.Outcome != "success" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("defective summary is invalid", func(t *testing.T) {
+		text := strings.Replace(validBuilderReport, "summary: all done", "summary:", 1)
+		got := ValidateReport(text, "aaaaaaaaaaaa", "demo", "builder", "p1")
+		if got.Status != "invalid" || got.Summary != "Report invalid" || got.Outcome != "success" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("code fence trap ignored", func(t *testing.T) {
+		text := "```\nresult: success\nsummary: fake\n```\n\nsummary: real summary\nresult: failure\n"
+		got := ValidateReport(text, "x", "demo", "builder", "p1")
+		if got.Status != "ok" || got.Outcome != "failure" || got.Summary != "real summary" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("missing summary uses first body line", func(t *testing.T) {
+		text := "## Report\n\nThis is the body line.\n\nresult: success\n"
+		got := ValidateReport(text, "x", "demo", "builder", "p1")
+		if got.Status != "ok" || got.Summary != "This is the body line." {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("markup labels", func(t *testing.T) {
+		text := "**verdict**: approve-with-changes\n* summary: ok fine\n"
+		got := ValidateReport(text, "x", "demo", "reviewer", "p1")
+		if got.Status != "ok" || got.Outcome != "approve-with-changes" || got.Summary != "ok fine" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("garbage outcome is invalid and keeps summary", func(t *testing.T) {
+		text := "result: nonsense\nsummary: useful\n"
+		got := ValidateReport(text, "x", "demo", "builder", "p1")
+		if got.Status != "invalid" || got.Summary != "useful" || got.Outcome != "nonsense" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+func TestFinalizeBuilderReportLocksAndRefusesSymlink(t *testing.T) {
+	root := t.TempDir()
+	worktree := filepath.Join(root, "wt")
+	if err := os.MkdirAll(filepath.Join(worktree, ".local", "reports"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(worktree, ".local", "reports", "aaaaaaaaaaaa.md")
+	if err := os.WriteFile(report, []byte(validBuilderReport), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, _, _ := testEnv(t)
+	status, summary, outcome := FinalizeBuilderReport(e, worktree, report, "aaaaaaaaaaaa", "demo", "p1")
+	if status != "ok" || summary != "all done" || outcome != "success" {
+		t.Fatalf("status=%s summary=%s outcome=%s", status, summary, outcome)
+	}
+	info, err := os.Stat(report)
+	if err != nil || info.Mode().Perm() != 0o444 {
+		t.Fatalf("mode = %v", info.Mode())
+	}
+	target := filepath.Join(worktree, "elsewhere.md")
+	if err := os.WriteFile(target, []byte(validBuilderReport), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlink := filepath.Join(worktree, ".local", "reports", "bbbbbbbbbbbb.md")
+	if err := os.Symlink(target, symlink); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := FinalizeBuilderReport(e, worktree, symlink, "bbbbbbbbbbbb", "demo", "p1"); status != "invalid" {
+		t.Fatalf("symlink status = %s", status)
+	}
+}
+
+func TestDeriveOutcomeLadder(t *testing.T) {
+	blocked := DeriveOutcome(Evidence{
+		Role: "builder", ReportResult: "blocked", HasReportResult: true,
+		ReportSummary: "needs input", ContractStatus: "ok",
+	})
+	if blocked.Result != "blocked" || blocked.Stage != "report" || blocked.Diagnostic != "needs input" {
+		t.Fatalf("blocked = %+v", blocked)
+	}
+	claimedSuccessButError := DeriveOutcome(Evidence{
+		Role: "builder", ReportResult: "success", HasReportResult: true, ContractStatus: "ok",
+		StreamLastLine: `{"type":"error","error":{"name":"APIError","data":{"statusCode":402,"message":"insufficient credits"}}}`,
+		ExitCode:       0, ExitKnown: true, TestsWritten: true,
+	})
+	if claimedSuccessButError.Result != "failure" || claimedSuccessButError.Stage != "runtime" {
+		t.Fatalf("runtime override = %+v", claimedSuccessButError)
+	}
+	verifyFailed := DeriveOutcome(Evidence{
+		Role: "builder", ReportResult: "success", HasReportResult: true, ContractStatus: "ok",
+		ExitCode: 0, ExitKnown: true, TestsWritten: true,
+		VerifyFrames: []VerifyFrame{{Command: "go test", Result: RunResult{Code: 1, Stderr: "FAIL"}}},
+	})
+	if verifyFailed.Result != "failure" || verifyFailed.Stage != "verify" || !strings.Contains(verifyFailed.Diagnostic, "go test exit 1") {
+		t.Fatalf("verify override = %+v", verifyFailed)
+	}
+	labelless := DeriveOutcome(Evidence{
+		Role: "builder", ContractStatus: "invalid", ExitCode: 0, ExitKnown: true,
+		TestsWritten: true, IsDescendant: true,
+	})
+	if labelless.Result != "success" || labelless.Stage != "report" || labelless.Diagnostic != "report invalid" {
+		t.Fatalf("labelless = %+v", labelless)
+	}
+	noCommit := DeriveOutcome(Evidence{
+		Role: "builder", ContractStatus: "invalid", ExitCode: 0, ExitKnown: true, TestsWritten: true,
+	})
+	if noCommit.Result != "failure" || noCommit.Diagnostic != "no commit beyond base" {
+		t.Fatalf("no commit = %+v", noCommit)
+	}
+	reviewer := DeriveOutcome(Evidence{
+		Role: "reviewer", ContractStatus: "missing", ExitCode: 0, ExitKnown: true, TestsWritten: true,
+	})
+	if reviewer.Result != "" || reviewer.Stage != "report" || reviewer.Diagnostic != "report missing" {
+		t.Fatalf("reviewer = %+v", reviewer)
+	}
+}
+
+func TestCapPayloadBytesDropsSupplementaryKeys(t *testing.T) {
+	payload := map[string]any{
+		"summary":     "keep",
+		"tail":        strings.Repeat("x", 20000),
+		"tally":       "tally line",
+		"log_context": []string{"chunk"},
+	}
+	capPayloadBytes(payload, 1024)
+	if _, ok := payload["log_context"]; ok {
+		t.Fatal("log_context survived")
+	}
+	if _, ok := payload["tally"]; ok {
+		t.Fatal("tally survived")
+	}
+	if payload["summary"] != "keep" {
+		t.Fatal("identity dropped")
+	}
+}
+
+func TestLogDiagnosisProviderLimit(t *testing.T) {
+	e, _, _ := testEnv(t)
+	e.ReadSettings = func() (core.GeneralSettings, error) {
+		return core.GeneralSettings{Integrations: core.Integrations{Classifier: true}}, nil
+	}
+	payload := map[string]any{}
+	logDiagnosis(e, payload, "hello\ninsufficient_quota\n", 1, true, "missing")
+	if payload["reason"] != "provider-limit" {
+		t.Fatalf("reason = %v", payload["reason"])
+	}
+	if !strings.Contains(payload["tail"].(string), "insufficient_quota") {
+		t.Fatalf("tail = %v", payload["tail"])
+	}
+	payload2 := map[string]any{}
+	logDiagnosis(e, payload2, "plain crash\n", 1, true, "missing")
+	if payload2["reason"] != "crash" {
+		t.Fatalf("reason = %v", payload2["reason"])
+	}
+	e.JevChoice = func(window, base string) string { return "hung" }
+	logDiagnosis(e, payload2, "plain crash\n", 1, true, "missing")
+	if payload2["reason"] != "hung" {
+		t.Fatalf("refined reason = %v", payload2["reason"])
+	}
+}

@@ -1,0 +1,381 @@
+package flow
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+func waitForFile(t *testing.T, path string, timeout time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+func TestRunChildWritesAndRemovesChildPID(t *testing.T) {
+	e, _, _ := testEnv(t)
+	work := t.TempDir()
+	prompt := filepath.Join(work, "prompt.txt")
+	if err := os.WriteFile(prompt, []byte("prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pidPath := filepath.Join(work, "child.pid")
+	logPath := filepath.Join(work, "child.log")
+	done := make(chan childResult, 1)
+	go func() {
+		done <- runChild(e, childSpec{
+			argv: []string{"sh", "-c", "sleep 0.3"}, cwd: work, env: os.Environ(),
+			promptPath: prompt, logPath: logPath, pidPath: pidPath,
+		})
+	}()
+	if !waitForFile(t, pidPath, 3*time.Second) {
+		t.Fatal("child.pid was not written")
+	}
+	raw, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("pid file = %q", raw)
+	}
+	if err := unix.Kill(pid, 0); err != nil {
+		t.Fatalf("live child not addressable: %v", err)
+	}
+	result := <-done
+	if result.status != "ok" {
+		t.Fatalf("status = %s", result.status)
+	}
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatal("child.pid survived a clean exit")
+	}
+}
+
+func TestRunChildPublicationFailureKillsChild(t *testing.T) {
+	e, _, _ := testEnv(t)
+	work := t.TempDir()
+	prompt := filepath.Join(work, "prompt.txt")
+	if err := os.WriteFile(prompt, []byte("prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pidPath := filepath.Join(work, "child.pid")
+	var publishedPID int
+	e.ChildPIDWrite = func(path string, pid int) error {
+		publishedPID = pid
+		return fmt.Errorf("injected publication failure")
+	}
+	started := time.Now()
+	result := runChild(e, childSpec{
+		argv: []string{"sh", "-c", "sleep 5"}, cwd: work, env: os.Environ(),
+		promptPath: prompt, logPath: filepath.Join(work, "child.log"), pidPath: pidPath,
+	})
+	if result.status != "pid-failed" {
+		t.Fatalf("status = %s", result.status)
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatalf("publication failure took %v", time.Since(started))
+	}
+	if publishedPID <= 0 {
+		t.Fatal("pid was never handed to the publisher")
+	}
+	if err := unix.Kill(publishedPID, 0); err == nil {
+		t.Fatalf("child %d survived publication failure", publishedPID)
+	}
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatal("child.pid artifact left behind")
+	}
+	entries, _ := os.ReadDir(work)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "child.pid.") {
+			t.Fatalf("temp artifact left behind: %s", entry.Name())
+		}
+	}
+}
+
+func TestRunChildSignalTeardownSingleEntry(t *testing.T) {
+	e, _, _ := testEnv(t)
+	var mu sync.Mutex
+	var events []map[string]any
+	e.Post = func(url string, payload any) (int, map[string]any, error) {
+		if event, ok := payload.(map[string]any); ok {
+			mu.Lock()
+			events = append(events, event)
+			mu.Unlock()
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+	controlRepo := t.TempDir()
+	work := t.TempDir()
+	prompt := filepath.Join(work, "prompt.txt")
+	if err := os.WriteFile(prompt, []byte("prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runID := "aaaaaaaaaaaa"
+	logPath := filepath.Join(controlRepo, ".local", "runs", runID, "child.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := map[string]any{
+		"run_id": runID, "project": "proj", "kind": "diff", "caller": "claude",
+		"caller_session": "11111111-1111-4111-8111-111111111111", "no_callback": true,
+	}
+	ctx := &workerSignalContext{
+		e: e, manifest: manifest, role: "reviewer", kind: "diff", outcome: "no verdict",
+		phase: "p1", runID: runID, project: "proj", spoolRepo: controlRepo, logPath: logPath,
+	}
+	pidPath := filepath.Join(filepath.Dir(logPath), "child.pid")
+	done := make(chan childResult, 1)
+	go func() {
+		done <- runChild(e, childSpec{
+			argv: []string{"sh", "-c", "sleep 5"}, cwd: work, env: os.Environ(),
+			promptPath: prompt, logPath: logPath, pidPath: pidPath, signalContext: ctx,
+		})
+	}()
+	if !waitForFile(t, pidPath, 3*time.Second) {
+		t.Fatal("child.pid was not written")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.status != "terminated" {
+			t.Fatalf("status = %s", result.status)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("signal teardown deadlocked")
+	}
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatal("child.pid survived teardown")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	finished := 0
+	for _, event := range events {
+		if strValue(event, "type") == "run-finished" {
+			finished++
+			payload, _ := event["payload"].(map[string]any)
+			if strValue(payload, "contract_status") != "interrupted" {
+				t.Fatalf("payload = %+v", payload)
+			}
+		}
+	}
+	if finished != 1 {
+		t.Fatalf("run-finished events = %d", finished)
+	}
+	if _, err := os.Stat(filepath.Join(controlRepo, ".local", "runs", runID, "finished.json")); !os.IsNotExist(err) {
+		t.Fatal("delivered spool survived")
+	}
+}
+
+func TestChildLogRollingTruncationAndRedaction(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "child.log")
+	capture, err := newChildLogCapture(path, 10, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.writeChunk([]byte("0123456789ABCDEFGHIJ")); err != nil {
+		t.Fatal(err)
+	}
+	text, err := capture.finalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "[jaxflow: 5 bytes omitted]") || !strings.HasSuffix(strings.TrimSpace(text), "FGHIJ") {
+		t.Fatalf("rolling log = %q", text)
+	}
+	redactedPath := filepath.Join(dir, "redacted.log")
+	redacted, err := newChildLogCapture(redactedPath, 1024, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := redacted.writeChunk([]byte("API_KEY=supersecretvalue\n")); err != nil {
+		t.Fatal(err)
+	}
+	text, err = redacted.finalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "supersecretvalue") || !strings.Contains(text, "[REDACTED]") {
+		t.Fatalf("redaction = %q", text)
+	}
+}
+
+func TestWriteVerifyTestsFileKeepsCompleteOutput(t *testing.T) {
+	worktree := t.TempDir()
+	path := filepath.Join(worktree, ".local", "reports", "aaaaaaaaaaaa.tests.txt")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for i := 1; i <= 60; i++ {
+		lines = append(lines, fmt.Sprintf("diagnostic line %d", i))
+	}
+	frames := []VerifyFrame{
+		{Command: "go test ./...", Result: RunResult{Stdout: strings.Join(lines, "\n"), Code: 0}},
+		{Command: "go build ./...", Result: RunResult{Stderr: "built", Code: 0}},
+	}
+	if !writeVerifyTestsFile(path, frames, worktree) {
+		t.Fatal("write refused")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "diagnostic line 1\n") || !strings.Contains(text, "diagnostic line 60") {
+		t.Fatalf("early/late lines dropped:\n%s", text)
+	}
+	if !strings.Contains(text, "COMMAND: go build ./...") || !strings.Contains(text, "EXIT: 0") {
+		t.Fatalf("frames missing:\n%s", text)
+	}
+	target := filepath.Join(worktree, "target.txt")
+	if err := os.WriteFile(target, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlink := filepath.Join(worktree, ".local", "reports", "bbbbbbbbbbbb.tests.txt")
+	if err := os.Symlink(target, symlink); err != nil {
+		t.Fatal(err)
+	}
+	if writeVerifyTestsFile(symlink, frames, worktree) {
+		t.Fatal("symlink write accepted")
+	}
+	raw, _ = os.ReadFile(target)
+	if string(raw) != "untouched" {
+		t.Fatal("symlink target clobbered")
+	}
+}
+
+func TestRunVerifyCommandsAlwaysRunsBuild(t *testing.T) {
+	e, _, _ := testEnv(t)
+	worktree := t.TempDir()
+	frames := runVerifyCommands(e, worktree, "false", "echo built")
+	if len(frames) != 2 {
+		t.Fatalf("frames = %d", len(frames))
+	}
+	if frames[0].Result.Code == 0 {
+		t.Fatal("verify command unexpectedly passed")
+	}
+	if frames[1].Result.Code != 0 || !strings.Contains(frames[1].Result.Stdout, "built") {
+		t.Fatalf("build frame = %+v", frames[1])
+	}
+}
+
+func TestFinalizeReviewerReportLocksReport(t *testing.T) {
+	e, _, _ := testEnv(t)
+	root := t.TempDir()
+	paths := RunPaths{
+		Report:         filepath.Join(root, "aaaaaaaaaaaa.md"),
+		Tests:          filepath.Join(root, "aaaaaaaaaaaa.tests.txt"),
+		ReviewerOutput: filepath.Join(root, "last-message.md"),
+		ReportsRoot:    root,
+	}
+	report := "---\nrun_id: aaaaaaaaaaaa\nproject: demo\nrole: reviewer\nphase: p1\nverdict: approve\nsummary: ok\n---\n\nNo findings.\n"
+	if err := os.WriteFile(paths.ReviewerOutput, []byte(report), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, summary, verdict, findings := FinalizeReviewerReport(e, paths, "aaaaaaaaaaaa", "demo", "p1")
+	if status != "ok" || summary != "ok" || verdict != "approve" || findings != nil {
+		t.Fatalf("status=%s summary=%s verdict=%s findings=%v", status, summary, verdict, findings)
+	}
+	info, err := os.Stat(paths.Report)
+	if err != nil || info.Mode().Perm() != 0o444 {
+		t.Fatalf("report mode = %v, %v", info.Mode(), err)
+	}
+}
+
+func TestRunWorkerDocReviewerEndToEnd(t *testing.T) {
+	e, out, errb := testEnv(t)
+	e.RepoRoot, _ = filepath.Abs("../..")
+	root := e.UserHome
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(repo, "spec.md")
+	if err := os.WriteFile(target, []byte("## Goal\n\nShip it.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runID := "aaaaaaaaaaaa"
+	testsPath := filepath.Join(repo, ".local", "reports", runID+".tests.txt")
+	if err := os.MkdirAll(filepath.Dir(testsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(testsPath, []byte(DocReviewTestMarker), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := filepath.Join(bin, "claude")
+	content := "#!/bin/sh\nprintf -- '---\\nrun_id: %s\\nproject: demo\\nrole: reviewer\\nphase: p1\\nverdict: approve\\nsummary: no findings\\n---\\n\\nReport body.\\n' \"$TEST_RUN_ID\"\n"
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_RUN_ID", runID)
+
+	var events []map[string]any
+	e.Post = func(url string, payload any) (int, map[string]any, error) {
+		if event, ok := payload.(map[string]any); ok {
+			events = append(events, event)
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+	manifest := map[string]any{
+		"kind": "spec", "role": "reviewer", "project": "demo", "phase": "p1",
+		"repo": repo, "target": target, "caller": "claude",
+		"caller_session": "11111111-1111-4111-8111-111111111111",
+		"model":          "sonnet", "effort": "high", "runtime": "claude",
+		"run_id": runID, "session": "jax-demo-spec-" + runID, "no_callback": true,
+		"dispatch_start": ISO8601(e.now()),
+	}
+	manifestDir := filepath.Join(repo, ".local", "runs", runID)
+	if err := os.MkdirAll(manifestDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(manifest)
+	manifestPath := filepath.Join(manifestDir, "manifest.json")
+	if err := os.WriteFile(manifestPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code := RunWorker(e, manifestPath)
+	if code != 0 {
+		t.Fatalf("worker exit = %d, stdout=%s stderr=%s", code, out.String(), errb.String())
+	}
+	report := filepath.Join(repo, ".local", "reports", runID+".md")
+	info, err := os.Stat(report)
+	if err != nil {
+		t.Fatalf("report missing: %v (stderr=%s)", err, errb.String())
+	}
+	if info.Mode().Perm() != 0o444 {
+		t.Fatalf("report mode = %v", info.Mode().Perm())
+	}
+	var finished map[string]any
+	for _, event := range events {
+		if strValue(event, "type") == "run-finished" {
+			finished, _ = event["payload"].(map[string]any)
+		}
+	}
+	if finished == nil || strValue(finished, "contract_status") != "ok" || strValue(finished, "verdict") != "approve" {
+		t.Fatalf("finished = %+v", finished)
+	}
+}

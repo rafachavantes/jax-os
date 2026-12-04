@@ -1,0 +1,496 @@
+package flow
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/rafachavantes/jax-os/internal/configedit"
+	"github.com/rafachavantes/jax-os/internal/core"
+)
+
+type dispatchHarness struct {
+	t             *testing.T
+	root          string
+	repo          string
+	jaxosHome     string
+	dbPath        string
+	e             *Env
+	out           *bytes.Buffer
+	errb          *bytes.Buffer
+	tmuxCalls     [][]string
+	posts         []map[string]any
+	aliveSessions map[string]bool
+	onTmuxNew     func(argv []string)
+	runIDs        []string
+	runIDIndex    int
+}
+
+func gitTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.invalid",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.invalid",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v (%s)", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func newDispatchHarness(t *testing.T) *dispatchHarness {
+	t.Helper()
+	root := t.TempDir()
+	repo := filepath.Join(root, "control")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".local/\n.jax-os/\nAGENTS.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agents := "## Threat model\n\nmode: internal-single-user\n"
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte(agents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, repo, "add", ".gitignore", "README.md")
+	gitTest(t, repo, "commit", "-q", "-m", "base")
+	jaxosHome := filepath.Join(root, ".jax-os")
+	if err := os.MkdirAll(jaxosHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(jaxosHome, "jaxos.db")
+	createWorkflowDB(t, dbPath)
+	h := &dispatchHarness{
+		t: t, root: root, repo: repo, jaxosHome: jaxosHome, dbPath: dbPath,
+		tmuxCalls: nil, aliveSessions: map[string]bool{},
+	}
+	h.out = &bytes.Buffer{}
+	h.errb = &bytes.Buffer{}
+	h.e = &Env{
+		LookupEnv: func(key string) string {
+			switch key {
+			case "CLAUDECODE":
+				return "1"
+			case "CLAUDE_CODE_SESSION_ID":
+				return "11111111-1111-4111-8111-111111111111"
+			}
+			return ""
+		},
+		Run: h.run,
+		Post: func(url string, payload any) (int, map[string]any, error) {
+			if event, ok := payload.(map[string]any); ok {
+				h.posts = append(h.posts, event)
+			}
+			return 200, map[string]any{"ok": true}, nil
+		},
+		Now:           func() time.Time { return time.Date(2026, 12, 4, 12, 0, 0, 0, time.FixedZone("-03", -3*3600)) },
+		Sleep:         func(time.Duration) {},
+		Stdout:        h.out,
+		Stderr:        h.errb,
+		Cwd:           func() (string, error) { return h.repo, nil },
+		UserHome:      root,
+		JaxosHome:     jaxosHome,
+		AllowlistRoot: root,
+		DBPath:        dbPath,
+		APIBaseURL:    "http://127.0.0.1:3100",
+		EventsURL:     "http://127.0.0.1:3100/api/workflow/events",
+		CallbacksRoot: filepath.Join(jaxosHome, "callbacks"),
+		ReadSettings: func() (core.GeneralSettings, error) {
+			return core.GeneralSettings{
+				ReposRoot: root,
+				Integrations: core.Integrations{Agents: core.AgentIntegrations{
+					Claude: true, Codex: true, Opencode: true,
+				}},
+			}, nil
+		},
+		Which:       func(string) string { return "" },
+		Executable:  func() (string, error) { return "/usr/local/bin/jaxos", nil },
+		RepoRoot:    repo,
+		NewRunID:    h.nextRunID,
+		WaitPoll:    time.Millisecond,
+		SignalGrace: 50 * time.Millisecond,
+	}
+	h.writeAgentSettings()
+	return h
+}
+
+func (h *dispatchHarness) nextRunID() string {
+	if h.runIDIndex < len(h.runIDs) {
+		id := h.runIDs[h.runIDIndex]
+		h.runIDIndex++
+		return id
+	}
+	h.runIDIndex++
+	return fmt.Sprintf("%012x", h.runIDIndex)
+}
+
+func (h *dispatchHarness) run(argv []string, cwd string) RunResult {
+	if len(argv) > 0 && argv[0] == "tmux" {
+		h.tmuxCalls = append(h.tmuxCalls, argv)
+		if len(argv) > 1 && argv[1] == "has-session" {
+			session := ""
+			for i, arg := range argv {
+				if arg == "-t" && i+1 < len(argv) {
+					session = argv[i+1]
+				}
+			}
+			if h.aliveSessions[session] {
+				return RunResult{Code: 0}
+			}
+			return RunResult{Code: 1}
+		}
+		if len(argv) > 1 && argv[1] == "new-session" && h.onTmuxNew != nil {
+			h.onTmuxNew(argv)
+		}
+		return RunResult{}
+	}
+	return defaultRun(argv, cwd)
+}
+
+func (h *dispatchHarness) writeAgentSettings() {
+	settings := map[string]any{
+		"schema_version": 1,
+		"revision":       strings.Repeat("a", 32),
+		"reviewers": map[string]any{
+			"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
+			"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
+		},
+		"builders": map[string]any{
+			"default": map[string]any{
+				"connection": "xai", "model": "grok-4", "effort": nil,
+				"credential": map[string]any{"kind": "native"}, "routing": nil,
+			},
+			"fallback": map[string]any{
+				"connection": "xai", "model": "grok-4", "effort": nil,
+				"credential": map[string]any{"kind": "native"}, "routing": nil,
+			},
+		},
+		"source_revisions": map[string]any{"opencode.json": "absent", "opencode.jsonc": "absent"},
+	}
+	raw, _ := json.Marshal(settings)
+	path := filepath.Join(h.jaxosHome, "agent-settings.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func createWorkflowDB(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	_, err = db.Exec(`CREATE TABLE workflow_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		ts TEXT NOT NULL,
+		run_id TEXT NOT NULL,
+		project TEXT NOT NULL,
+		role TEXT NOT NULL,
+		type TEXT NOT NULL,
+		source TEXT NOT NULL,
+		emitter TEXT NOT NULL,
+		payload TEXT NOT NULL,
+		delivery TEXT NOT NULL DEFAULT 'local'
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *dispatchHarness) insertEvent(runID, project, role, kind string, payload map[string]any) {
+	h.t.Helper()
+	db, err := sql.Open("sqlite", h.dbPath)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	raw, _ := json.Marshal(payload)
+	ts := time.Now().Format(time.RFC3339Nano)
+	if _, err := db.Exec(
+		"INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload) VALUES (?, ?, ?, ?, ?, 'deterministic', 'wrapper', ?)",
+		ts, runID, project, role, kind, string(raw),
+	); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *dispatchHarness) writeFile(rel, content string, mode os.FileMode) string {
+	h.t.Helper()
+	path := filepath.Join(h.repo, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		h.t.Fatal(err)
+	}
+	return path
+}
+
+func (h *dispatchHarness) lastPost(eventType string) map[string]any {
+	for i := len(h.posts) - 1; i >= 0; i-- {
+		if strValue(h.posts[i], "type") == eventType {
+			return h.posts[i]
+		}
+	}
+	return nil
+}
+
+func TestDispatchReviewDocDispatchAndFallback(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.runIDs = []string{"aaaaaaaaaaaa"}
+	specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+	runID, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if runID != "aaaaaaaaaaaa" {
+		t.Fatalf("run id = %s", runID)
+	}
+	if len(h.tmuxCalls) == 0 {
+		t.Fatal("tmux new-session not called")
+	}
+	command := h.tmuxCalls[len(h.tmuxCalls)-1][len(h.tmuxCalls[len(h.tmuxCalls)-1])-1]
+	if !strings.Contains(command, "env JAXFLOW_ONESHOT=1") || !strings.Contains(command, "--run-worker") ||
+		!strings.Contains(command, "/usr/local/bin/jaxos") {
+		t.Fatalf("dispatch command = %q", command)
+	}
+	manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strValue(manifest, "kind") != "spec" || strValue(manifest, "runtime") != "codex" ||
+		strValue(manifest, "target") != specPath {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+	marker, err := os.ReadFile(filepath.Join(h.repo, ".local", "reports", runID+".tests.txt"))
+	if err != nil || string(marker) != DocReviewTestMarker {
+		t.Fatalf("marker = %q, %v", marker, err)
+	}
+	started := h.lastPost("run-started")
+	if started == nil || strValue(started, "project") != "control" {
+		t.Fatalf("started = %+v", started)
+	}
+
+	// Opposite runtime off: the caller's own runtime is used with a fallback notice.
+	h.e.ReadSettings = func() (core.GeneralSettings, error) {
+		return core.GeneralSettings{
+			ReposRoot: h.root,
+			Integrations: core.Integrations{Agents: core.AgentIntegrations{
+				Claude: true, Codex: false, Opencode: true,
+			}},
+		}, nil
+	}
+	h.runIDs = []string{"bbbbbbbbbbbb"}
+	runID, err = DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p2"})
+	if err != nil {
+		t.Fatalf("fallback dispatch: %v", err)
+	}
+	manifest, _ = readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+	if strValue(manifest, "runtime") != "claude" || strValue(manifest, "fallback") != "codex off" {
+		t.Fatalf("fallback manifest = %+v", manifest)
+	}
+	if !strings.Contains(h.out.String(), "reviewer_runtime: claude (fallback: codex off)") {
+		t.Fatalf("stdout = %q", h.out.String())
+	}
+}
+
+func TestDispatchBuildReservesWorktreeAndCopiesAgents(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.runIDs = []string{"aaaaaaaaaaaa"}
+	planPath := h.writeFile("plan.md", "# Plan\n\nDo it.\n", 0o600)
+	runID, err := DispatchBuild(h.e, BuildArgs{
+		Plan: planPath, Phase: "p1", Branch: "feat/p1", Whitelist: "internal/", Verify: "true",
+	})
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	worktree := filepath.Join(h.root, "control-feat-p1")
+	if info, err := os.Stat(worktree); err != nil || !info.IsDir() {
+		t.Fatalf("worktree missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "AGENTS.md")); err != nil {
+		t.Fatalf("AGENTS.md not copied: %v", err)
+	}
+	manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservationOwned, _ := manifest["reservation_owned"].(bool)
+	if strValue(manifest, "kind") != "build" || strValue(manifest, "branch") != "feat/p1" ||
+		strValue(manifest, "requested_profile") != "default" || !reservationOwned {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+}
+
+func TestDispatchBuildLegacyFlagsRefused(t *testing.T) {
+	h := newDispatchHarness(t)
+	planPath := h.writeFile("plan.md", "# Plan\n", 0o600)
+	_, err := DispatchBuild(h.e, BuildArgs{
+		Plan: planPath, Phase: "p1", Branch: "feat/p1", Whitelist: "internal/", Verify: "true",
+		Builder: "opencode-grok",
+	})
+	refusal, ok := asRefusal(err)
+	if !ok || refusal.Code != "agent-settings-override" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func setupResumeFixture(t *testing.T) (*dispatchHarness, string, string, string, string) {
+	t.Helper()
+	h := newDispatchHarness(t)
+	base := gitTest(t, h.repo, "rev-parse", "HEAD")
+	planPath := h.writeFile("plan.md", "# Plan\n", 0o600)
+	worktree := filepath.Join(h.root, "control-feat-p1")
+	gitTest(t, h.repo, "worktree", "add", "-q", "-b", "feat/p1", worktree, base)
+	if err := os.WriteFile(filepath.Join(worktree, "work.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, worktree, "add", "work.txt")
+	gitTest(t, worktree, "commit", "-q", "-m", "work")
+
+	priorID := "aaaaaaaaaaaa"
+	prior := map[string]any{
+		"kind": "build", "role": "builder", "project": "control", "phase": "p1",
+		"repo": h.repo, "worktree": worktree, "branch": "feat/p1", "target": "feat/p1",
+		"base_sha": base, "plan_path": planPath, "whitelist": []any{"internal/"},
+		"verify": "true", "requested_profile": "default", "root_build_run_id": priorID,
+		"runtime": "opencode-builder", "run_id": priorID,
+	}
+	runDir := filepath.Join(h.repo, ".local", "runs", priorID)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(prior)
+	if err := os.WriteFile(filepath.Join(runDir, "manifest.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state, err := CaptureWorkState(h.e, worktree, planPath)
+	if err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	checkpoint := ResumeCheckpoint{
+		Version: 1, RunID: priorID, RootBuildRunID: priorID, Repo: h.repo,
+		Worktree: worktree, Branch: "feat/p1", Base: base, Outcome: "failure",
+		PlanRevision: state.PlanSHA256, WorkState: state,
+	}
+	if err := writeCheckpoint(checkpointPath(h.repo, priorID), checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	startedPayload := map[string]any{
+		"phase": "p1", "runtime": "opencode-builder", "kind": "build", "target": "feat/p1",
+		"repo": h.repo, "requested_profile": "default", "root_build_run_id": priorID,
+		"session": "jax-control-build-" + priorID, "verify": "true",
+	}
+	h.insertEvent(priorID, "control", "builder", "run-started", startedPayload)
+	h.insertEvent(priorID, "control", "builder", "run-finished", map[string]any{
+		"phase": "p1", "exit_code": 1, "contract_status": "ok", "result": "failure",
+		"head_sha": state.Head,
+	})
+	return h, priorID, worktree, planPath, base
+}
+
+func TestDispatchResumeReleasesClaimBeforeTmux(t *testing.T) {
+	h, priorID, worktree, _, _ := setupResumeFixture(t)
+	h.runIDs = []string{"bbbbbbbbbbbb"}
+	lockPath := filepath.Join(h.repo, ".local", "runs", "locks", hashText(ResolveLoose(worktree)))
+	claimableAtTmux := false
+	h.onTmuxNew = func(argv []string) {
+		claim, lockErr := configedit.ClaimLock(lockPath)
+		if lockErr == nil {
+			claimableAtTmux = true
+			_ = claim.Close()
+		}
+	}
+	runID, err := DispatchBuild(h.e, BuildArgs{Resume: priorID})
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if runID != "bbbbbbbbbbbb" {
+		t.Fatalf("run id = %s", runID)
+	}
+	if !claimableAtTmux {
+		t.Fatal("worktree_claim was still held when tmux new-session ran")
+	}
+	manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservationOwned, _ := manifest["reservation_owned"].(bool)
+	if strValue(manifest, "resumes_run_id") != priorID || reservationOwned {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+}
+
+func TestDispatchResumeStateChangedRefused(t *testing.T) {
+	h, priorID, worktree, _, _ := setupResumeFixture(t)
+	if err := os.WriteFile(filepath.Join(worktree, "work.txt"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.runIDs = []string{"bbbbbbbbbbbb"}
+	_, err := DispatchBuild(h.e, BuildArgs{Resume: priorID})
+	refusal, ok := asRefusal(err)
+	if !ok || refusal.Code != "resume-state-changed" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDispatchBuildRollsBackOnHubUnreachable(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.e.Post = func(url string, payload any) (int, map[string]any, error) {
+		return 0, nil, errors.New("connection refused")
+	}
+	planPath := h.writeFile("plan.md", "# Plan\n", 0o600)
+	_, err := DispatchBuild(h.e, BuildArgs{
+		Plan: planPath, Phase: "p1", Branch: "feat/p1", Whitelist: "internal/", Verify: "true",
+	})
+	if refusal, ok := asRefusal(err); !ok || refusal.Code != "hub-unreachable" {
+		t.Fatalf("err = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(h.root, "control-feat-p1")); !os.IsNotExist(statErr) {
+		t.Fatalf("worktree survived rollback: %v", statErr)
+	}
+	if code := h.e.run([]string{"git", "show-ref", "--verify", "--quiet", "refs/heads/feat/p1"}, h.repo).Code; code == 0 {
+		t.Fatal("branch survived rollback")
+	}
+}
+
+func TestWorktreeClaimRetrySucceedsAfterContention(t *testing.T) {
+	h := newDispatchHarness(t)
+	worktree := filepath.Join(h.root, "wt")
+	if err := os.MkdirAll(worktree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first, err := worktreeClaim(h.repo, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = first.Close()
+	}()
+	h.e.WorkerLockRetry = 2 * time.Second
+	h.e.WorkerLockBackoff = 10 * time.Millisecond
+	claim, err := worktreeClaimRetry(h.e, h.repo, worktree)
+	if err != nil {
+		t.Fatalf("retry failed: %v", err)
+	}
+	_ = claim.Close()
+}
