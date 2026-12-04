@@ -181,7 +181,7 @@ export function OpenCodeProvidersSection({
                 type="button"
                 onClick={() => setSelectedId(c.id)}
                 aria-pressed={selected?.id === c.id}
-                className={`${css.providerConn} ${selected?.id === c.id ? css.providerConnSelected : ""}`}
+                className={selected?.id === c.id ? css.providerConnSelected : css.providerConn}
               >
                 <strong className="text-[13px] text-ink">{c.label || c.id}</strong>
                 <span>

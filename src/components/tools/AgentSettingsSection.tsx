@@ -280,7 +280,7 @@ function ProfileCard({
           </h3>
           <p>{name === "default" ? t("profileDefaultHint") : t("profileFallbackHint")}</p>
         </div>
-        <span className={`${css.tag} ${name === "default" ? css.brand : ""}`}>
+        <span className={name === "default" ? css.tagBrand : css.tag}>
           {name === "default" ? t("profilePrimary") : t("profileAlternative")}
         </span>
       </div>

@@ -312,6 +312,38 @@ describe("RulesSection — agent switches", () => {
     const html = renderToStaticMarkup(createElement(RulesSection));
     for (const app of ["claude", "codex", "opencode", "agy"]) expect(html).toContain(`apps.${app}`);
   });
+
+  it("renders status badges with mutually exclusive neutral, success and warning color utilities", () => {
+    harness.query = { data: { ok: true, data: makeData() }, isError: false, dataUpdatedAt: 0, error: undefined };
+    harness.settings = { data: undefined };
+    const html = renderToStaticMarkup(createElement(RulesSection));
+    const syncedBadge = html.match(/<span class="([^"]+)">status\.synced<\/span>/);
+    const driftedBadge = html.match(/<span class="([^"]+)">status\.drifted<\/span>/);
+    const missingBadge = html.match(/<span class="([^"]+)">status\.missing<\/span>/);
+    expect(syncedBadge).not.toBeNull();
+    expect(driftedBadge).not.toBeNull();
+    expect(missingBadge).not.toBeNull();
+    const syncedTokens = syncedBadge![1].split(/\s+/);
+    expect(syncedTokens).toContain("bg-success-soft");
+    expect(syncedTokens).toContain("border-transparent");
+    expect(syncedTokens).toContain("text-success");
+    expect(syncedTokens).not.toContain("bg-surface-3");
+    expect(syncedTokens).not.toContain("border-line");
+    expect(syncedTokens).not.toContain("text-muted");
+    const driftedTokens = driftedBadge![1].split(/\s+/);
+    expect(driftedTokens).toContain("bg-warning-soft");
+    expect(driftedTokens).toContain("border-transparent");
+    expect(driftedTokens).toContain("text-warning");
+    expect(driftedTokens).not.toContain("bg-surface-3");
+    expect(driftedTokens).not.toContain("border-line");
+    expect(driftedTokens).not.toContain("text-muted");
+    const missingTokens = missingBadge![1].split(/\s+/);
+    expect(missingTokens).toContain("bg-surface-3");
+    expect(missingTokens).toContain("border-line");
+    expect(missingTokens).toContain("text-muted");
+    expect(missingTokens).not.toContain("bg-success-soft");
+    expect(missingTokens).not.toContain("bg-warning-soft");
+  });
 });
 
 describe("RulesSection — an open apply preview closes when its agent is switched off", () => {

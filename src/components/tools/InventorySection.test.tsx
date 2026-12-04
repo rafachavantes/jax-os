@@ -111,4 +111,15 @@ describe("InventorySection — SSR", () => {
     expect(html).toContain("removed");
     expect(html).toContain("reconcile");
   });
+
+  it("renders unselected inventory rows without selected surface/border utilities", () => {
+    const html = renderToStaticMarkup(createElement(InventorySection));
+    const rowMatch = html.match(/aria-pressed="false" class="([^"]+)"/);
+    expect(rowMatch).not.toBeNull();
+    const tokens = rowMatch![1].split(/\s+/);
+    expect(tokens).toContain("bg-transparent");
+    expect(tokens).toContain("border-transparent");
+    expect(tokens).not.toContain("bg-surface-2");
+    expect(tokens).not.toContain("border-line");
+  });
 });

@@ -537,7 +537,7 @@ export function RulesSection() {
               <article key={app} className={`${css.card} ${css.destination}`}>
                 <div className={css.destTitle}>
                   <h3>{t(`apps.${app}`)}</h3>
-                  <span className={`${css.tag} ${tagClass === "tag" ? "" : css[tagClass]}`}>
+                  <span className={css[tagClass]}>
                     {t(`status.${info.status}`)}
                   </span>
                 </div>

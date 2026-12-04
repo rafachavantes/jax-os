@@ -1,6 +1,9 @@
 // Tailwind v4 class constants for the Jax Rules workspace. The leading bare name on each value
 // is a semantic marker (former CSS-module class) kept for composition/tests; every other token is
 // a static utility so Tailwind's scanner emits it. DS tokens only — zero raw hex.
+const TAG_BASE =
+  "tag inline-flex items-center gap-[5px] px-[7px] py-[3px] border rounded-[5px] text-[10px] whitespace-normal";
+
 export const ruleStyles = {
   heading: "heading flex justify-between items-center gap-3.5 mb-3.5 [&_h2]:text-[17px] [&_h2]:font-semibold [&_h2]:text-ink [&_p]:text-[12px] [&_p]:text-muted [&_p]:mt-[3px]",
   processStrip: "processStrip flex items-center gap-2.5 flex-wrap text-[12px] text-muted mb-[18px]",
@@ -9,7 +12,7 @@ export const ruleStyles = {
   workspace: "workspace grid grid-cols-1 overflow-hidden min-[761px]:grid-cols-[195px_minmax(0,1fr)]",
   menu: "menu flex flex-wrap gap-1 p-3 bg-surface-2 border-b border-line min-[761px]:block min-[761px]:p-[18px_10px] min-[761px]:border-b-0 min-[761px]:border-r",
   menuEyebrow: "menuEyebrow w-full mt-2.5 mb-1 px-2.5 text-[10px] uppercase tracking-[1.5px] font-semibold text-muted first:mt-0 min-[761px]:w-auto min-[761px]:mt-6 min-[761px]:mb-[9px]",
-  ruleChoice: "ruleChoice block w-full px-2.5 py-[9px] border-0 rounded-md bg-transparent text-left text-[12px] text-muted cursor-pointer hover:bg-surface-3 aria-pressed:bg-surface aria-pressed:text-ink aria-pressed:shadow-[inset_2px_0_var(--brand)] max-[760px]:w-auto max-[760px]:text-[11px] [&_small]:text-muted [&_small]:text-[10px]",
+  ruleChoice: "ruleChoice block w-full px-2.5 py-[9px] border-0 rounded-md bg-transparent text-left text-[12px] text-muted cursor-pointer hover:bg-surface-3 aria-pressed:bg-surface aria-pressed:text-ink aria-pressed:shadow-[inset_2px_0_var(--brand)] [@media(max-width:760px)]:w-auto [@media(max-width:760px)]:text-[11px] [&_small]:text-muted [&_small]:text-[10px]",
   ruleMain: "ruleMain p-4 min-w-0 min-[761px]:p-[23px]",
   eyebrow: "eyebrow text-[10px] uppercase tracking-[1.5px] font-semibold text-muted",
   ruleTitle: "ruleTitle mt-[7px] text-[17px] font-semibold text-ink",
@@ -26,10 +29,10 @@ export const ruleStyles = {
   destination: "destination p-4",
   destTitle: "destTitle flex items-center justify-between gap-[7px] mb-2.5 [&_h3]:text-[13px] [&_h3]:font-semibold [&_h3]:text-ink",
   destCode: "destCode block mb-3 text-muted text-[10px] [overflow-wrap:anywhere]",
-  destBody: "destBody min-h-[34px] mb-2.5 text-[11px] text-muted max-[760px]:min-h-0",
-  tag: "tag inline-flex items-center gap-[5px] px-[7px] py-[3px] border border-line rounded-[5px] bg-surface-3 text-[10px] text-muted whitespace-normal",
-  tagSuccess: "tagSuccess bg-success-soft border-transparent text-success",
-  tagWarning: "tagWarning bg-warning-soft border-transparent text-warning",
+  destBody: "destBody min-h-[34px] mb-2.5 text-[11px] text-muted [@media(max-width:760px)]:min-h-0",
+  tag: `${TAG_BASE} border-line bg-surface-3 text-muted`,
+  tagSuccess: `${TAG_BASE} tagSuccess border-transparent bg-success-soft text-success`,
+  tagWarning: `${TAG_BASE} tagWarning border-transparent bg-warning-soft text-warning`,
   statusPending: "statusPending rounded-[7px] border border-line px-[13px] py-[9px] text-[12px] bg-surface-2 text-muted",
   statusSuccess: "statusSuccess rounded-[7px] border border-success px-[13px] py-[9px] text-[12px] bg-success-soft text-success",
   statusError: "statusError rounded-[7px] border border-danger px-[13px] py-[9px] text-[12px] bg-danger-soft text-danger",

@@ -307,7 +307,7 @@ export function InventorySection() {
               type="button"
               aria-pressed={row.id === selectedId}
               onClick={() => setSelectedId(row.id)}
-              className={`${css.invRow}${row.id === selectedId ? ` ${css.invRowSelected}` : ""}`}
+              className={row.id === selectedId ? css.invRowSelected : css.invRow}
             >
               <span>
                 <strong>{row.name}</strong>
