@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { UserMission } from "@/server/db/missions";
+import type { UserMission } from "@/types/mission";
 import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
 

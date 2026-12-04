@@ -81,7 +81,12 @@ export async function readProcStat(pid: number): Promise<string> {
   return text;
 }
 
-export type OwnerReason = "no-pane" | "missing" | "cycle" | "cross-uid" | "race" | "budget" | "depth" | "tmux";
+import type {
+  OwnerReason, WorkloadCoverage, WorkloadGroup, WorkloadOwner, WorkloadPid, WorkloadsSection,
+} from "@/types/health";
+export type {
+  OwnerReason, WorkloadCoverage, WorkloadGroup, WorkloadOwner, WorkloadPid, WorkloadsSection,
+};
 
 export type Attribution = {
   ownerByPid: Map<number, string>;
@@ -404,50 +409,8 @@ export function attributeOwners(input: AttributeInput): Attribution {
   return { ownerByPid, rootByPid, reasonByPid, partial };
 }
 
-export type WorkloadOwner = { kind: "pane"; pane: string } | { kind: "unknown"; reason: OwnerReason };
 
-export type WorkloadPid = {
-  pid: number;
-  ppid: number;
-  state: string;
-  ageSeconds: number;
-  rssMb: number | null;
-  parentCommand: string | null;
-};
 
-export type WorkloadGroup = {
-  key: string;
-  family: string;
-  count: number;
-  running: number;
-  zombies: number;
-  rssMb: number | null;
-  maxAgeSeconds: number | null;
-  owner: WorkloadOwner;
-  project: string | null;
-  session: string | null;
-  contextObservedAt: string | null;
-  purpose: "tmux-pane" | null;
-  pids: WorkloadPid[];
-  detailsTruncated: boolean;
-};
-
-export type WorkloadCoverage = {
-  ownershipKnown: number;
-  ownershipUnknown: number;
-  partial: boolean;
-  reasons: Partial<Record<OwnerReason, number>>;
-};
-
-export type WorkloadsSection = {
-  observedAt: string;
-  state: "ok" | "partial" | "unavailable";
-  groups: WorkloadGroup[];
-  totalProcesses: number;
-  truncated: boolean;
-  coverage: WorkloadCoverage;
-  warning?: "tmux-unavailable" | "tmux-unverified" | null;
-};
 
 const BROWSER_HELPERS: [RegExp, string][] = [
   [/^(google chrome|chrome|chromium)/i, "chrome"],

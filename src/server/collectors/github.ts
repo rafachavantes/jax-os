@@ -14,36 +14,16 @@ async function systemExec(file: string, args: string[]): Promise<string> {
   return stdout;
 }
 
-export type CiState = "green" | "pending" | "failing" | "none";
+import type { CiState, Pr, PrMergeStateStatus, PrResult, PrReviewState } from "@/types/mission";
+
+export type { CiState, Pr, PrMergeStateStatus, PrResult, PrReviewState };
 
 // M2 (plan F3): only these review values are factual; anything else is explicitly unknown.
-export type PrReviewState = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | "unknown/not reported";
-export type PrMergeStateStatus =
-  | "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE" | "unknown";
-
 const REVIEW_STATES: readonly string[] = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"];
 const MERGE_STATES: readonly string[] = ["BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE"];
 
-export type Pr = {
-  number: number;
-  title: string;
-  isDraft: boolean;
-  url: string;
-  ciState: CiState;
-  // Informational only: never treated as an owner action ("merge-ready" is not mergeability).
-  mergeReady: boolean;
-  // Phase 3 §9 (Decision 13): the ticker's timestamp for an open PR line.
-  updatedAt: string;
-  // M2 provider facts (plan Task 4 / spec "Relevant PR scope").
-  author: string;
-  reviewDecision: PrReviewState;
-  mergeStateStatus: PrMergeStateStatus;
-};
-
 // A real GitHub login, bounded; used ONLY to validate the viewer identity read from gh.
 const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-
-export type PrResult = { ok: true; prs: Pr[]; truncated: boolean } | { ok: false; error: string };
 
 // Anchored to the START of the string, immediately after the scheme/user marker — this is what
 // rejects an impostor host like "evilgithub.com", which a bare `/github\.com/` substring match

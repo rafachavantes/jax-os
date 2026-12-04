@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
-import type { Root, SearchScope } from "@/server/collectors/files";
+import type { Root, SearchScope } from "@/types/files";
 import { parseRecents, RECENTS_KEY, type RecentEntry } from "@/lib/filesState";
 import { resolveCurrentRepo, repoOf, serializeScope } from "@/lib/filesWorkspace";
 import { SourceWarning } from "../mission/SourceWarning";

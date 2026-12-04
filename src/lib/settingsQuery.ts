@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import type { GeneralSettings } from "../server/settings";
-import type { EnvFileState } from "../server/envFile"; // type-only — erased at build, no runtime fs import in client code
+import type { GeneralSettings } from "@/types/settings";
+import type { EnvFileState } from "@/types/settings"; // type-only — erased at build, no runtime fs import in client code
 
 export type { GeneralSettings };
 

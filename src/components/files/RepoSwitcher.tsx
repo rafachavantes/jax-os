@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, FolderGit2 } from "lucide-react";
-import type { SearchScope } from "@/server/collectors/files";
+import type { SearchScope } from "@/types/files";
 import { fetchRepoNames, repoNamesFromListing } from "@/lib/fileSearch";
 import { parseRecentRepos, RECENT_REPOS_KEY } from "@/lib/filesState";
 import { serializeScope } from "@/lib/filesWorkspace";

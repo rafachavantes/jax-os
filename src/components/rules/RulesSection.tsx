@@ -14,7 +14,7 @@ import {
   type WriteOutcome,
 } from "@/components/kanban/PropertiesSidebar";
 import { SourceWarning } from "@/components/mission/SourceWarning";
-import type { RulesData } from "@/server/collectors/rules"; // type-only
+import type { RulesData } from "@/types/tools"; // type-only
 import { RuleDiffModal } from "./RuleDiffModal";
 import css from "./rules.module.css";
 

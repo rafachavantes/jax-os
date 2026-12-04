@@ -2,7 +2,7 @@
 // built-ins, no VALUE import from src/server/ — imported directly by the
 // "use client" section AND by vitest, same convention as src/lib/mission.ts.
 
-import type { InventoryData, InventoryExecutor, InventoryItem, InventoryKind } from "../server/collectors/inventory";
+import type { InventoryData, InventoryExecutor, InventoryItem, InventoryKind } from "@/types/tools";
 
 export type AppKey = "claude" | "codex" | "opencode" | "agy";
 export const APP_ORDER: AppKey[] = ["claude", "codex", "opencode", "agy"];

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { IssueDetail } from "@/server/collectors/linear";
+import type { IssueDetail } from "@/types/kanban";
 
 const harness = vi.hoisted(() => {
   const detail: { data: unknown; isLoading: boolean; isError: boolean; dataUpdatedAt?: number } = {

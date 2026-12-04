@@ -20,7 +20,8 @@ export const ARTIFACT_WARNINGS = [
 ] as const;
 export type ArtifactWarning = (typeof ARTIFACT_WARNINGS)[number];
 
-export type ArtifactLink = { rel: string };
+import type { ArtifactLink } from "@/types/workflow";
+export type { ArtifactLink };
 
 export type ExecutionArtifactFacts = {
   destination: string;

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
 import type { MutationFailure } from "@/lib/mutationOutcome";
-import type { KanbanIssue, KanbanLabel, KanbanState, LinearMember } from "@/server/collectors/linear";
+import type { KanbanIssue, KanbanLabel, KanbanState, LinearMember } from "@/types/kanban";
 
 // Linear priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low (Linear's own dropdown order)
 export const PRIORITY_LABEL: Record<number, string> = {

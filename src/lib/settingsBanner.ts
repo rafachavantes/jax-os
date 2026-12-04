@@ -1,4 +1,4 @@
-import type { GeneralSettings } from "../server/settings";
+import type { GeneralSettings } from "@/types/settings";
 
 // The ONE app-wide banner's label derivation (spec: "ONE app-wide warning banner"):
 // settings-malformed|settings-unreadable -> a translation key; valid/absent/unrecognized -> no

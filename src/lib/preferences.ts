@@ -1,5 +1,5 @@
 import type { SidebarMode } from "@/lib/nav";
-import type { Locale } from "@/server/settings";
+import type { Locale } from "@/types/settings";
 
 export type Theme = "dark" | "light";
 

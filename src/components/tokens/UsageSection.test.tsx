@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { NativeUsageSnapshot } from "@/server/collectors/tokens-usage";
+import type { NativeUsageSnapshot } from "@/types/tokens";
 import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
 

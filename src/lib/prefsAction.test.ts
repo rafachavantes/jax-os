@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import type { Envelope } from "@/lib/api";
-import type { HubEnvelopeData, ProjectPrefs } from "@/server/db/workflows";
+import type { HubEnvelopeData, ProjectPrefs } from "@/types/workflow";
 import { HUB_QUERY_KEY, nextPrefs, postPrefsPatch } from "./prefsAction";
 
 function hubFixture(prefs: Record<string, ProjectPrefs>): Envelope<HubEnvelopeData> {

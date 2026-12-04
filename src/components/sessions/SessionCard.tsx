@@ -2,7 +2,7 @@
 
 import { Timer } from "lucide-react";
 import { useTranslations } from "use-intl";
-import type { Agent } from "@/server/collectors/tmux";
+import type { Agent } from "@/types/mission";
 import { RelativeTime } from "@/components/RelativeTime";
 
 type Props = { agent: Agent; selected: boolean; onSelect: () => void };

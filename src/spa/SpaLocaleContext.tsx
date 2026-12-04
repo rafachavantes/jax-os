@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { Locale } from "@/server/settings";
+import type { Locale } from "@/types/settings";
 
 export type SpaLocaleContextValue = {
   setLocale: (next: Locale) => void;

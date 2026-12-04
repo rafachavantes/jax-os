@@ -13,12 +13,7 @@ import {
   type RangeAction,
   type RangeSelection,
 } from "@/lib/usage-display";
-import {
-  type NativeUsageSnapshot,
-  type RangeKey,
-  type UsageSlice,
-} from "@/server/collectors/tokens-usage";
-import type { SourceCoverage, SourceState } from "@/server/collectors/native-usage";
+import type { NativeUsageSnapshot, RangeKey, UsageSlice, SourceCoverage, SourceState } from "@/types/tokens";
 
 const RANGE_KEYS: RangeKey[] = ["7d", "30d", "90d"];
 const UNKNOWN_MODEL_FILTER = "__unknown__";

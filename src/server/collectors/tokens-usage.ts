@@ -13,7 +13,8 @@ export { NO_PROJECT_FILTER, UNKNOWN_MODEL_FILTER };
 export type { NativeUsageSnapshot, UsagePeriod, UsageSlice };
 
 export const RANGES = { "7d": 7, "30d": 30, "90d": 90 } as const;
-export type RangeKey = keyof typeof RANGES;
+import type { RangeKey } from "@/types/tokens";
+export type { RangeKey };
 
 export function isRange(value: string): value is RangeKey {
   return Object.prototype.hasOwnProperty.call(RANGES, value);

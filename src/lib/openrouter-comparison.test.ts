@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routing } from "@/lib/agent-settings";
-import type { EndpointRow } from "@/server/collectors/openrouter";
+import type { EndpointRow } from "@/types/tools";
 import {
   canCompare,
   ceiling,

@@ -1,14 +1,6 @@
-export type RateWindow = { usedPercent: number; resetsAt: string | null };
+import type { ProviderResult, ProviderUsage, RateWindow, SubscriptionsPayload } from "@/types/tokens";
 
-export type ProviderUsage = {
-  provider: "anthropic" | "codex" | "opencode" | "gemini";
-  plan: string | null;
-  fiveHour: RateWindow | null;
-  weekly: RateWindow | null;
-  // Only OpenCode GO fills this — the other providers have no monthly window.
-  monthly?: RateWindow | null;
-  models: { name: string; weekly: RateWindow }[];
-};
+export type { ProviderResult, ProviderUsage, RateWindow, SubscriptionsPayload };
 
 type Json = Record<string, unknown>;
 const num = (v: unknown): number | null =>
@@ -179,17 +171,6 @@ export function parseGeminiUsage(json: unknown, plan: string | null): ProviderUs
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-
-export type ProviderResult =
-  | { ok: true; data: ProviderUsage; stale?: boolean }
-  | { ok: false; error: string };
-
-export type SubscriptionsPayload = {
-  anthropic: ProviderResult;
-  codex: ProviderResult;
-  opencode: ProviderResult;
-  gemini: ProviderResult;
-};
 
 // SECURITY: tokens never leave this module — not logged, not in errors,
 // not in the payload. Only derived percentages/timestamps go to the client.

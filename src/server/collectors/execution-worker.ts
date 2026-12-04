@@ -12,6 +12,8 @@ import type { CurrentExecutionState } from "../db/workflows";
 // the recorded run's fixed jaxflow worker launcher is alive in its recorded tmux pane. It never
 // claims provider, child-process or model progress, and it never invents a terminal outcome.
 
+import type { WorkerObservation, WorkerStatus, WorkerWarning } from "@/types/workflow";
+export type { WorkerObservation, WorkerStatus, WorkerWarning };
 export const WORKER_WARNINGS = [
   "tmux-unavailable",
   "session-unknown",
@@ -21,23 +23,6 @@ export const WORKER_WARNINGS = [
   "observation-ambiguous",
   "timestamp-unknown",
 ] as const;
-export type WorkerWarning = (typeof WORKER_WARNINGS)[number];
-
-export type WorkerStatus =
-  | "observed"
-  | "awaiting-confirmation"
-  | "no-worker-observed"
-  | "unknown"
-  | "not-checked"
-  | "updated-refresh-needed";
-
-export type WorkerObservation = {
-  status: WorkerStatus;
-  warning?: WorkerWarning;
-  lastGoodAt?: string;
-  observedAt?: string;
-  pid?: number;
-};
 
 export type PaneInfo = { session: string; paneId: string; panePid: number };
 

@@ -1,17 +1,7 @@
 import type Database from "better-sqlite3";
 
-export type MutationEntry = Record<string, unknown>;
-export type MutationRow = {
-  id: number;
-  ts: string;
-  kind: string;
-  ok: boolean | null;
-  error: string | null;
-  payload: unknown;
-};
-export type MutationCursor = { ts: string; id: number };
-export type MutationQuery = { kind?: string; from?: string; to?: string; limit: number; cursor?: MutationCursor };
-export type MutationPage = { rows: MutationRow[]; kinds: string[]; total: number; nextCursor: string | null };
+import type { MutationCursor, MutationEntry, MutationPage, MutationQuery, MutationRow } from "@/types/audit";
+export type { MutationCursor, MutationEntry, MutationPage, MutationQuery, MutationRow };
 
 const CURSOR_RAW_CAP = 1024;
 const CURSOR_TS_CAP = 256;

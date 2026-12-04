@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { milestoneDotStyle, selectMissionBlockState } from "./missionBlock";
 import type { Envelope } from "@/lib/api";
-import type { UserMission } from "@/server/db/missions";
+import type { UserMission } from "@/types/mission";
 
 const MISSION: UserMission = {
   id: 1, name: "Ship 6 phases tonight", goal: "Merge and review all six phases before sleep",

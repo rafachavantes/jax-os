@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { KanbanIssue, KanbanState } from "@/server/collectors/linear";
+import type { KanbanIssue, KanbanState } from "@/types/kanban";
 import { ListView } from "./ListView";
 
 vi.mock("use-intl", () => ({

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatResetLine, highestWindow } from "./usageWindows";
-import type { ProviderUsage } from "@/server/collectors/subscriptions";
+import type { ProviderUsage } from "@/types/tokens";
 
 const t = (key: string) => key;
 // a values-capturing variant, needed wherever a test must see the actual interpolation.

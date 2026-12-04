@@ -1,5 +1,5 @@
 import type { Filters, SortKey } from "./boardView";
-import type { HealthRange } from "@/server/db/metrics";
+import type { HealthRange } from "@/types/health";
 
 const ID_CAP = 256;
 const VIEWS = ["board", "list"] as const;

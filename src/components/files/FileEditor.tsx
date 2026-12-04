@@ -7,7 +7,7 @@ import { useLocale, useTranslations } from "use-intl";
 import { ChevronLeft } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Envelope } from "@/lib/api";
-import type { FileRead, Root } from "@/server/collectors/files";
+import type { FileRead, Root } from "@/types/files";
 import { tabKey, type EditPatch, type EditState } from "@/lib/filesState";
 import { breadcrumbSegments } from "@/lib/breadcrumb";
 import { Breadcrumb } from "@/components/files/Breadcrumb";

@@ -1,4 +1,4 @@
-import type { HealthLatest } from "@/server/db/metrics";
+import type { HealthLatest } from "@/types/health";
 
 // Threshold-color formula shared by every usage/meter bar (originally SubscriptionCards.tsx's
 // inline WindowBar color, now reused by ServerPanel.tsx's per-metric bars).

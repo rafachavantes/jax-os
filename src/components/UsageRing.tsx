@@ -1,6 +1,6 @@
 "use client";
 
-import type { SubscriptionsPayload } from "@/server/collectors/subscriptions";
+import type { SubscriptionsPayload } from "@/types/tokens";
 import { formatResetLine, usageWindows } from "@/lib/usageWindows";
 import { ModalDialog } from "./ModalDialog";
 

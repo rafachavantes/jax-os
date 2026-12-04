@@ -8,7 +8,7 @@ import { retainOkMeta } from "@/lib/api";
 import { meterColorClass } from "@/lib/format";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 import { useTokensApi } from "@/lib/useTokensApi";
-import type { ProviderUsage, RateWindow, SubscriptionsPayload } from "@/server/collectors/subscriptions";
+import type { ProviderUsage, RateWindow, SubscriptionsPayload } from "@/types/tokens";
 
 // shortName: the label under each topbar ring — brand names, untranslated.
 export const PROVIDERS = [

@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { Envelope } from "@/lib/api";
 import { nextBoardState } from "@/lib/boardView";
-import type { KanbanBoard, LinearTeam } from "@/server/collectors/linear";
+import type { KanbanBoard, LinearTeam } from "@/types/kanban";
 import { moveIssue } from "@/components/kanban/KanbanColumn";
 import { reconcileWrite } from "@/components/kanban/PropertiesSidebar";
 

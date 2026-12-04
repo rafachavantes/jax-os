@@ -10,28 +10,10 @@ const TIMEOUT_MS = 10_000;
 const CONNECTION_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const PERCENTILES = ["p50", "p75", "p90", "p99"] as const;
 
+import type { EndpointComparison, EndpointPrices, EndpointRow, EndpointWindow } from "@/types/tools";
+export type { EndpointComparison, EndpointPrices, EndpointRow, EndpointWindow };
+
 export type OpenRouterCredential = { token: string; identity: string; revision: string };
-export type EndpointPrices = { prompt: number | null; completion: number | null };
-export type EndpointWindow = Percentile & { window: "30m" };
-export type EndpointRow = {
-  tag: string | null;
-  provider: string | null;
-  prices: EndpointPrices;
-  latency: EndpointWindow | null;
-  throughput: EndpointWindow | null;
-  supported_parameters: string[] | null;
-  partial: boolean;
-  eligible: boolean;
-  quantization: string | null;
-};
-export type EndpointComparison = {
-  connection: string;
-  model: string;
-  fetched_at: string;
-  stale: boolean;
-  error: string | null;
-  endpoints: EndpointRow[];
-};
 export type CompareEndpointsInput = {
   connection: string;
   model: string;

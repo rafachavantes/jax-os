@@ -12,7 +12,7 @@ import {
   type KanbanUrlState,
 } from "@/lib/cockpitUrl";
 import { moveTo, resolveTeamId } from "@/lib/kanbanMove";
-import type { KanbanBoard, LinearTeam } from "@/server/collectors/linear";
+import type { KanbanBoard, LinearTeam } from "@/types/kanban";
 import { KanbanColumn } from "@/components/kanban/KanbanColumn";
 import { ListView } from "@/components/kanban/ListView";
 import { FilterBar } from "@/components/kanban/FilterBar";

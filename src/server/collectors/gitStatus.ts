@@ -7,7 +7,9 @@ import type { GitProbe } from "./projects";
 
 const execFileAsync = promisify(execFile);
 
-export type FileGitStatus = "added" | "modified" | "deleted" | "untracked";
+import type { FileGitStatus } from "@/types/files";
+
+export type { FileGitStatus };
 
 // Highest-priority status wins when more than one changed path aggregates under the same immediate
 // child. ponytail: a fixed priority is enough for a tint, not a full status log.

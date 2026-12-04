@@ -17,11 +17,11 @@ import { InboxStrip } from "@/components/mission/InboxStrip";
 import { ServerPanel } from "@/components/mission/ServerPanel";
 import { MissionBlock } from "@/components/mission/MissionBlock";
 import { EventTicker } from "@/components/mission/EventTicker";
-import type { ProjectScan } from "@/server/collectors/projects";
-import type { Commit } from "@/server/collectors/activity";
-import type { HubEnvelopeData } from "@/server/db/workflows";
-import type { PrResult } from "@/server/collectors/github";
-import type { WorktreeResult } from "@/server/collectors/worktrees";
+import type { ProjectScan } from "@/types/mission";
+import type { Commit } from "@/types/mission";
+import type { HubEnvelopeData } from "@/types/workflow";
+import type { PrResult } from "@/types/mission";
+import type { WorktreeResult } from "@/types/mission";
 
 export type HomeView = "projects" | "activity";
 

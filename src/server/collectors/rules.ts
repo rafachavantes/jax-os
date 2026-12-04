@@ -12,18 +12,8 @@ import { hashBytes } from "./files";
 import { ABSENT_HASH, APP_KEYS, compose, computeStatus, type AppKey, type RuleDocs, type RuleSourceRevisions, type RuleStatus } from "../../lib/rules";
 import type { SeedSources } from "../db/rules";
 
-export type AppRuleInfo =
-  | { path: string; status: RuleStatus; disk: string | null; diskHash: string }
-  | { path: string; error: string };
-
-export type RulesData = {
-  canonical: string;
-  exceptions: Record<AppKey, string>;
-  apps: Record<AppKey, AppRuleInfo>;
-  // Per-stored-source revision (Task 1 §4): SHA-256 over each exact DB string,
-  // so the client can bind a save/preview to the source it actually read.
-  sourceRevisions: RuleSourceRevisions;
-};
+import type { AppRuleInfo, RulesData } from "@/types/tools";
+export type { AppRuleInfo, RulesData };
 
 // Raw-bytes hash (spec §4: "no normalization; same helper in GET and
 // apply"). Reuses files.ts's sha256 helper — ponytail: don't reimplement

@@ -1,4 +1,4 @@
-import type { ProviderUsage, RateWindow } from "@/server/collectors/subscriptions";
+import type { ProviderUsage, RateWindow } from "@/types/tokens";
 
 export type UsageWindowEntry = { label: string; win: RateWindow };
 

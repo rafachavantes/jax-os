@@ -10,14 +10,16 @@ import { dirname, join, sep } from "node:path";
 // relative import: vitest resolves no @/ alias for value imports in tested server modules
 import { reposRoot, vaultPath } from "../reposRoot";
 import { MutationRejected } from "../../lib/mutationOutcome";
+import type { DirListing, Entry, FileRead, GatedSearchScope, RepoRef, Root, SearchHit, SearchResult, SearchScope } from "@/types/files";
 import { defaultGitStatusForDir, type FileGitStatus } from "./gitStatus";
+
+export type { DirListing, Entry, FileRead, GatedSearchScope, RepoRef, Root, SearchHit, SearchResult, SearchScope };
 import { cacheGet, cachePut } from "./linear";
 
 // Frozen once, at this module's first import — matches how the old hardcoded constant behaved
 // and how every downstream consumer of projects.ts's REPOS_ROOT already treats it
 // (Global Constraints: "restart applies" in the literal sense, here only).
 export const ROOTS: { repos: string; vault: string | null } = { repos: reposRoot(), vault: vaultPath() };
-export type Root = keyof typeof ROOTS;
 
 // A generic root-taking operation dereferencing a null (unconfigured) vault throws "disabled"
 // — collectorResponse's existing catch (src/server/api.ts) turns that into exactly
@@ -36,11 +38,6 @@ export function activeRoots(): { root: Root; path: string }[] {
   return entries;
 }
 
-export type Entry = { name: string; isDir: boolean; mtime: string; size?: number; gitStatus: FileGitStatus | null };
-export type DirListing = { dirs: Entry[]; files: Entry[] };
-export type FileRead =
-  | { binary: false; content: string; hash: string; size: number }
-  | { binary: true; content: null; hash: string; size: number };
 
 // ".jax-trash" is a literal here, not the TRASH_DIR constant defined later — a module-level const
 // can't forward-reference one declared further down (TDZ); duplicating one short literal is
@@ -405,20 +402,15 @@ export function writeFile(root: Root, rel: string, content: string, baseHash: st
   return writeFileAt(resolveExisting(root, rel), content, baseHash);
 }
 
-export type SearchHit = { root: Root; rel: string; name: string };
-export type SearchResult = { hits: SearchHit[]; truncated: boolean };
 export const SEARCH_CAP = 200;
 export const SEARCH_MAX_DEPTH = 12;
 export const SEARCH_VISIT_CAP = 20000;
 export const SEARCH_TIME_MS = 5000;
 
-export type RepoRef = { kind: "repo"; name: string } | { kind: "vault" };
-export type SearchScope = RepoRef | { kind: "all" };
 
 // Decision 16's narrowing target: the routes hand the collectors the scope AFTER gateVaultScope,
 // which may be the internal-only `reposOnly` (vault disabled + scope=all). Never part of the
 // public SearchScope client-facing consumers (src/lib/filesWorkspace.ts) already use.
-export type GatedSearchScope = SearchScope | { kind: "reposOnly" };
 
 // Decision 16: root=vault/scope=vault are refused outright when the vault is unusable (off OR
 // unconfigured — both share the "disabled" answer rootPath already throws); scope=all simply

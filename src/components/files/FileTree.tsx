@@ -10,8 +10,8 @@ import {
 } from "lucide-react";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
-import type { DirListing, RepoRef, Root } from "@/server/collectors/files";
-import type { FileGitStatus } from "@/server/collectors/gitStatus";
+import type { DirListing, RepoRef, Root } from "@/types/files";
+import type { FileGitStatus } from "@/types/files";
 import type { InlineEdit, OpNote } from "@/lib/filesWorkspace";
 import { affectedPath, relativeToScope, scopedRel, serializeScope } from "../../lib/filesWorkspace";
 import { breadcrumbSegments } from "../../lib/breadcrumb";

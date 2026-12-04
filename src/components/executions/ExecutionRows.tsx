@@ -6,7 +6,7 @@ import { ChevronDown, ChevronRight, GitBranch } from "lucide-react";
 import { RelativeTime } from "@/components/RelativeTime";
 import { serializeFileSelection } from "@/lib/filesUrl";
 import type { ExecutionRow, ExecutionOutcome } from "@/lib/executions";
-import type { InspectionRow } from "@/server/collectors/execution-inspection";
+import type { InspectionRow } from "@/types/workflow";
 
 export function executionRunHref(destination: string, runId: string): string {
   const params = new URLSearchParams({ project: destination, run: runId, period: "all" });

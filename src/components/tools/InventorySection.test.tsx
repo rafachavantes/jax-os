@@ -14,7 +14,7 @@ vi.mock("@tanstack/react-query", () => ({ useQuery: () => harness.query }));
 vi.mock("./InventoryActionDialog", () => ({ InventoryActionDialog: () => null }));
 
 import { InventorySection } from "./InventorySection";
-import type { InventoryData, InventoryItem } from "@/server/collectors/inventory";
+import type { InventoryData, InventoryItem } from "@/types/tools";
 
 function item(overrides: Partial<InventoryItem> = {}): InventoryItem {
   return {

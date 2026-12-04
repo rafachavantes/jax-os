@@ -90,14 +90,8 @@ export type NativeUsageItem = {
   rawModel?: string | null;
 };
 
-export type SourceState = "available" | "empty" | "indexing" | "unavailable" | "disabled" | "incompatible";
-export type SourceCoverage = {
-  source: Harness;
-  state: SourceState;
-  lastRefresh: number | null;
-  progress: { filesDone: number; filesTotal: number } | null;
-  warnings: string[];
-};
+import type { SourceCoverage, SourceState } from "@/types/tokens";
+export type { SourceCoverage, SourceState };
 
 export type ParseOutcome<T> = { item: T } | { skip: string };
 

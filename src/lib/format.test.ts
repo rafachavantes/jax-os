@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { HealthLatest } from "@/server/db/metrics";
+import type { HealthLatest } from "@/types/health";
 import { fmtUptime, meterColorClass, meterValuesCompact } from "./format";
 
 describe("meterColorClass", () => {

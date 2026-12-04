@@ -7,14 +7,7 @@ import { fetchEnvelope } from "@/lib/api";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { RelativeTime } from "@/components/RelativeTime";
 import { deriveInventoryView, labelKey, stageKey } from "@/lib/tools";
-import type {
-  InventoryChange,
-  InventoryData,
-  InventoryExecutor,
-  InventoryItem,
-  InventoryKind,
-  InventoryPreview,
-} from "@/server/collectors/inventory"; // type-only
+import type { InventoryChange, InventoryData, InventoryExecutor, InventoryItem, InventoryKind, InventoryPreview } from "@/types/tools"; // type-only
 import { InventoryActionDialog } from "./InventoryActionDialog";
 import { InventoryReconcileDialog } from "./InventoryReconcileDialog";
 import css from "./tools.module.css";

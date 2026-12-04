@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "use-intl";
 import { ChevronLeft, ChevronRight, Folder } from "lucide-react";
-import type { DirListing, RepoRef } from "@/server/collectors/files";
+import type { DirListing, RepoRef } from "@/types/files";
 import { breadcrumbSegments } from "@/lib/breadcrumb";
 import { fetchRepoNames, repoNamesFromListing } from "@/lib/fileSearch";
 import { displayedTarget, relativeToScope, scopedRel } from "@/lib/filesWorkspace";

@@ -1,32 +1,8 @@
 import { cpus, hostname } from "node:os";
 import type Database from "better-sqlite3";
 
-export type HealthRange = "1h" | "24h" | "7d" | "90d";
-export type ServiceStatus = { units: Record<string, string>; containers: { name: string; state: string }[] };
-export type MetricPoint = {
-  ts: string;
-  cpuPct: number | null;
-  memUsedMb: number | null;
-  diskUsedGb: number | null;
-  load5: number | null;
-};
-export type HealthLatest = {
-  ts: string; cpuPct: number | null; memUsedMb: number | null; memTotalMb: number | null;
-  swapUsedMb: number | null; diskUsedGb: number | null; diskTotalGb: number | null;
-  load1: number | null; load5: number | null; load15: number | null; uptimeS: number | null;
-};
-export type HealthPayload = {
-  latest: HealthLatest | null;
-  series: MetricPoint[];
-  seriesMax: MetricPoint[] | null;
-  spark: MetricPoint[];
-  services: ServiceStatus | null;
-  collectedAgoS: number | null;
-  cores: number;
-  // Host-level, not per-sample — same value regardless of `latest` (Mission Control server
-  // panel's host line; audit 2026-09-19).
-  hostname: string;
-};
+import type { HealthLatest, HealthPayload, HealthRange, MetricPoint, ServiceStatus } from "@/types/health";
+export type { HealthLatest, HealthPayload, HealthRange, MetricPoint, ServiceStatus };
 
 const RANGE_MS: Record<HealthRange, number> = {
   "1h": 3_600_000,

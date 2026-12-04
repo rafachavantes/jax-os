@@ -1,5 +1,5 @@
-import type { DirListing, SearchHit, SearchScope } from "../server/collectors/files";
-import type { ContentHit } from "../server/collectors/fileContentSearch";
+import type { DirListing, SearchHit, SearchScope } from "@/types/files";
+import type { ContentHit } from "@/types/files";
 import { serializeScope } from "./filesWorkspace";
 
 export type FileSearchResponse = { ok: true; data: SearchHit[]; truncated: boolean } | { ok: false; error: string };

@@ -15,7 +15,7 @@ vi.mock("use-intl", () => ({
 }));
 
 import { InventoryActionDialog } from "./InventoryActionDialog";
-import type { InventoryItem, InventoryPreview } from "@/server/collectors/inventory";
+import type { InventoryItem, InventoryPreview } from "@/types/tools";
 
 const item: InventoryItem = {
   id: "a".repeat(64),

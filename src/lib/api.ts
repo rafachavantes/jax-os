@@ -1,4 +1,6 @@
-export type Envelope<T> = { ok: true; data: T } | { ok: false; error: string };
+import type { Envelope } from "@/types/api";
+
+export type { Envelope, TtydConfig } from "@/types/api";
 
 export async function fetchEnvelope<T>(url: string, signal?: AbortSignal): Promise<Extract<Envelope<T>, { ok: true }>> {
   const res = await fetch(url, { signal });
@@ -26,9 +28,4 @@ export function retainOkMeta<T>(
   return { data: previous?.data, error: incoming.error, updatedAt: previous?.updatedAt };
 }
 
-export type TtydConfig = {
-  configured: boolean;
-  reachable: boolean;
-  roUrl?: string;
-  rwUrl?: string;
-};
+

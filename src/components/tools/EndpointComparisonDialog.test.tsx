@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Routing } from "@/lib/agent-settings";
-import type { EndpointComparison } from "@/server/collectors/openrouter";
+import type { EndpointComparison } from "@/types/tools";
 
 vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,

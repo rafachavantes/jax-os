@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ProviderUsageModal, UsageRing, UsageRingUnavailable } from "./UsageRing";
-import type { ProviderUsage, SubscriptionsPayload } from "@/server/collectors/subscriptions";
+import type { ProviderUsage, SubscriptionsPayload } from "@/types/tokens";
 
 const t = (key: string) => key;
 

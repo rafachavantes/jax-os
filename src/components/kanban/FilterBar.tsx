@@ -2,7 +2,7 @@
 
 import { useTranslations } from "use-intl";
 import type { Filters, SortKey } from "@/lib/boardView";
-import type { KanbanIssue } from "@/server/collectors/linear";
+import type { KanbanIssue } from "@/types/kanban";
 
 // Linear priority ints → existing i18n keys (Urgent=1 … Low=4, None=0)
 const PRIORITY_OPTIONS: { value: number; key: string }[] = [

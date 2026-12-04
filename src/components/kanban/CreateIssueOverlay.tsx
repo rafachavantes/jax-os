@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
-import type { KanbanIssue, KanbanLabel, KanbanState, LinearMember } from "@/server/collectors/linear";
+import type { KanbanIssue, KanbanLabel, KanbanState, LinearMember } from "@/types/kanban";
 import { PRIORITY_LABEL, PRIORITY_ORDER, postCreateIssue } from "./PropertiesSidebar";
 
 const FIELD_CLASS =

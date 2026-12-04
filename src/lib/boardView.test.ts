@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { filterIssues, nextBoardState, sortIssues } from "./boardView";
-import type { KanbanIssue } from "@/server/collectors/linear";
+import type { KanbanIssue } from "@/types/kanban";
 
 const mk = (o: Partial<KanbanIssue>): KanbanIssue => ({
   id: "i", identifier: "ENG-1", title: "t", priority: 0, url: "", stateId: "s",

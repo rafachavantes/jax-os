@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCommentSender, draftMatches, reconcileComment, type CommentDraft } from "./commentSubmit";
-import type { IssueComment } from "@/server/collectors/linear";
+import type { IssueComment } from "@/types/kanban";
 
 const draft = (over: Partial<CommentDraft> = {}): CommentDraft => ({
   issueId: "i1",

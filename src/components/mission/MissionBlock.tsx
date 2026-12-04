@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { fetchEnvelope, type Envelope } from "@/lib/api";
 import { milestoneDotStyle, selectMissionBlockState } from "@/lib/missionBlock";
-import type { UserMission } from "@/server/db/missions";
+import type { UserMission } from "@/types/mission";
 
 // Spec §10: reads its own small, independent query — NOT buildMission/MissionModel
 // (spec §4a naming collision: this UserMission is the owner's declared cross-project

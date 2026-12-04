@@ -29,20 +29,14 @@ export const COMPONENT_IDS = [
 ] as const;
 export type ComponentId = (typeof COMPONENT_IDS)[number];
 
-export type ComponentState =
-  | "healthy" | "needs-configuration" | "failed" | "disabled-default"
-  | "disabled-explicit" | "unavailable" | "unknown" | "not-applicable";
-
-export type ComponentResult = {
-  id: ComponentId;
-  state: ComponentState;
-  // Bounded machine code: what was actually observed. Never prose, never a secret.
-  detail: string | null;
-  observedAt: string;
-  lastGoodAt: string | null;
+import type {
+  ComponentResult, ComponentState, ComponentsSection, PackageCandidate, PackageCounts,
+  PackagesSection, ResourcesSection, TmpCapacity,
+} from "@/types/health";
+export type {
+  ComponentResult, ComponentState, ComponentsSection, PackageCandidate, PackageCounts,
+  PackagesSection, ResourcesSection, TmpCapacity,
 };
-
-export type ComponentsSection = { observedAt: string; components: ComponentResult[] };
 
 export type MountInfo = {
   mountId: string;
@@ -98,16 +92,6 @@ export function selectMount(mounts: MountInfo[], path: string): MountInfo | null
 
 export type StatfsFacts = { bsize: number; blocks: number; bfree: number; bavail: number };
 
-export type TmpCapacity = {
-  path: string;
-  mountPath: string;
-  fsType: string;
-  tmpfs: boolean;
-  sharedRoot: boolean;
-  usedGb: number;
-  totalGb: number;
-  availableGb: number;
-};
 
 export function capacityFromStatfs(facts: StatfsFacts): Pick<TmpCapacity, "usedGb" | "totalGb" | "availableGb"> | null {
   const values = [facts.bsize, facts.blocks, facts.bfree, facts.bavail];
@@ -123,36 +107,6 @@ export function capacityFromStatfs(facts: StatfsFacts): Pick<TmpCapacity, "usedG
   return { usedGb: used / 1e9, totalGb: total / 1e9, availableGb: available / 1e9 };
 }
 
-export type ResourcesSection = {
-  observedAt: string;
-  lastGoodAt: string | null;
-  state: "ok" | "unavailable";
-  stale: boolean;
-  tmp: TmpCapacity | null;
-  warning: "mount-facts" | "statfs-failed" | null;
-};
-
-export type PackageCandidate = NormalizedPackageCandidate;
-
-export type PackageCounts = {
-  total: number;
-  shown: number;
-  remainder: number;
-  selectedNow: number | null;
-  held: number | null;
-  deferred: number | null;
-  unknown: number | null;
-};
-
-export type PackagesSection = {
-  observedAt: string;
-  lastGoodAt: string | null;
-  state: "ok" | "partial" | "unavailable";
-  candidates: PackageCandidate[];
-  counts: PackageCounts | null;
-  truncated: boolean;
-  warnings: PackageWarning[];
-};
 
 export type CliState = "present" | "missing" | "unknown";
 export type ProbeState = "ok" | "failed" | "unknown";

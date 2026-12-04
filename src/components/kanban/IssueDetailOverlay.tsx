@@ -4,7 +4,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { Pencil, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
-import type { IssueComment, IssueDetail } from "@/server/collectors/linear";
+import type { IssueComment, IssueDetail } from "@/types/kanban";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { Markdown } from "./Markdown";

@@ -7,7 +7,7 @@ import { SourceWarning } from "@/components/mission/SourceWarning";
 import { fetchEnvelope } from "@/lib/api";
 import type { Routing } from "@/lib/agent-settings";
 import { comparisonUrl, evaluateEndpoint, singlePercentileKey, type Match } from "@/lib/openrouter-comparison";
-import type { EndpointComparison, EndpointRow } from "@/server/collectors/openrouter";
+import type { EndpointComparison, EndpointRow } from "@/types/tools";
 import css from "./tools.module.css";
 
 export type EndpointComparisonHandle = { open: (refresh: boolean) => void };

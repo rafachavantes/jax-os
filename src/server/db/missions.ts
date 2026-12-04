@@ -5,20 +5,9 @@ import { MISSION_MILESTONE_NUMERIC_RE } from "../../lib/workflow";
 // Mission/MissionModel/MissionCard/MissionState (the existing per-project dashboard model).
 // Never import from src/lib/mission.ts here, and never rename these to bare `Mission*` — the
 // collision is the whole reason this spec put them in their own file.
-export type MilestoneState = "pending" | "in-progress" | "done";
-export type MissionMilestone = { title: string; state: MilestoneState };
-export type UserMissionState = "active" | "done" | "cancelled";
-export type UserMission = {
-  id: number;
-  name: string;
-  goal: string;
-  statusLine: string;
-  state: UserMissionState;
-  startedAt: string;
-  endedAt: string | null;
-  milestones: MissionMilestone[];
-  autonomous: boolean;
-};
+import type { MilestoneState, MissionMilestone, UserMission, UserMissionState } from "@/types/mission";
+
+export type { MilestoneState, MissionMilestone, UserMission, UserMissionState };
 
 const COLS = "id, name, goal, status_line, state, started_at, ended_at, milestones, autonomous";
 type RawRow = {

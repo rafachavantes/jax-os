@@ -7,13 +7,13 @@ import { useTranslations } from "use-intl";
 import { Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { fetchEnvelope, type Envelope, type TtydConfig } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";
-import type { Agent } from "@/server/collectors/tmux";
+import type { Agent } from "@/types/mission";
 import { useMission } from "@/lib/useMission";
 import { buildMission, paneAccessSelector, postWorkflowAction, type Mission, type MissionCard, type MissionPane } from "@/lib/mission";
 import { findMobilePane } from "@/lib/mosaicView";
 import { pillReadinessOf } from "@/components/Topbar";
-import type { ProjectScan } from "@/server/collectors/projects";
-import type { HubEnvelopeData } from "@/server/db/workflows";
+import type { ProjectScan } from "@/types/mission";
+import type { HubEnvelopeData } from "@/types/workflow";
 import { SessionCard } from "@/components/sessions/SessionCard";
 import {
   accessFailureStatus,

@@ -6,14 +6,14 @@
 // (the same convention src/server/collectors/projects.ts documents in the opposite direction).
 
 import type { Envelope } from "./api";
-import type { Project, ProjectGate, ProjectScan, ProjectStage } from "../server/collectors/projects";
-import type { Capsule, HubActiveRun, HubActiveRunSummary, HubCodexSession, HubEnvelopeData, HubLastRun, HubPane, HubProject, HubScopedActivity, HubSessionSeat, HubSessionSplit, HubSessionStatus, HubTimelineEvent, LoopSummary, PaneRuntime, PendingQuestion } from "../server/db/workflows";
-import type { CiState, Pr, PrResult } from "../server/collectors/github";
-import type { Commit } from "../server/collectors/activity";
-import type { WorktreeResult } from "../server/collectors/worktrees";
+import type { Project, ProjectGate, ProjectScan, ProjectStage } from "@/types/mission";
+import type { Capsule, HubActiveRun, HubActiveRunSummary, HubCodexSession, HubEnvelopeData, HubLastRun, HubPane, HubProject, HubScopedActivity, HubSessionSeat, HubSessionSplit, HubSessionStatus, HubTimelineEvent, LoopSummary, PaneRuntime, PendingQuestion } from "@/types/workflow";
+import type { CiState, Pr, PrResult } from "@/types/mission";
+import type { Commit } from "@/types/mission";
+import type { WorktreeResult } from "@/types/mission";
 import { CONTRACT_STATUSES, STAGES, paneKey, type ContractStatus, type Role, type Stage } from "./workflow";
 import type { SessionAccessSelector } from "./sessionAccess";
-import type { CodexTerminal } from "../server/collectors/codex-tmux";
+import type { CodexTerminal } from "@/types/mission";
 
 export type MissionState = "unknown" | "needs-you" | "stuck" | "working" | "waiting" | "idle";
 

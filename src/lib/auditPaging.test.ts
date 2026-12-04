@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MutationPage, MutationRow } from "@/server/db/mutations";
+import type { MutationPage, MutationRow } from "@/types/audit";
 import {
   auditReducer, beginAuditLoadMore, emptyAuditState, mergeAuditRows,
   type AuditAction, type AuditViewState,

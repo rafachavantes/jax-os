@@ -8,7 +8,7 @@ import { Suspense } from "react";
 import { fetchEnvelope } from "@/lib/api";
 import { parseHealthSearch, searchHref, serializeHealthSearch } from "@/lib/cockpitUrl";
 import { fmtUptime } from "@/lib/format";
-import type { HealthPayload, HealthRange } from "@/server/db/metrics"; // type-only
+import type { HealthPayload, HealthRange } from "@/types/health"; // type-only
 import { LineChart, Sparkline } from "@/components/health/Charts";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";

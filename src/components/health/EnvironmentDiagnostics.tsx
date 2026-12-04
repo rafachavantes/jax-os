@@ -7,10 +7,8 @@ import { useTranslations } from "use-intl";
 import { fetchEnvelope } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";
-import type {
-  ComponentState, ComponentsSection, PackagesSection, ResourcesSection,
-} from "@/server/collectors/environment";
-import type { WorkloadsSection } from "@/server/collectors/workloads";
+import type { ComponentState, ComponentsSection, PackagesSection, ResourcesSection } from "@/types/health";
+import type { WorkloadsSection } from "@/types/health";
 
 const POLL_MS = { components: 60_000, resources: 10_000, workloads: 15_000, packages: 60_000 } as const;
 

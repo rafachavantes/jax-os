@@ -4,7 +4,7 @@ import {
   summarizeBuckets, unlinkedKey, projectSectionKey,
   type BoardEntry, type MissionBucket, type MissionCard, type MissionCardScope, type MissionGroup,
 } from "./mission";
-import type { HubSessionStatus } from "../server/db/workflows";
+import type { HubSessionStatus } from "@/types/workflow";
 import { U } from "./multiSessionFixtures";
 
 function card(over: Partial<MissionCard> & { dir: string }): MissionCard {

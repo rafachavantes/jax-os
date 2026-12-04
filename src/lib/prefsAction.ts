@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { Envelope } from "@/lib/api";
 import { postWorkflowAction } from "@/lib/mission";
-import type { HubEnvelopeData, ProjectPrefs } from "@/server/db/workflows";
+import type { HubEnvelopeData, ProjectPrefs } from "@/types/workflow";
 
 export const HUB_QUERY_KEY = ["mission", "hub"];
 

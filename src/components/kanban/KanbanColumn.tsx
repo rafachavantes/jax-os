@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { KanbanIssue, KanbanState } from "@/server/collectors/linear";
+import type { KanbanIssue, KanbanState } from "@/types/kanban";
 import { write, writeGuidance, type WriteGuidance, type WriteOutcome } from "@/components/kanban/PropertiesSidebar";
 import { IssueCard } from "./IssueCard";
 

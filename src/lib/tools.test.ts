@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deriveInventoryView, labelKey, stageKey } from "./tools";
-import type { InventoryData, InventoryItem } from "../server/collectors/inventory";
+import type { InventoryData, InventoryItem } from "@/types/tools";
 
 function item(partial: Partial<InventoryItem> & Pick<InventoryItem, "id" | "executor" | "kind" | "name">): InventoryItem {
   return {

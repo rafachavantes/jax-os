@@ -252,7 +252,7 @@ describe("Respond opens only the card holding the event (spec §8.4)", () => {
 import { ProjectsColumn } from "./ProjectsColumn";
 import { footerSegments } from "./GroupFrame";
 import { missionOf, mkActivity, mkHubProject, mkPane, mkProject, mkSeat, mkSplit, runSummary, U as FU } from "@/lib/multiSessionFixtures";
-import type { HubActiveRun, HubSessionSplit } from "@/server/db/workflows";
+import type { HubActiveRun, HubSessionSplit } from "@/types/workflow";
 import { AnswerDraftsProvider } from "./AnswerDrafts";
 
 const A = FU("a");

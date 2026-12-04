@@ -7,7 +7,7 @@ import { useTranslations } from "use-intl";
 import { Suspense, useEffect, useReducer, useRef } from "react";
 import { parseAuditSearch, searchHref, serializeAuditSearch } from "@/lib/cockpitUrl";
 import { fetchEnvelope, type Envelope } from "@/lib/api";
-import type { MutationPage } from "@/server/db/mutations";
+import type { MutationPage } from "@/types/audit";
 import {
   auditFilterIdentity, auditReducer, beginAuditLoadMore, emptyAuditState,
 } from "@/lib/auditPaging";

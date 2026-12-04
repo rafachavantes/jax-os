@@ -2,22 +2,9 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
-export type ZombieRow = { pid: number; ppid: number; ageSeconds: number; parentCommand: string | null };
-// M5 Task 3: architecture is part of identity — two architectures of one name are two rows.
-export type PackageRow = { name: string; arch: string; key: string; fromVersion: string; toVersion: string; security: boolean };
+import type { Alert, AlertSource, PackageRow, ZombieRow } from "@/types/health";
 
-export type AlertSource = "disk" | "load" | "zombies" | "packages";
-
-export type Alert =
-  | { kind: "disk"; mount: string; usedPercent: number }
-  | { kind: "load"; load5: number; cores: number }
-  | { kind: "zombies"; count: number; rows: ZombieRow[] }
-  | { kind: "updates"; count: number; rows: PackageRow[] }
-  // M5 Task 3: an ordinary probe failure is an explicit source state, not a silently omitted
-  // alert. Existing array consumers keep their fields; this is an additive variant.
-  | { kind: "source"; source: AlertSource; state: "failed" }
-  // A caller timeout leaves the original package probe pending; that is not a failed source.
-  | { kind: "source"; source: "packages"; state: "pending" };
+export type { Alert, AlertSource, PackageRow, ZombieRow };
 
 // df -P guarantees one line per filesystem. Filter to /dev/* so pseudo
 // filesystems (/run/lock at 5MB) never false-alert.
@@ -193,12 +180,8 @@ export function parseSimulationRows(out: string): PackageNameArch[] {
   return parseSimulationListing(out).rows.map(({ name, arch }) => ({ name, arch }));
 }
 
-export type PackageWarning =
-  | "package-query-failed"
-  | "candidates-unrecognized"
-  | "hold-unavailable"
-  | "simulation-unavailable"
-  | "architecture-unavailable";
+import type { NormalizedPackageCandidate, PackageCandidateReason, PackageWarning } from "@/types/health";
+export type { NormalizedPackageCandidate, PackageCandidateReason, PackageWarning };
 
 export type PackageChildFacts = { ok: boolean; observedAt: string; lastGoodAt: string | null };
 
@@ -221,20 +204,6 @@ export type PackageObservation = {
   };
 };
 
-export type PackageCandidateReason = "held" | "selected-now" | "deferred-unknown" | "unknown";
-
-export type NormalizedPackageCandidate = {
-  key: string;
-  name: string;
-  arch: string;
-  fromVersion: string;
-  toVersion: string;
-  security: boolean;
-  held: boolean;
-  selectedNow: boolean;
-  conflict: boolean;
-  reason: PackageCandidateReason;
-};
 
 export type NormalizedPackageSet = {
   candidates: NormalizedPackageCandidate[];

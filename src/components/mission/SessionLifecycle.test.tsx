@@ -22,7 +22,7 @@ import {
 import { ProjectsColumn } from "./ProjectsColumn";
 import { AnswerDraftsProvider, createAnswerDraftStore, draftKeys, draftUpdater } from "./AnswerDrafts";
 import { missionOf, mkActivity, mkHubProject, mkPane, mkSeat, mkSplit, runSummary, U } from "@/lib/multiSessionFixtures";
-import type { HubActiveRun, HubSessionSplit } from "@/server/db/workflows";
+import type { HubActiveRun, HubSessionSplit } from "@/types/workflow";
 
 const A = U("a");
 const B = U("b");
