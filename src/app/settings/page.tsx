@@ -10,7 +10,7 @@ import { MissionSettingsSection } from "@/components/tools/MissionSettingsSectio
 import { OpenCodeProvidersSection } from "@/components/tools/OpenCodeProvidersSection";
 import { RulesSection } from "@/components/rules/RulesSection";
 import { InventorySection } from "@/components/tools/InventorySection";
-import css from "@/components/tools/tools.module.css";
+import { toolStyles as css } from "@/components/tools/toolStyles";
 
 export default function SettingsPage() {
   const t = useTranslations("tools");

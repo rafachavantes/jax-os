@@ -67,7 +67,7 @@ describe("InventoryActionDialog", () => {
     expect(html).toContain("confirm");
     expect(html).toContain('type="checkbox"');
     expect(html).toContain("recheck");
-    expect(html).toMatch(/primaryButton[^>]*disabled/);
+    expect(html).toMatch(/primaryButton[^>]*\sdisabled(?:="")?(?=[\s>])/);
   });
 
   it("renders the refused/uncertain error in an accessible live region", () => {
@@ -115,8 +115,8 @@ describe("InventoryActionDialog", () => {
         onClose: () => {},
       }),
     );
-    expect(fresh).toMatch(/primaryButton(?![^>]*disabled)[^>]*>apply</);
-    expect(html).toMatch(/primaryButton[^>]*disabled/);
-    expect(html.match(/<button[^>]*dialogClose[^>]*>close<\/button>/)?.[0]).not.toMatch(/\bdisabled\b/);
+    expect(fresh).toMatch(/primaryButton(?![^>]*\sdisabled(?:="")?(?=[\s>]))[^>]*>apply</);
+    expect(html).toMatch(/primaryButton[^>]*\sdisabled(?:="")?(?=[\s>])/);
+    expect(html.match(/<button[^>]*dialogClose[^>]*>close<\/button>/)?.[0]).not.toMatch(/\sdisabled(?:="")?(?=[\s>])/);
   });
 });

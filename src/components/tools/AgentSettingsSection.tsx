@@ -25,7 +25,7 @@ import { agentsOf, useGeneralSettings, SETTINGS_QUERY_KEY, type Agents } from "@
 import { OpenRouterRouting } from "./OpenRouterRouting";
 import { classifyWrite, postJson, useToolsDraft, writeKindText } from "./ToolsDraftProvider";
 import { BTN, GHOST } from "./ui";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 type Payload = {
   editor_revision?: EditorRevision;

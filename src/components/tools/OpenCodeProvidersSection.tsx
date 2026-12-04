@@ -19,7 +19,7 @@ import { ProviderModelDialog } from "./ProviderModelDialog";
 import { ProviderRemovalDialog, type RemovalTarget } from "./ProviderRemovalDialog";
 import { classifyWrite, postJson, useToolsDraft, writeKindText } from "./ToolsDraftProvider";
 import { BTN, GHOST } from "./ui";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 type Payload = { editor_revision?: EditorRevision; connections: ConnectionChoice[] };
 

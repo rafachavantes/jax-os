@@ -6,7 +6,7 @@ import { compactRouting, QUANTIZATIONS, type Percentile, type PercentileKey, typ
 import { canCompare, singlePercentileKey } from "@/lib/openrouter-comparison";
 import { EndpointComparisonDialog, type EndpointComparisonHandle } from "./EndpointComparisonDialog";
 import { useToolsDraft } from "./ToolsDraftProvider";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 const KEYS: PercentileKey[] = ["p50", "p75", "p90", "p99"];
 

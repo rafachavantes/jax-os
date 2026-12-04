@@ -9,7 +9,7 @@ import { isValidCredentialEnvName, type CredentialRef, type EditorRevision } fro
 import { classifyWrite, postJson, useToolsDraft, writeKindText, type CredentialDialogRequest } from "./ToolsDraftProvider";
 import { BTN, FIELD, GHOST } from "./ui";
 import { ModalDialog } from "../ModalDialog";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 type EnvStatus = "configured" | "missing" | "unknown";
 

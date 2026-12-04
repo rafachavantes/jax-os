@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslations } from "use-intl";
 import type { InventoryItem, InventoryPreview } from "@/types/tools"; // type-only
 import { ModalDialog } from "../ModalDialog";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 export function InventoryActionDialog({
   item,

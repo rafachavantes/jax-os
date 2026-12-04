@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useTranslations } from "use-intl";
 import { ModalDialog } from "../ModalDialog";
-import css from "./tools.module.css";
+import { toolStyles as css } from "./toolStyles";
 
 // Settings-only recovery confirmation (F4): uses the preview-reconcile safe
 // fields, never a live item/action preview, so it also works for an item that
