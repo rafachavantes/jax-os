@@ -276,3 +276,66 @@ func TestTokensUsageCollectMultiPassHistoricalFilesRolledUpImmediately(t *testin
 		t.Fatalf("tokens after same-day historical batch = %v want 240", tokens)
 	}
 }
+
+func TestTokensUsageCollectClosedDBReturnsSafeError(t *testing.T) {
+	env := usageTestEnv(t)
+	collector, _ := collectorForEnv(t, env)
+	env.srv = New(Options{
+		DB:             env.handle,
+		JaxosHome:      env.jaxosHome,
+		UserHome:       env.userHome,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		Now:            func() time.Time { return env.now },
+		Cores:          func() int { return 4 },
+		Hostname:       func() (string, error) { return "testhost", nil },
+		UsageCollector: collector,
+	})
+	if err := env.handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec := env.do(t, "POST", "/api/tokens/usage/collect", "", nil)
+	body := decodeBody(t, rec)
+	if rec.Code != 200 || body["ok"] != false || body["error"] != "usage unavailable" {
+		t.Fatalf("closed db collect = %d %v", rec.Code, body)
+	}
+}
+
+func TestTokensUsageCollectRollupFailurePropagatesSafeError(t *testing.T) {
+	env := usageTestEnv(t)
+	collector, roots := collectorForEnv(t, env)
+	env.srv = New(Options{
+		DB:             env.handle,
+		JaxosHome:      env.jaxosHome,
+		UserHome:       env.userHome,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		Now:            func() time.Time { return env.now },
+		Cores:          func() int { return 4 },
+		Hostname:       func() (string, error) { return "testhost", nil },
+		UsageCollector: collector,
+	})
+	line := `{"type":"assistant","sessionId":"sess-1","timestamp":"2026-11-17T10:00:00Z",` +
+		`"message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+	if err := os.MkdirAll(filepath.Join(roots.Claude, "proj"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roots.Claude, "proj", "sess.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		if _, err := tx.ExecContext(context.Background(),
+			"INSERT INTO native_usage_rollup_state (id, frozen_through_day) VALUES (1, '2026-08-20')"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(context.Background(),
+			`CREATE TRIGGER fail_usage_rollup BEFORE INSERT ON native_usage_days
+			 BEGIN SELECT RAISE(ABORT, 'rollup failed'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := env.do(t, "POST", "/api/tokens/usage/collect", "", nil)
+	body := decodeBody(t, rec)
+	if rec.Code != 200 || body["ok"] != false || body["error"] != "usage unavailable" {
+		t.Fatalf("rollup failure collect = %d %v", rec.Code, body)
+	}
+}

@@ -168,11 +168,21 @@ func ResolveUsageProjects(ctx context.Context, handle *db.DbHandle, deps Project
 			}
 		}
 		if project == "" {
-			if value, err := db.LookupWorkflowEventProjectBySession(ctx, handle.Reader(), group.SessionID); err == nil && value != nil {
+			value, err := db.LookupWorkflowEventProjectBySession(ctx, handle.Reader(), group.SessionID)
+			if err != nil {
+				failed++
+				continue
+			}
+			if value != nil {
 				project = *value
 			}
 			if project == "" && group.ParentID != nil {
-				if value, err := db.LookupWorkflowEventProjectBySession(ctx, handle.Reader(), *group.ParentID); err == nil && value != nil {
+				value, err := db.LookupWorkflowEventProjectBySession(ctx, handle.Reader(), *group.ParentID)
+				if err != nil {
+					failed++
+					continue
+				}
+				if value != nil {
 					project = *value
 				}
 			}

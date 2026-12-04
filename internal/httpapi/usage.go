@@ -86,6 +86,10 @@ func (s *Server) handleUsageCollect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusOK, "usage unavailable")
 		return
 	}
-	result, _ := s.usageCollector.RunCatchUpLoop(r.Context(), 30*time.Second)
+	result, err := s.usageCollector.RunCatchUpLoop(r.Context(), 30*time.Second)
+	if err != nil {
+		writeErr(w, http.StatusOK, "usage unavailable")
+		return
+	}
 	writeOK(w, result)
 }

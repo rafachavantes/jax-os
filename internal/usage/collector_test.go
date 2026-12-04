@@ -505,3 +505,36 @@ func TestJsonlEmptyAndUnsupportedOnlyRootsReportEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectorPropagatesRollupErrorAndKeepsSourceFailurePartialSuccess(t *testing.T) {
+	env := newUsageTestEnv(t)
+	writeFile(t, filepath.Join(env.roots.Claude, "proj", "sess.jsonl"), claudeLine("m1", "sess-1", "2026-11-17T10:00:00Z")+"\n")
+	// OpenCode DB is intentionally missing: source fails safely, DB stays healthy.
+	result, err := env.collector.RunCatchUpLoop(context.Background(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("partial source failure should succeed when warning persisted: %v", err)
+	}
+	if !result.CaughtUp {
+		t.Fatalf("result = %+v", result)
+	}
+	opencode := findStatus(t, env.handle, "opencode")
+	if opencode == nil || opencode.State != "unavailable" {
+		t.Fatalf("opencode status = %+v", opencode)
+	}
+
+	// Now force RefreshUsageRollups to fail at the DB layer and confirm propagation.
+	if err := env.handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`CREATE TRIGGER fail_rollup_delete BEFORE DELETE ON native_usage_days
+			 BEGIN SELECT RAISE(ABORT, 'rollup failed'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.collector.RunPass(context.Background()); err == nil {
+		t.Fatal("expected RunPass error when rollup fails")
+	}
+	if _, err := env.collector.RunCatchUpLoop(context.Background(), time.Second); err == nil {
+		t.Fatal("expected RunCatchUpLoop error when rollup fails")
+	}
+}
