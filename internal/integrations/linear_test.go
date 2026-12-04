@@ -248,6 +248,19 @@ func TestLinearIssuePaginationIncompleteOnRepeatedCursor(t *testing.T) {
 	}
 }
 
+func TestLinearIssuePaginationIncompleteOnMissingCursor(t *testing.T) {
+	client, _ := linearServer(t, func(t *testing.T, call linearCall) (int, string) {
+		return 200, marshalJSON(t, issueDetailResponse([]map[string]any{childNode("ENG-1", "started")}, true, ""))
+	})
+	detail, err := client.GetIssueDetail(context.Background(), "issue-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !detail.ChildrenIncomplete || detail.ChildrenTruncated {
+		t.Fatalf("flags = truncated:%v incomplete:%v", detail.ChildrenTruncated, detail.ChildrenIncomplete)
+	}
+}
+
 func TestLinearIssuePaginationCeiling(t *testing.T) {
 	first := make([]map[string]any, 0, 999)
 	for i := 1; i <= 999; i++ {

@@ -233,6 +233,13 @@ func TestSubscriptionsHTTPStatusMapping(t *testing.T) {
 			if payload.Anthropic.OK || payload.Anthropic.Error != tc.want {
 				t.Fatalf("status %d -> %+v", tc.status, payload.Anthropic)
 			}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), "tok-claude") {
+				t.Fatalf("token leaked in error payload: %s", raw)
+			}
 		})
 	}
 }
