@@ -2,8 +2,10 @@ package flow
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -282,14 +284,19 @@ func TestUpdateStatusMDSkipsFIFO(t *testing.T) {
 }
 
 func TestUpdateStatusMDConcurrentReadersNeverSeePartialFile(t *testing.T) {
-	e, _, _ := testEnv(t)
+	e, out, _ := testEnv(t)
 	repo := filepath.Join(e.AllowlistRoot, "repo")
-	writeStatus(t, repo, "---\nproject: P\nstage: spec\nupdated: 2026-01-01T00:00:00-03:00\n---\n\n## Now\nstart\n")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.FixedZone("-03", -3*3600))
+	now := base
+	e.Now = func() time.Time { return now }
+	writeStatus(t, repo, "---\nproject: P\nstage: spec\nupdated: "+ISO8601(base)+"\n---\n\n## Now\nstart\n")
 	path := filepath.Join(repo, ".jax-os", "status.md")
 
+	const totalUpdates = 100
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var bad error
+	var reads int
 	var mu sync.Mutex
 	wg.Add(1)
 	go func() {
@@ -307,27 +314,90 @@ func TestUpdateStatusMDConcurrentReadersNeverSeePartialFile(t *testing.T) {
 				mu.Unlock()
 				return
 			}
-			if len(data) == 0 || !bytes.HasPrefix(data, []byte("---\n")) || !bytes.Contains(data, []byte("\n## Now\n")) {
+			if err := validateStatusSnapshot(string(data), base, totalUpdates); err != nil {
 				mu.Lock()
-				bad = &partialFileError{data: string(data)}
+				bad = err
 				mu.Unlock()
 				return
 			}
+			mu.Lock()
+			reads++
+			mu.Unlock()
 		}
 	}()
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.FixedZone("-03", -3*3600))
-	for i := 0; i < 100; i++ {
+
+	for i := 1; i <= totalUpdates; i++ {
+		now = base.Add(time.Duration(2*i) * time.Second)
 		UpdateStatusMD(e, StatusManifest{
-			Repo: repo, Kind: "build", Branch: "feat/x",
-			DispatchStart: base.Add(time.Duration(i+1) * time.Second),
-			WorkerSummary: "summary",
+			Repo:          repo,
+			Kind:          "build",
+			Branch:        fmt.Sprintf("feat/gen-%03d", i),
+			DispatchStart: base.Add(time.Duration(2*i-1) * time.Second),
+			WorkerSummary: fmt.Sprintf("summary-gen-%03d", i),
 		})
 	}
 	close(stop)
 	wg.Wait()
 	if bad != nil {
-		t.Fatalf("reader saw a partial file: %v", bad)
+		t.Fatalf("reader saw invalid or torn status.md: %v", bad)
 	}
+	if reads == 0 {
+		t.Fatal("concurrent reader performed zero reads")
+	}
+	if out.String() != "" {
+		t.Fatalf("updates were skipped or warned:\n%s", out.String())
+	}
+	finalRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalText := string(finalRaw)
+	wantUpdated := "updated: " + ISO8601(base.Add(time.Duration(2*totalUpdates)*time.Second)) + "\n"
+	for _, want := range []string{
+		"stage: build\n",
+		fmt.Sprintf("branch: feat/gen-%03d\n", totalUpdates),
+		wantUpdated,
+		fmt.Sprintf("## Now\nsummary-gen-%03d\n", totalUpdates),
+	} {
+		if !strings.Contains(finalText, want) {
+			t.Fatalf("final status.md missing %q:\n%s", want, finalText)
+		}
+	}
+}
+
+func validateStatusSnapshot(text string, base time.Time, maxGen int) error {
+	if text == "" || !strings.HasPrefix(text, "---\n") {
+		return &partialFileError{data: text}
+	}
+	fields, _, body, ok := parseStatusFrontmatter(text)
+	if !ok {
+		return &partialFileError{data: text}
+	}
+	const heading = "## Now\n"
+	idx := strings.Index(body, heading)
+	if idx < 0 || !strings.HasSuffix(body, "\n") {
+		return &partialFileError{data: text}
+	}
+	summary := strings.TrimSuffix(body[idx+len(heading):], "\n")
+	if fields["stage"] == "spec" {
+		if fields["updated"] != ISO8601(base) || summary != "start" {
+			return &partialFileError{data: text}
+		}
+		return nil
+	}
+	if fields["stage"] != "build" || !strings.HasPrefix(summary, "summary-gen-") {
+		return &partialFileError{data: text}
+	}
+	gen, err := strconv.Atoi(strings.TrimPrefix(summary, "summary-gen-"))
+	if err != nil || gen < 1 || gen > maxGen {
+		return &partialFileError{data: text}
+	}
+	wantBranch := fmt.Sprintf("feat/gen-%03d", gen)
+	wantUpdated := ISO8601(base.Add(time.Duration(2*gen) * time.Second))
+	if fields["branch"] != wantBranch || fields["updated"] != wantUpdated {
+		return &partialFileError{data: text}
+	}
+	return nil
 }
 
 type partialFileError struct{ data string }
