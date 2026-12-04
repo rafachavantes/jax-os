@@ -113,10 +113,26 @@ func isAPIPath(p string) bool {
 	return p == "/api" || strings.HasPrefix(p, "/api/")
 }
 
-// pathHygieneMiddleware sits outside rootMux so traversal never reaches ServeMux's
-// canonicalization redirect.
+// isAmbiguousAPIPath detects requests whose decoded path lands in the /api namespace
+// (such as /api%2fhealth or /api%2Ffoo) while their escaped path does not start with
+// /api/, which would otherwise bypass ServeMux's /api/ prefix and reach the SPA handler.
+func isAmbiguousAPIPath(u *url.URL) bool {
+	if strings.HasPrefix(strings.ToLower(u.RawPath), "/api%2f") {
+		return true
+	}
+	return isAPIPath(u.Path) && !isAPIPath(u.EscapedPath())
+}
+
+// pathHygieneMiddleware sits outside rootMux so traversal and ambiguous encoded /api
+// separators never reach ServeMux's canonicalization redirect or the SPA fallback.
 func pathHygieneMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAmbiguousAPIPath(r.URL) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "no-store")
+			handleAPINotFound(w, r)
+			return
+		}
 		if !hasDangerousPath(r.URL.Path) && !hasDangerousPath(r.URL.RawPath) {
 			next.ServeHTTP(w, r)
 			return
@@ -202,6 +218,12 @@ func serveFileContent(w http.ResponseWriter, r *http.Request, file fs.File, info
 func newSPAHandler(webFS fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// Defense-in-depth: never serve index.html for any /api path or encoded /api separator.
+		if isAPIPath(r.URL.Path) || isAmbiguousAPIPath(r.URL) {
+			w.Header().Set("Cache-Control", "no-store")
+			handleAPINotFound(w, r)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -224,7 +246,12 @@ func newSPAHandler(webFS fs.FS) http.Handler {
 		file, err := webFS.Open(rel)
 		if err == nil {
 			info, statErr := file.Stat()
-			if statErr == nil && !info.IsDir() {
+			if statErr != nil {
+				_ = file.Close()
+				http.NotFound(w, r)
+				return
+			}
+			if !info.IsDir() {
 				w.Header().Set("Content-Type", contentTypeFor(rel))
 				if strings.HasPrefix(rel, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

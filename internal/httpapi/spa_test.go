@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 const spaIndexHTML = "<!doctype html><html><body><div id=\"root\"></div></body></html>"
@@ -293,4 +295,72 @@ func TestWebFSNilPreservesAPIOnlyBehavior(t *testing.T) {
 	if rec := env.do(t, http.MethodGet, "/api/health", "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/health status = %d, want 200", rec.Code)
 	}
+}
+
+func TestEncodedAPISeparatorReturnsJSONNotFoundNeverHTML(t *testing.T) {
+	env := newSPAEnv(t)
+	for _, target := range []string{"/api%2fhealth", "/api%2Fnonexistent", "/api%2f"} {
+		rec := env.do(t, http.MethodGet, target, "", nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404 (body %q)", target, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+			t.Fatalf("%s content-type = %q", target, got)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("%s cache-control = %q", target, got)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("%s x-content-type-options = %q", target, got)
+		}
+		if rec.Body.String() != `{"ok":false,"error":"not found"}` {
+			t.Fatalf("%s body = %q", target, rec.Body.String())
+		}
+	}
+	// Normal /api/health remains unaffected.
+	if rec := env.do(t, http.MethodGet, "/api/health", "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/health status = %d, want 200", rec.Code)
+	}
+	// Defense-in-depth: direct invocation of newSPAHandler never falls back to index.html on /api paths.
+	_, root := newSPAWebDir(t)
+	handler := newSPAHandler(root.FS())
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, request(http.MethodGet, "/api/health", ""))
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" || rec.Body.String() != `{"ok":false,"error":"not found"}` {
+		t.Fatalf("direct SPA /api/health = %d %q %q", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
+	}
+}
+
+type statErrFile struct {
+	statErr error
+}
+
+func (f statErrFile) Stat() (fs.FileInfo, error) { return nil, f.statErr }
+func (f statErrFile) Read(_ []byte) (int, error) { return 0, f.statErr }
+func (f statErrFile) Close() error               { return nil }
+
+type statErrFS struct {
+	base    fs.FS
+	badName string
+	statErr error
+}
+
+func (f statErrFS) Open(name string) (fs.File, error) {
+	if name == f.badName {
+		return statErrFile{statErr: f.statErr}, nil
+	}
+	return f.base.Open(name)
+}
+
+func TestSPAStatErrorReturnsNotFoundNeverIndex(t *testing.T) {
+	webFS := statErrFS{
+		base: fstest.MapFS{
+			"index.html": &fstest.MapFile{Data: []byte(spaIndexHTML)},
+		},
+		badName: "secret-entry",
+		statErr: fs.ErrPermission,
+	}
+	env := newTestEnv(t, func(opts *Options) { opts.WebFS = webFS })
+	rec := env.do(t, http.MethodGet, "/secret-entry", "", nil)
+	assertPlainNotFound(t, rec, "/secret-entry")
 }

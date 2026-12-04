@@ -1,20 +1,27 @@
 import { Suspense, lazy } from "react";
 import type { ComponentType, ReactElement } from "react";
 
-type LoaderResult = ComponentType<Record<string, unknown>> | { default: ComponentType<Record<string, unknown>> };
+type LoaderResult<P> = ComponentType<P> | { default: ComponentType<P> };
+
+function isDefaultExportModule<P>(
+  loaded: LoaderResult<P>,
+): loaded is { default: ComponentType<P> } {
+  return typeof loaded === "object" && loaded !== null && "default" in loaded;
+}
 
 // Next-compatible dynamic adapter: React.lazy + Suspense, accepting both a module with a
-// default export and a named-export loader (e.g. import(...).then(mod => mod.DiffEditor)).
-export default function dynamic<P extends Record<string, unknown> = Record<string, never>>(
-  loader: () => Promise<LoaderResult>,
+// default export and a named-export loader (e.g. import(...).then(mod => mod.DiffEditor),
+// including React.memo / React.forwardRef exotic components).
+export default function dynamic<P extends object = Record<string, never>>(
+  loader: () => Promise<LoaderResult<P>>,
   _opts?: { ssr?: boolean },
 ): ComponentType<P> {
   const Lazy = lazy(async () => {
     const loaded = await loader();
-    if (typeof loaded === "function") {
-      return { default: loaded as ComponentType<Record<string, unknown>> };
+    if (isDefaultExportModule(loaded)) {
+      return loaded;
     }
-    return loaded as { default: ComponentType<Record<string, unknown>> };
+    return { default: loaded };
   });
 
   function DynamicComponent(props: P): ReactElement {

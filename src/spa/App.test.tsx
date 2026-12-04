@@ -1,9 +1,9 @@
 import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../messages/en-US.json";
 import pt from "../../messages/pt-BR.json";
+import { installTestDom, type MountedHarness } from "./testDom";
 
 const pages = vi.hoisted(() => {
   const stub = (testid: string) => async () => {
@@ -33,28 +33,10 @@ vi.mock("@/app/health/page", pages.health);
 vi.mock("@/app/audit/page", pages.audit);
 vi.mock("@/app/settings/page", pages.settings);
 
-vi.mock("next/navigation", () => ({
-  usePathname: () => "/",
-  useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({
-    push() {},
-    replace() {},
-    back() {},
-    forward() {},
-    prefetch() {},
-    refresh() {},
-  }),
-}));
-
-vi.mock("next/link", async () => {
-  const { createElement } = await import("react");
-  return {
-    default: ({ href, children }: { href: unknown; children?: unknown }) =>
-      createElement("a", { href: typeof href === "string" ? href : "#" }, children as never),
-  };
-});
-
-vi.mock("next/dynamic", () => ({ default: () => () => null }));
+// Route Next imports through the real Vite SPA compat shims in tests too.
+vi.mock("next/navigation", () => import("@/spa/compat/next-navigation"));
+vi.mock("next/link", () => import("@/spa/compat/next-link"));
+vi.mock("next/dynamic", () => import("@/spa/compat/next-dynamic"));
 
 const harness = vi.hoisted(() => ({
   settings: undefined as unknown,
@@ -65,47 +47,33 @@ vi.mock("@/lib/settingsQuery", async (importOriginal) => {
   return { ...actual, useGeneralSettings: () => ({ data: harness.settings }) };
 });
 
-import { AppContent, applyLocaleSwitch, settingsLocaleFor } from "./App";
+vi.mock("@/lib/useMission", () => ({
+  useMission: () => ({ data: undefined }),
+}));
 
-type FakeStorage = {
-  data: Map<string, string>;
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-};
+vi.mock("@/lib/useTokensApi", () => ({
+  useTokensApi: () => ({ data: undefined }),
+}));
 
-function memoryStorage(initial: Record<string, string> = {}): FakeStorage {
-  const data = new Map(Object.entries(initial));
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-  };
+vi.mock("@/components/mission/AfkToggle", () => ({
+  AfkToggle: () => null,
+}));
+
+import { AppContent, settingsLocaleFor } from "./App";
+
+let dom: MountedHarness | null = null;
+
+function mountApp(
+  path: string,
+  options: { storage?: Record<string, string>; cookie?: string } = {},
+): MountedHarness {
+  dom = installTestDom({ storage: options.storage, cookie: options.cookie });
+  dom.mount(createElement(MemoryRouter, { initialEntries: [path] }, createElement(AppContent)));
+  return dom;
 }
 
-function installBrowser(storage: FakeStorage, cookie = "") {
-  const documentElement = { lang: "", dataset: {} as Record<string, string> };
-  const doc = {
-    cookie,
-    documentElement,
-  };
-  const win = {
-    localStorage: storage,
-    location: { pathname: "/", search: "" },
-    history: { pushState() {}, replaceState() {} },
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  vi.stubGlobal("window", win);
-  vi.stubGlobal("document", doc);
-  return documentElement;
-}
-
-function renderAt(path: string) {
-  return renderToStaticMarkup(
-    createElement(MemoryRouter, { initialEntries: [path] }, createElement(AppContent)),
-  );
+function hasSvgClass(env: MountedHarness, token: string): boolean {
+  return env.findAll((el) => el.tagName.toLowerCase() === "svg" && el.className.includes(token)).length > 0;
 }
 
 beforeEach(() => {
@@ -113,51 +81,108 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  dom?.unmount();
+  dom = null;
   vi.unstubAllGlobals();
 });
 
 describe("AppContent first render", () => {
   it("initializes ThemeToggle and Sidebar from persisted localStorage", () => {
-    installBrowser(memoryStorage({ "jax-os.theme": "light", "jax-os.sidebar": "collapsed" }));
-    const html = renderAt("/kanban");
-    expect(html).toContain("lucide-moon");
-    expect(html).not.toContain("Work Cockpit");
+    const env = mountApp("/kanban", {
+      storage: { "jax-os.theme": "light", "jax-os.sidebar": "collapsed" },
+    });
+    expect(hasSvgClass(env, "lucide-moon")).toBe(true);
+    expect(env.container.textContent).not.toContain(en.shell.tagline);
   });
 
   it("falls back to the cookies when localStorage is empty, and migrates them", () => {
-    const storage = memoryStorage();
-    installBrowser(storage, "theme=light; sidebar=collapsed");
-    const html = renderAt("/kanban");
-    expect(html).toContain("lucide-moon");
-    expect(html).not.toContain("Work Cockpit");
-    expect(storage.data.get("jax-os.theme")).toBe("light");
-    expect(storage.data.get("jax-os.sidebar")).toBe("collapsed");
+    const env = mountApp("/kanban", { cookie: "theme=light; sidebar=collapsed" });
+    expect(hasSvgClass(env, "lucide-moon")).toBe(true);
+    expect(env.container.textContent).not.toContain(en.shell.tagline);
+    expect(env.storage.data.get("jax-os.theme")).toBe("light");
+    expect(env.storage.data.get("jax-os.sidebar")).toBe("collapsed");
   });
 
   it("defaults to dark + expanded with no stored preferences", () => {
-    installBrowser(memoryStorage());
-    const html = renderAt("/kanban");
-    expect(html).toContain("lucide-sun");
-    expect(html).toContain(en.shell.tagline);
+    const env = mountApp("/kanban");
+    expect(hasSvgClass(env, "lucide-sun")).toBe(true);
+    expect(env.container.textContent).toContain(en.shell.tagline);
   });
 });
 
-describe("locale switching", () => {
-  it("renders the stored pt-BR locale immediately", () => {
-    installBrowser(memoryStorage({ "jax-os.locale": "pt-BR" }));
-    const html = renderAt("/kanban");
-    expect(html).toContain(pt.shell.skipToContent);
+describe("locale switching (mounted)", () => {
+  it("renders the stored pt-BR locale immediately and mirrors documentElement.lang", () => {
+    const env = mountApp("/kanban", { storage: { "jax-os.locale": "pt-BR" } });
+    expect(env.container.textContent).toContain(pt.shell.skipToContent);
+    expect(env.document.documentElement.lang).toBe("pt-BR");
   });
 
-  it("applyLocaleSwitch updates the explicit locale state and documentElement.lang with no reload", () => {
-    const setExplicitLocale = vi.fn();
-    const documentElement = { lang: "en-US" };
-    applyLocaleSwitch("pt-BR", { setExplicitLocale, documentElement });
-    expect(setExplicitLocale).toHaveBeenCalledWith("pt-BR");
-    expect(documentElement.lang).toBe("pt-BR");
+  it("clicking PT and EN in LanguageSelector updates rendered text and documentElement.lang reactively", () => {
+    const env = mountApp("/kanban");
+    expect(env.container.textContent).toContain(en.shell.skipToContent);
+    expect(env.container.textContent).toContain(en.shell.tagline);
+    expect(env.document.documentElement.lang).toBe("en-US");
+
+    const ptButton = env.findButton("PT");
+    expect(ptButton).not.toBeNull();
+    env.click(ptButton!);
+
+    expect(env.container.textContent).toContain(pt.shell.skipToContent);
+    expect(env.container.textContent).toContain(pt.shell.tagline);
+    expect(env.document.documentElement.lang).toBe("pt-BR");
+    expect(env.storage.data.get("jax-os.locale")).toBe("pt-BR");
+    expect(env.document.cookie).toContain("locale=pt-BR");
+
+    const enButton = env.findButton("EN");
+    expect(enButton).not.toBeNull();
+    env.click(enButton!);
+
+    expect(env.container.textContent).toContain(en.shell.skipToContent);
+    expect(env.container.textContent).toContain(en.shell.tagline);
+    expect(env.document.documentElement.lang).toBe("en-US");
+    expect(env.storage.data.get("jax-os.locale")).toBe("en-US");
   });
 
-  it("adopts a valid settings.locale only while no explicit locale is set", () => {
+  it("SettingsLocaleSync adopts settings.locale while explicit locale is unset and never overrides an explicit choice", () => {
+    const env = mountApp("/kanban");
+    expect(env.container.textContent).toContain(en.shell.skipToContent);
+    expect(env.document.documentElement.lang).toBe("en-US");
+
+    harness.settings = {
+      ok: true,
+      data: {
+        ownerName: "Owner",
+        locale: "pt-BR",
+        reposRoot: "/tmp/repos",
+        vaultPath: null,
+        monitoredUnits: { user: [], system: [] },
+        integrations: {
+          linear: false,
+          ttyd: false,
+          webhook: false,
+          agents: { claude: true, codex: true, opencode: false, agy: false },
+          classifier: false,
+          github: false,
+          vault: false,
+        },
+      },
+    };
+    env.rerender(createElement(MemoryRouter, { initialEntries: ["/kanban"] }, createElement(AppContent)));
+
+    expect(env.container.textContent).toContain(pt.shell.skipToContent);
+    expect(env.document.documentElement.lang).toBe("pt-BR");
+
+    // Once the user picks EN explicitly, settings.locale must not pull it back to pt-BR.
+    env.click(env.findButton("EN")!);
+    expect(env.container.textContent).toContain(en.shell.skipToContent);
+    expect(env.document.documentElement.lang).toBe("en-US");
+
+    env.rerender(createElement(MemoryRouter, { initialEntries: ["/kanban"] }, createElement(AppContent)));
+    expect(env.container.textContent).toContain(en.shell.skipToContent);
+    expect(env.document.documentElement.lang).toBe("en-US");
+  });
+
+  it("settingsLocaleFor ignores malformed or missing payloads", () => {
     const result = (locale: string) => ({ ok: true as const, data: { locale } }) as never;
     expect(settingsLocaleFor(undefined, result("pt-BR"))).toBe("pt-BR");
     expect(settingsLocaleFor("en-US", result("pt-BR"))).toBeUndefined();
@@ -168,17 +193,16 @@ describe("locale switching", () => {
 
 describe("SettingsErrorBanner", () => {
   it("renders the warning on a malformed settings payload", () => {
-    installBrowser(memoryStorage());
     harness.settings = { ok: false, error: "settings-malformed" };
-    expect(renderAt("/kanban")).toContain(en.settings.malformed);
+    const env = mountApp("/kanban");
+    expect(env.container.textContent).toContain(en.settings.malformed);
   });
 
   it("renders nothing on an unrecognized error string", () => {
-    installBrowser(memoryStorage());
     harness.settings = { ok: false, error: "network-error" };
-    const html = renderAt("/kanban");
-    expect(html).not.toContain(en.settings.malformed);
-    expect(html).not.toContain(en.settings.unreadable);
+    const env = mountApp("/kanban");
+    expect(env.container.textContent).not.toContain(en.settings.malformed);
+    expect(env.container.textContent).not.toContain(en.settings.unreadable);
   });
 });
 
@@ -194,22 +218,20 @@ describe("route wiring", () => {
     ["/audit", "route-audit"],
     ["/settings", "route-settings"],
   ])("renders %s", (path, testid) => {
-    installBrowser(memoryStorage());
-    expect(renderAt(path)).toContain(`data-testid="${testid}"`);
+    const env = mountApp(path);
+    expect(env.findByTestId(testid)).not.toBeNull();
   });
 
   it("renders the localized 404 with a link home for an unknown path", () => {
-    installBrowser(memoryStorage());
-    const html = renderAt("/no-such-route");
-    expect(html).toContain(en.shell.notFoundTitle);
-    expect(html).toContain(en.shell.notFoundBack);
-    expect(html).toContain('href="/"');
+    const env = mountApp("/no-such-route");
+    expect(env.container.textContent).toContain(en.shell.notFoundTitle);
+    expect(env.container.textContent).toContain(en.shell.notFoundBack);
+    expect(env.findAll((el) => el.tagName === "A" && el.getAttribute("href") === "/").length).toBeGreaterThan(0);
   });
 
   it("NotFoundPage renders in the active locale", () => {
-    installBrowser(memoryStorage({ "jax-os.locale": "pt-BR" }));
-    const html = renderAt("/no-such-route");
-    expect(html).toContain(pt.shell.notFoundTitle);
-    expect(html).toContain(pt.shell.notFoundBack);
+    const env = mountApp("/no-such-route", { storage: { "jax-os.locale": "pt-BR" } });
+    expect(env.container.textContent).toContain(pt.shell.notFoundTitle);
+    expect(env.container.textContent).toContain(pt.shell.notFoundBack);
   });
 });

@@ -1,47 +1,29 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { act, createElement, forwardRef, memo } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { installTestDom, type MountedHarness } from "../testDom";
 import dynamic from "./next-dynamic";
 import Link, { hrefToPath, type NextLinkProps } from "./next-link";
 import { usePathname, useRouter, useSearchParams } from "./next-navigation";
 
-type Click = {
-  button: number;
-  metaKey: boolean;
-  altKey: boolean;
-  ctrlKey: boolean;
-  shiftKey: boolean;
-  defaultPrevented: boolean;
-  preventDefault(): void;
-};
+let dom: MountedHarness | null = null;
 
-function click(over: Partial<Click> = {}): Click {
-  return {
-    button: 0,
-    metaKey: false,
-    altKey: false,
-    ctrlKey: false,
-    shiftKey: false,
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    ...over,
-  };
+function setupDom(origin = "http://localhost:3101"): MountedHarness {
+  dom = installTestDom({ origin });
+  return dom;
 }
 
-type RenderedLink = {
-  props: {
-    to: string;
-    replace?: boolean;
-    onClick: (event: Click) => void;
-    [key: string]: unknown;
-  };
-};
+afterEach(() => {
+  dom?.unmount();
+  dom = null;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-function renderLink(props: Parameters<typeof Link>[0]): RenderedLink {
-  return Link(props) as unknown as RenderedLink;
+function LocationDisplay() {
+  const pathname = usePathname();
+  const params = useSearchParams();
+  return createElement("span", { "data-testid": "loc" }, `${pathname}|${params.toString()}`);
 }
 
 describe("next/link adapter", () => {
@@ -52,36 +34,68 @@ describe("next/link adapter", () => {
     );
   });
 
-  it("passes the translated path and replace down to React Router", () => {
-    const el = renderLink({ href: { pathname: "/files", query: { rel: "a.ts" } }, replace: true });
-    expect(el.props.to).toBe("/files?rel=a.ts");
-    expect(el.props.replace).toBe(true);
+  it("navigates with object href and replace in a mounted router", () => {
+    const env = setupDom();
+    env.mount(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/start", "/current"] },
+        createElement(LocationDisplay),
+        createElement(Link, { href: { pathname: "/files", query: { rel: "a.ts" } }, replace: true }, "Files"),
+      ),
+    );
+    expect(env.findByTestId("loc")?.textContent).toBe("/current|");
+    const anchor = env.findByTag("a")[0];
+    expect(anchor.getAttribute("href")).toBe("/files?rel=a.ts");
+    env.click(anchor);
+    expect(env.findByTestId("loc")?.textContent).toBe("/files|rel=a.ts");
   });
 
-  it("runs onClick BEFORE onNavigate", () => {
+  it("runs onClick BEFORE onNavigate and skips onNavigate if onClick cancels", () => {
+    const env = setupDom();
     const order: string[] = [];
-    const el = renderLink({
-      href: "/kanban",
-      onClick: () => order.push("onClick"),
-      onNavigate: () => order.push("onNavigate"),
-    });
-    el.props.onClick(click());
+    const skipped = vi.fn();
+    env.mount(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/"] },
+        createElement(LocationDisplay),
+        createElement(
+          Link,
+          {
+            href: "/kanban",
+            onClick: () => order.push("onClick"),
+            onNavigate: () => order.push("onNavigate"),
+          },
+          "Allow",
+        ),
+        createElement(
+          Link,
+          {
+            href: "/health",
+            onClick: (e) => e.preventDefault(),
+            onNavigate: skipped,
+          },
+          "Cancel",
+        ),
+      ),
+    );
+    const [allow, cancel] = env.findByTag("a");
+    env.click(allow);
     expect(order).toEqual(["onClick", "onNavigate"]);
+    expect(env.findByTestId("loc")?.textContent).toBe("/kanban|");
+
+    env.click(cancel);
+    expect(skipped).not.toHaveBeenCalled();
+    expect(env.findByTestId("loc")?.textContent).toBe("/kanban|");
   });
 
-  it("does not call onNavigate when onClick cancels the click", () => {
-    const onNavigate = vi.fn();
-    const el = renderLink({
-      href: "/kanban",
-      onClick: (event: Click) => event.preventDefault(),
-      onNavigate,
-    });
-    el.props.onClick(click());
-    expect(onNavigate).not.toHaveBeenCalled();
-  });
-
-  it("never calls onNavigate for target=_blank, modified clicks, download links or external URLs", () => {
-    const cases: { name: string; props: Record<string, unknown>; event?: Partial<Click> }[] = [
+  it("never calls onNavigate for target=_blank, modified clicks, download links or cross-origin/external URLs", () => {
+    const cases: {
+      name: string;
+      props: Partial<NextLinkProps> & { href: NextLinkProps["href"] };
+      event?: Parameters<MountedHarness["click"]>[1];
+    }[] = [
       { name: "target=_blank", props: { href: "/kanban", target: "_blank" } },
       { name: "target=_parent", props: { href: "/kanban", target: "_parent" } },
       { name: "meta click", props: { href: "/kanban" }, event: { metaKey: true } },
@@ -90,84 +104,144 @@ describe("next/link adapter", () => {
       { name: "alt click", props: { href: "/kanban" }, event: { altKey: true } },
       { name: "middle click", props: { href: "/kanban" }, event: { button: 1 } },
       { name: "download", props: { href: "/kanban", download: "" } },
-      { name: "https", props: { href: "https://example.com" } },
-      { name: "http", props: { href: "http://example.com" } },
+      { name: "cross-origin https", props: { href: "https://example.com/kanban" } },
+      { name: "cross-origin http", props: { href: "http://example.com/kanban" } },
       { name: "mailto", props: { href: "mailto:rafa@example.com" } },
       { name: "tel", props: { href: "tel:+5511999999999" } },
       { name: "protocol-relative", props: { href: "//example.com/path" } },
     ];
     for (const testCase of cases) {
+      const env = setupDom("http://localhost:3101");
       const onNavigate = vi.fn();
-      const el = renderLink({ ...testCase.props, onNavigate } as unknown as NextLinkProps);
-      el.props.onClick(click(testCase.event));
+      env.mount(
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/stay"] },
+          createElement(LocationDisplay),
+          createElement(Link, { ...testCase.props, onNavigate }, "Go"),
+        ),
+      );
+      const anchor = env.findByTag("a")[0];
+      env.click(anchor, testCase.event);
       expect(onNavigate, testCase.name).not.toHaveBeenCalled();
+      env.unmount();
+      dom = null;
     }
   });
 
-  it("invokes onNavigate for an unmodified primary same-tab click on an internal path", () => {
-    const onNavigate = vi.fn();
-    const el = renderLink({ href: "/kanban", onNavigate });
-    el.props.onClick(click());
+  it("treats same-origin absolute URLs as internal links: calls onNavigate and honors preventDefault", () => {
+    const env = setupDom("http://localhost:3101");
+    const onNavigate = vi.fn((event: { preventDefault: () => void }) => {
+      event.preventDefault();
+    });
+    env.mount(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/files"] },
+        createElement(LocationDisplay),
+        createElement(Link, { href: "http://localhost:3101/kanban?view=board", onNavigate }, "Blocked"),
+      ),
+    );
+    const anchor = env.findByTag("a")[0];
+    const event = env.click(anchor);
     expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    expect(env.findByTestId("loc")?.textContent).toBe("/files|");
   });
 
-  it("cancels navigation when onNavigate calls preventDefault", () => {
-    const el = renderLink({
-      href: "/kanban",
-      onNavigate: (event) => event.preventDefault(),
-    });
-    const event = click();
-    el.props.onClick(event);
-    expect(event.defaultPrevented).toBe(true);
+  it("navigates in-app for an uncanceled same-origin absolute URL", () => {
+    const env = setupDom("http://localhost:3101");
+    const onNavigate = vi.fn();
+    env.mount(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/files"] },
+        createElement(LocationDisplay),
+        createElement(Link, { href: "http://localhost:3101/kanban?view=board", onNavigate }, "Go"),
+      ),
+    );
+    env.click(env.findByTag("a")[0]);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(env.findByTestId("loc")?.textContent).toBe("/kanban|view=board");
   });
 });
 
 describe("next/navigation adapter", () => {
-  type Router = ReturnType<typeof useRouter>;
-  const captured: { router: Router | null } = { router: null };
+  it("delegates push, replace and back to a mounted React Router with zero warnings", () => {
+    const env = setupDom();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    type Router = ReturnType<typeof useRouter>;
+    const captured: { router: Router | null } = { router: null };
 
-  function Probe() {
-    captured.router = useRouter();
-    const params = useSearchParams();
-    return createElement("span", null, `${usePathname()}|${params.toString()}`);
-  }
+    function Probe() {
+      captured.router = useRouter();
+      const params = useSearchParams();
+      return createElement("span", { "data-testid": "probe" }, `${usePathname()}|${params.toString()}`);
+    }
 
-  it("delegates pathname, search params and router actions to React Router", () => {
-    const html = renderToStaticMarkup(
-      createElement(MemoryRouter, { initialEntries: ["/files?q=x"] }, createElement(Probe)),
-    );
-    expect(html).toContain("/files|q=x");
+    env.mount(createElement(MemoryRouter, { initialEntries: ["/files?q=x"] }, createElement(Probe)));
+    expect(env.findByTestId("probe")?.textContent).toBe("/files|q=x");
     expect(captured.router).not.toBeNull();
-    expect(() => captured.router!.push("/kanban")).not.toThrow();
-    expect(() => captured.router!.replace("/health", { scroll: false })).not.toThrow();
-    expect(() => captured.router!.back()).not.toThrow();
-    expect(() => captured.router!.forward()).not.toThrow();
+
+    act(() => {
+      captured.router!.push("/kanban");
+    });
+    expect(env.findByTestId("probe")?.textContent).toBe("/kanban|");
+
+    act(() => {
+      captured.router!.replace("/files?root=repos", { scroll: false });
+    });
+    expect(env.findByTestId("probe")?.textContent).toBe("/files|root=repos");
+
+    act(() => {
+      captured.router!.back();
+    });
+    expect(env.findByTestId("probe")?.textContent).toBe("/files|q=x");
+
+    act(() => {
+      captured.router!.forward();
+    });
+    expect(env.findByTestId("probe")?.textContent).toBe("/files|root=repos");
+
     expect(() => captured.router!.prefetch("/kanban")).not.toThrow();
     expect(() => captured.router!.refresh()).not.toThrow();
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });
 
 describe("next/dynamic adapter", () => {
-  const DefaultLoaded = () => createElement("div", null, "default-loaded");
-  const NamedLoaded = () => createElement("div", null, "named-loaded");
+  const DefaultLoaded = () => createElement("div", { "data-testid": "default" }, "default-loaded");
+  const NamedLoaded = () => createElement("div", { "data-testid": "named" }, "named-loaded");
+  const MemoLoaded = memo(function MemoLoaded({ label }: { label: string }) {
+    return createElement("div", { "data-testid": "memo" }, `memo-${label}`);
+  });
+  const ForwardRefLoaded = forwardRef<HTMLDivElement, { label: string }>(function ForwardRefLoaded({ label }, _ref) {
+    return createElement("div", { "data-testid": "forward" }, `forward-${label}`);
+  });
 
-  it("renders default-export and named-export lazy components inside Suspense", async () => {
+  it("renders default, plain named, React.memo and React.forwardRef lazy components inside Suspense", async () => {
+    const env = setupDom();
     const DefaultDynamic = dynamic(() => Promise.resolve({ default: DefaultLoaded }));
     const NamedDynamic = dynamic(() => Promise.resolve(NamedLoaded));
+    const MemoDynamic = dynamic<{ label: string }>(() => Promise.resolve(MemoLoaded));
+    const ForwardDynamic = dynamic<{ label: string }>(() => Promise.resolve(ForwardRefLoaded));
 
-    const tree = createElement(
-      "div",
-      null,
-      createElement(DefaultDynamic),
-      createElement(NamedDynamic),
+    await env.mountAsync(
+      createElement(
+        "div",
+        null,
+        createElement(DefaultDynamic),
+        createElement(NamedDynamic),
+        createElement(MemoDynamic, { label: "diff" }),
+        createElement(ForwardDynamic, { label: "editor" }),
+      ),
     );
-    expect(renderToStaticMarkup(tree)).toBe("<div></div>");
-    let html = "";
-    for (let attempt = 0; attempt < 10 && !html.includes("named-loaded"); attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      html = renderToStaticMarkup(tree);
-    }
-    expect(html).toContain("default-loaded");
-    expect(html).toContain("named-loaded");
+
+    expect(env.findByTestId("default")?.textContent).toBe("default-loaded");
+    expect(env.findByTestId("named")?.textContent).toBe("named-loaded");
+    expect(env.findByTestId("memo")?.textContent).toBe("memo-diff");
+    expect(env.findByTestId("forward")?.textContent).toBe("forward-editor");
   });
 });

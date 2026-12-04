@@ -120,6 +120,20 @@ describe("preferences read precedence", () => {
     expect(readLocalePref()).toBeUndefined();
   });
 
+  it("handles malformed percent-encoded cookies without throwing and preserves valid siblings", () => {
+    install(memoryStorage(), "theme=%E0%A4%A; locale=pt-BR; sidebar=collapsed");
+    expect(() => readThemePref()).not.toThrow();
+    expect(readThemePref()).toBe("dark");
+    expect(readLocalePref()).toBe("pt-BR");
+    expect(readSidebarPref()).toBe("collapsed");
+
+    install(memoryStorage(), "locale=%ZZ; theme=light; sidebar=%E0%A4%A");
+    expect(() => readLocalePref()).not.toThrow();
+    expect(readLocalePref()).toBeUndefined();
+    expect(readThemePref()).toBe("light");
+    expect(readSidebarPref()).toBe("expanded");
+  });
+
   it("storage denied: reads the cookie without throwing and keeps the defaults otherwise", () => {
     install(deniedStorage(), "theme=light; sidebar=hidden; locale=en-US");
     expect(readThemePref()).toBe("light");
@@ -191,5 +205,15 @@ describe("index.html zero-flash boot script", () => {
     const el = bootScriptHarness(memoryStorage(), "");
     expect(el.dataset.theme).toBe("dark");
     expect(el.lang).toBe("en-US");
+  });
+
+  it("handles malformed percent-encoded cookies without throwing and preserves valid siblings", () => {
+    const first = bootScriptHarness(memoryStorage(), "theme=%E0%A4%A; locale=pt-BR");
+    expect(first.dataset.theme).toBe("dark");
+    expect(first.lang).toBe("pt-BR");
+
+    const second = bootScriptHarness(memoryStorage(), "locale=%ZZ; theme=light");
+    expect(second.dataset.theme).toBe("light");
+    expect(second.lang).toBe("en-US");
   });
 });
