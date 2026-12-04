@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+func writeJaxflowExecutable(t *testing.T, path, body string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestRollingTailWriterRetainsTailAndFirstLine(t *testing.T) {
 	w := newRollingTailWriter(16, true)
 	chunks := []string{"\n", "  \r\n", "first-", "refusal\n", "0123456789abcdef", "TAIL_BYTES_12345"}
@@ -27,30 +41,25 @@ func TestRollingTailWriterRetainsTailAndFirstLine(t *testing.T) {
 }
 
 func TestRunJaxflowDispatchLargeStdoutAndExit2Stderr(t *testing.T) {
-	repo := t.TempDir()
+	exe := writeJaxflowExecutable(t, filepath.Join(t.TempDir(), "jaxos"), `#!/bin/sh
+if [ "$1" = "flow" ]; then shift; fi
+case "$1" in
+ok-large)
+  printf '%s' '`+strings.Repeat(strings.Repeat("x", 1023)+"\n", 100)+`'
+  printf 'abcdef012345\n'
+  exit 0
+  ;;
+reject-large)
+  printf '\n   \nrefused: worktree-busy\n' >&2
+  printf '%s' '`+strings.Repeat(strings.Repeat("y", 1023)+"\n", 100)+`' >&2
+  printf 'final-stderr-marker\n' >&2
+  exit 2
+  ;;
+esac
+exit 1
+`)
 	projectDir := t.TempDir()
-	scriptsDir := filepath.Join(repo, "scripts")
-	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	script := `import sys
-mode = sys.argv[1] if len(sys.argv) > 1 else ""
-if mode == "ok-large":
-    sys.stdout.write(("x" * 1023 + "\n") * 100)
-    sys.stdout.write("abcdef012345\n")
-    sys.exit(0)
-if mode == "reject-large":
-    sys.stderr.write("\n   \nrefused: worktree-busy\n")
-    sys.stderr.write(("y" * 1023 + "\n") * 100)
-    sys.stderr.write("final-stderr-marker\n")
-    sys.exit(2)
-sys.exit(1)
-`
-	if err := os.WriteFile(filepath.Join(scriptsDir, "jaxflow.py"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := RunJaxflowDispatch(context.Background(), ExecChildRunner, repo, projectDir, []string{"ok-large"})
+	result, err := RunJaxflowDispatch(context.Background(), ExecChildRunner, exe, projectDir, []string{"ok-large"})
 	if err != nil || !result.OK {
 		t.Fatalf("ok-large result=%#v err=%v", result, err)
 	}
@@ -58,7 +67,7 @@ sys.exit(1)
 		t.Fatalf("LastLine(StdoutTail) = %q, want abcdef012345", got)
 	}
 
-	rejRes, err := RunJaxflowDispatch(context.Background(), ExecChildRunner, repo, projectDir, []string{"reject-large"})
+	rejRes, err := RunJaxflowDispatch(context.Background(), ExecChildRunner, exe, projectDir, []string{"reject-large"})
 	var rejected *RejectedError
 	if !errors.As(err, &rejected) {
 		t.Fatalf("expected RejectedError, got err=%v result=%#v", err, rejRes)
@@ -68,5 +77,13 @@ sys.exit(1)
 	}
 	if !strings.Contains(rejRes.StderrTail, "final-stderr-marker") {
 		t.Fatalf("StderrTail did not retain trailing output: %q", rejRes.StderrTail)
+	}
+}
+
+func TestRunJaxflowNilRunnerUsesExecChildRunner(t *testing.T) {
+	exe := writeJaxflowExecutable(t, filepath.Join(t.TempDir(), "jaxos"), "#!/bin/sh\nexit 0\n")
+	result, err := RunJaxflowCancel(context.Background(), nil, exe, "aaaaaaaaaaaa")
+	if err != nil || !result.OK {
+		t.Fatalf("cancel with nil runner = %#v, %v", result, err)
 	}
 }

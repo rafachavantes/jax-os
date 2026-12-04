@@ -3,6 +3,7 @@ package executions
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -31,7 +32,7 @@ func (f fakeProc) Cwd(pid int) (string, bool) { value, ok := f.cwd[pid]; return 
 func (f fakeProc) Exe(pid int) (string, bool) { value, ok := f.exe[pid]; return value, ok }
 
 func fakeStat(pid int, ticks string) string {
-	return fmt.Sprintf("%d (python3) S %s %s", pid, strings.Repeat("0 ", 18), ticks)
+	return fmt.Sprintf("%d (jaxos) S %s %s", pid, strings.Repeat("0 ", 18), ticks)
 }
 
 func TestParsePaneSnapshotAndProcStat(t *testing.T) {
@@ -50,23 +51,29 @@ func workerFixture(t *testing.T) (root, repo, manifest, launcher string) {
 	root = t.TempDir()
 	repo = filepath.Join(root, "repo")
 	manifest = filepath.Join(root, "manifest.json")
-	launcher = filepath.Join(root, "scripts", "jaxflow.py")
+	launcher = filepath.Join(root, "bin", "jaxos")
+	alias := filepath.Join(root, "bin", "jaxflow")
 	writeFile(t, manifest, "{}")
-	writeFile(t, launcher, "#!/usr/bin/env python3\n")
+	writeFile(t, launcher, "#!/bin/sh\n")
+	if err := os.Chmod(launcher, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(launcher, alias); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(repo, ".keep"), "")
 	return root, repo, manifest, launcher
 }
 
 func TestInspectWorkersLauncherMatch(t *testing.T) {
 	_, repo, manifest, launcher := workerFixture(t)
-	interpreter := "/usr/bin/python3"
 	start := time.Now().Add(-2 * time.Minute)
 	proc := fakeProc{
 		stats:    map[int]string{100: fakeStat(100, "777")},
 		children: map[int][]int{},
-		cmdline:  map[int][]string{100: {interpreter, launcher, "--run-worker", manifest}},
+		cmdline:  map[int][]string{100: {launcher, "flow", "--run-worker", manifest}},
 		cwd:      map[int]string{100: repo},
-		exe:      map[int]string{100: interpreter},
+		exe:      map[int]string{100: launcher},
 	}
 	target := WorkerTarget{
 		Destination: "proj", RunID: "111111111111",
@@ -251,4 +258,90 @@ func strPtrW(value string) *string { return &value }
 func startTS(value time.Time) *string {
 	formatted := value.UTC().Format("2006-01-02T15:04:05.000Z")
 	return &formatted
+}
+
+func TestMatchWrapperLayouts(t *testing.T) {
+	_, repo, manifest, launcher := workerFixture(t)
+	alias := filepath.Join(filepath.Dir(launcher), "jaxflow")
+	canonical := func(path string) (string, error) { return defaultRealpath(path) }
+	manifestCanonical, err := canonical(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoCanonical, err := canonical(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcherCanonical, err := canonical(launcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := wrapperIdentity{
+		manifestCanonical: manifestCanonical,
+		repoCanonical:     repoCanonical,
+		launcherCanonical: launcherCanonical,
+	}
+	newProc := func(argv []string, exe, cwd string) fakeProc {
+		return fakeProc{
+			stats:    map[int]string{100: fakeStat(100, "777")},
+			children: map[int][]int{},
+			cmdline:  map[int][]string{100: argv},
+			cwd:      map[int]string{100: cwd},
+			exe:      map[int]string{100: exe},
+		}
+	}
+	match := func(t *testing.T, proc fakeProc) *procIdentity {
+		t.Helper()
+		got, err := matchWrapper(100, identity, proc, canonical, nil, time.Second)
+		if err != nil {
+			t.Fatalf("matchWrapper: %v", err)
+		}
+		return got
+	}
+	valid := []struct {
+		name string
+		argv []string
+		exe  string
+	}{
+		{"jaxos subcommand", []string{launcher, "flow", "--run-worker", manifest}, launcher},
+		{"jaxflow alias", []string{alias, "--run-worker", manifest}, launcher},
+		{"jaxflow alias proc exe resolves", []string{alias, "--run-worker", manifest}, alias},
+		{"jaxos via lookpath", []string{launcher, "flow", "--run-worker", manifest}, launcher},
+	}
+	for _, tc := range valid {
+		t.Run("match/"+tc.name, func(t *testing.T) {
+			if got := match(t, newProc(tc.argv, tc.exe, repo)); got == nil {
+				t.Fatalf("expected match for %v", tc.argv)
+			}
+		})
+	}
+
+	otherExe := filepath.Join(filepath.Dir(launcher), "other")
+	writeFile(t, otherExe, "#!/bin/sh\n")
+	if err := os.Chmod(otherExe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rejected := []struct {
+		name string
+		argv []string
+		exe  string
+		cwd  string
+	}{
+		{"jaxos without flow", []string{launcher, "--run-worker", manifest}, launcher, repo},
+		{"jaxflow with flow", []string{alias, "flow", "--run-worker", manifest}, launcher, repo},
+		{"reserved init", []string{filepath.Join(filepath.Dir(launcher), "jax-init"), "--run-worker", manifest}, launcher, repo},
+		{"reserved hook", []string{filepath.Join(filepath.Dir(launcher), "jaxflow-hook"), "flow", "--run-worker", manifest}, launcher, repo},
+		{"wrong manifest", []string{launcher, "flow", "--run-worker", filepath.Join(filepath.Dir(manifest), "other.json")}, launcher, repo},
+		{"wrong cwd", []string{launcher, "flow", "--run-worker", manifest}, launcher, filepath.Dir(repo)},
+		{"mismatched proc exe", []string{launcher, "flow", "--run-worker", manifest}, otherExe, repo},
+		{"legacy python", []string{"python3", filepath.Join(repo, "scripts", "jaxflow.py"), "--run-worker", manifest}, launcher, repo},
+	}
+	writeFile(t, filepath.Join(filepath.Dir(manifest), "other.json"), "{}")
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if got := match(t, newProc(tc.argv, tc.exe, tc.cwd)); got != nil {
+				t.Fatalf("expected rejection for %v", tc.argv)
+			}
+		})
+	}
 }

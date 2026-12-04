@@ -195,34 +195,56 @@ func TestBuildDispatchArgv(t *testing.T) {
 }
 
 func TestRunJaxflowClassificationAndEnv(t *testing.T) {
-	repo := t.TempDir()
+	exe := writeJaxflowExecutable(t, filepath.Join(t.TempDir(), "jaxos"), "#!/bin/sh\nexit 0\n")
+	var capturedFile string
 	var captured SpawnOptions
 	var capturedArgs []string
 	runner := func(_ context.Context, file string, args []string, opts SpawnOptions) ChildResult {
+		capturedFile = file
 		captured = opts
 		capturedArgs = args
 		code := 0
 		return ChildResult{OK: true, ExitCode: &code, StdoutTail: "abc123abc123\n"}
 	}
-	result, err := RunJaxflowDispatch(context.Background(), runner, repo, "/project", []string{"build", "--plan", "p"})
+	result, err := RunJaxflowDispatch(context.Background(), runner, exe, "/project", []string{"build", "--plan", "p"})
 	if err != nil || !result.OK {
 		t.Fatalf("result = %#v err=%v", result, err)
 	}
 	if captured.Env["JAXOS_CALLER_SESSION"] != "jaxos" || captured.Cwd != "/project" || captured.Timeout != ActionTimeout {
 		t.Fatalf("opts = %#v", captured)
 	}
-	if !strings.HasSuffix(capturedArgs[0], filepath.Join("scripts", "jaxflow.py")) {
-		t.Fatalf("args = %v", capturedArgs)
+	if capturedFile != exe || len(capturedArgs) != 4 || capturedArgs[0] != "flow" {
+		t.Fatalf("file = %q args = %v", capturedFile, capturedArgs)
 	}
 	if LastLine(result.StdoutTail) != "abc123abc123" {
-		t.Fatalf("last line = %q", LastLine(result.StdoutTail))
+		t.Fatalf("last line = %q", result.StdoutTail)
+	}
+
+	alias := filepath.Join(t.TempDir(), "jaxflow")
+	if err := os.Symlink(exe, alias); err != nil {
+		t.Fatal(err)
+	}
+	capturedFile, capturedArgs = "", nil
+	cancelResult, err := RunJaxflowCancel(context.Background(), runner, alias, "aaaaaaaaaaaa")
+	if err != nil || !cancelResult.OK {
+		t.Fatalf("alias cancel = %#v err=%v", cancelResult, err)
+	}
+	if capturedFile != alias || len(capturedArgs) != 2 || capturedArgs[0] != "cancel" || capturedArgs[1] != "aaaaaaaaaaaa" {
+		t.Fatalf("alias cancel file = %q args = %v", capturedFile, capturedArgs)
+	}
+	capturedFile, capturedArgs = "", nil
+	if _, err := RunJaxflowDispatch(context.Background(), runner, alias, "/project", []string{"review", "--spec", "s"}); err != nil {
+		t.Fatalf("alias dispatch: %v", err)
+	}
+	if capturedFile != alias || len(capturedArgs) != 3 || capturedArgs[0] != "review" {
+		t.Fatalf("alias dispatch file = %q args = %v", capturedFile, capturedArgs)
 	}
 
 	rejected := func(_ context.Context, _ string, _ []string, _ SpawnOptions) ChildResult {
 		code := 2
 		return ChildResult{ExitCode: &code, Code: "merge: branch-invalid"}
 	}
-	_, err = RunJaxflowCancel(context.Background(), rejected, repo, "aaaaaaaaaaaa")
+	_, err = RunJaxflowCancel(context.Background(), rejected, exe, "aaaaaaaaaaaa")
 	var rejection *RejectedError
 	if !errors.As(err, &rejection) || rejection.Message != "merge: branch-invalid" {
 		t.Fatalf("err = %v", err)
@@ -232,7 +254,91 @@ func TestRunJaxflowClassificationAndEnv(t *testing.T) {
 		code := 1
 		return ChildResult{ExitCode: &code}
 	}
-	if _, err := RunJaxflowCancel(context.Background(), generic, repo, "aaaaaaaaaaaa"); err == nil {
+	if _, err := RunJaxflowCancel(context.Background(), generic, exe, "aaaaaaaaaaaa"); err == nil {
 		t.Fatal("non-zero exit must error")
+	}
+}
+
+func TestRunJaxflowNormalizesRelativeExecutable(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	exe := writeJaxflowExecutable(t, filepath.Join(root, "bin", "jaxos"), "#!/bin/sh\nexit 0\n")
+	projectCWD := t.TempDir()
+	var capturedFile string
+	runner := func(_ context.Context, file string, _ []string, opts SpawnOptions) ChildResult {
+		capturedFile = file
+		if opts.Cwd != projectCWD {
+			t.Fatalf("cwd = %q, want %q", opts.Cwd, projectCWD)
+		}
+		return ChildResult{OK: true}
+	}
+	if _, err := RunJaxflowDispatch(context.Background(), runner, "./bin/jaxos", projectCWD, []string{"build"}); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if capturedFile != exe {
+		t.Fatalf("file = %q, want %q", capturedFile, exe)
+	}
+}
+
+func TestRunJaxflowResolvesParentSymlinkTraversal(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "base")
+	nested := filepath.Join(root, "other", "nested")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nested, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	writeJaxflowExecutable(t, filepath.Join(base, "jaxos"), "#!/bin/sh\nexit 0\n")
+	otherExe := writeJaxflowExecutable(t, filepath.Join(root, "other", "jaxos"), "#!/bin/sh\nexit 0\n")
+	raw := base + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "jaxos"
+	var capturedFile string
+	runner := func(_ context.Context, file string, _ []string, _ SpawnOptions) ChildResult {
+		capturedFile = file
+		return ChildResult{OK: true}
+	}
+	if _, err := RunJaxflowCancel(context.Background(), runner, raw, "aaaaaaaaaaaa"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if capturedFile != otherExe {
+		t.Fatalf("file = %q, want %q", capturedFile, otherExe)
+	}
+}
+
+func TestRunJaxflowPreservesTrailingSpaceBasename(t *testing.T) {
+	dir := t.TempDir()
+	writeJaxflowExecutable(t, filepath.Join(dir, "jaxos"), "#!/bin/sh\nexit 0\n")
+	spaced := writeJaxflowExecutable(t, filepath.Join(dir, "jaxos "), "#!/bin/sh\nexit 0\n")
+	var capturedFile string
+	runner := func(_ context.Context, file string, _ []string, _ SpawnOptions) ChildResult {
+		capturedFile = file
+		return ChildResult{OK: true}
+	}
+	if _, err := RunJaxflowCancel(context.Background(), runner, spaced, "aaaaaaaaaaaa"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if capturedFile != spaced {
+		t.Fatalf("file = %q, want %q", capturedFile, spaced)
+	}
+}
+
+func TestRunJaxflowRejectsReservedAndEmptyExecutable(t *testing.T) {
+	dir := t.TempDir()
+	runner := func(_ context.Context, file string, _ []string, _ SpawnOptions) ChildResult {
+		t.Fatalf("runner called with %q", file)
+		return ChildResult{}
+	}
+	for _, name := range []string{"jax-init", "jaxflow-hook"} {
+		exe := writeJaxflowExecutable(t, filepath.Join(dir, name), "#!/bin/sh\nexit 0\n")
+		if _, err := RunJaxflowCancel(context.Background(), runner, exe, "aaaaaaaaaaaa"); err == nil {
+			t.Fatalf("expected reserved-basename error for %s", name)
+		}
+	}
+	if _, err := RunJaxflowCancel(context.Background(), runner, "   ", "aaaaaaaaaaaa"); err == nil {
+		t.Fatal("expected empty-executable error")
 	}
 }

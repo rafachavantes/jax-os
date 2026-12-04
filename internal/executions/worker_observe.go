@@ -2,9 +2,10 @@ package executions
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 type procIdentity struct {
@@ -136,12 +137,6 @@ func canonicalOrNullBudgeted(canonicalize func(string) (string, error), path str
 	return out.value, out.ok, err
 }
 
-var pythonRe = regexp.MustCompile(`^python[0-9]*(?:\.[0-9]+)?$`)
-
-func isPythonInterpreter(path string) bool {
-	return pythonRe.MatchString(filepath.Base(path))
-}
-
 type wrapperIdentity struct {
 	manifestCanonical string
 	repoCanonical     string
@@ -161,20 +156,29 @@ func matchWrapper(
 		return nil, err
 	}
 	argv, ok, err := readCmdlineBudgeted(proc, pid, budget, timeout)
-	if err != nil || !ok || len(argv) != 4 || argv[2] != "--run-worker" {
+	if err != nil || !ok || len(argv) < 3 {
 		return nil, err
 	}
-	if filepath.Base(argv[1]) != "jaxflow.py" || filepath.Base(filepath.Dir(argv[1])) != "scripts" {
+	if core.IsReservedWorkflowBasename(argv[0]) {
 		return nil, nil
 	}
-	if !isPythonInterpreter(argv[0]) {
-		return nil, nil
+	var manifestArg string
+	if filepath.Base(argv[0]) == "jaxflow" {
+		if len(argv) != 3 || argv[1] != "--run-worker" {
+			return nil, nil
+		}
+		manifestArg = argv[2]
+	} else {
+		if len(argv) != 4 || argv[1] != "flow" || argv[2] != "--run-worker" {
+			return nil, nil
+		}
+		manifestArg = argv[3]
 	}
-	scriptCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, argv[1], budget, timeout)
-	if err != nil || !ok || scriptCanonical != identity.launcherCanonical {
+	argvCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, argv[0], budget, timeout)
+	if err != nil || !ok || argvCanonical != identity.launcherCanonical {
 		return nil, err
 	}
-	manifestCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, argv[3], budget, timeout)
+	manifestCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, manifestArg, budget, timeout)
 	if err != nil || !ok || manifestCanonical != identity.manifestCanonical {
 		return nil, err
 	}
@@ -183,11 +187,7 @@ func matchWrapper(
 		return nil, err
 	}
 	exeCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, exe, budget, timeout)
-	if err != nil || !ok {
-		return nil, err
-	}
-	interpreterCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, argv[0], budget, timeout)
-	if err != nil || !ok || exeCanonical != interpreterCanonical {
+	if err != nil || !ok || exeCanonical != identity.launcherCanonical {
 		return nil, err
 	}
 	cwd, ok, err := readStringOpBudgeted(proc.Cwd, pid, budget, timeout)

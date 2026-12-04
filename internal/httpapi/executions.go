@@ -66,16 +66,12 @@ func (s *Server) handleExecutionsInspectionGet(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusOK, message)
 		return
 	}
-	repoRoot := s.opts.WorkflowRepoRoot
-	launcher := ""
-	if repoRoot != "" {
-		launcher = repoRoot + "/scripts/jaxflow.py"
-	}
 	rows, err := s.inspectionCoordinator.Inspect(r.Context(), selectors, executions.Deps{
 		Now:           s.opts.Now,
 		ReposRoot:     s.reposRoot(),
-		Tmux:          nil,
-		LauncherPath:  launcher,
+		Tmux:          s.inspectionTmux,
+		Proc:          s.inspectionProc,
+		LauncherPath:  s.opts.WorkflowExecutable,
 		CurrentLookup: s.executionCurrentLookup,
 	})
 	if err != nil {

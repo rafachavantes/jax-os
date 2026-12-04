@@ -124,13 +124,17 @@ func (s *Server) handleWorkflowCancelPost(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusOK, "invalid payload")
 		return
 	}
+	if s.opts.WorkflowExecutable == "" {
+		writeErr(w, http.StatusOK, "jaxflow executable unavailable")
+		return
+	}
 	argv := []string{"cancel", runID}
 	var child workflow.ChildResult
 	outcome := db.RunMutation(r.Context(), s.opts.DB.Writer(), db.MutationEntry{
 		"ts": core.FormatTS(s.opts.Now()), "kind": "workflow-cancel", "argv": argv,
 	}, func() (bool, error) {
 		var err error
-		child, err = workflow.RunJaxflowCancel(r.Context(), s.opts.WorkflowRunner, s.opts.WorkflowRepoRoot, runID)
+		child, err = workflow.RunJaxflowCancel(r.Context(), s.opts.WorkflowRunner, s.opts.WorkflowExecutable, runID)
 		var rejected *workflow.RejectedError
 		if errors.As(err, &rejected) {
 			return false, &db.MutationRejectedError{Message: rejected.Message}
@@ -206,6 +210,10 @@ func (s *Server) handleWorkflowDispatchPost(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	command, _ := bodyAny["command"].(string)
+	if s.opts.WorkflowExecutable == "" {
+		writeErr(w, http.StatusOK, "jaxflow executable unavailable")
+		return
+	}
 	redactedArgs := make([]string, len(argv))
 	for i, arg := range argv {
 		redactedArgs[i] = core.RedactSecrets(arg)
@@ -216,7 +224,7 @@ func (s *Server) handleWorkflowDispatchPost(w http.ResponseWriter, r *http.Reque
 		"command": command, "argv": redactedArgs,
 	}, func() (string, error) {
 		var err error
-		child, err = workflow.RunJaxflowDispatch(r.Context(), s.opts.WorkflowRunner, s.opts.WorkflowRepoRoot, cwd, argv)
+		child, err = workflow.RunJaxflowDispatch(r.Context(), s.opts.WorkflowRunner, s.opts.WorkflowExecutable, cwd, argv)
 		var rejected *workflow.RejectedError
 		if errors.As(err, &rejected) {
 			return "", &db.MutationRejectedError{Message: rejected.Message}
