@@ -111,7 +111,13 @@ func (w *workflowPoll) run(ctx context.Context) error {
 		{"drain", w.drainDeferred},
 	}
 	for _, phase := range phases {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := phase.fn(ctx, settings); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			w.logger().Error("workflow poll phase failed", "phase", phase.name, "error", err)
 		}
 	}

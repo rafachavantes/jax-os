@@ -32,7 +32,13 @@ func (w *workflowPoll) reapStaleRuns(ctx context.Context, settings core.GeneralS
 		return nil
 	}
 	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := w.reapRun(ctx, settings, root, candidate); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			w.logger().Error("workflow poll: reap failed",
 				"run_id", candidate.RunID, "error", err)
 		}
@@ -41,6 +47,9 @@ func (w *workflowPoll) reapStaleRuns(ctx context.Context, settings core.GeneralS
 }
 
 func (w *workflowPoll) reapRun(ctx context.Context, settings core.GeneralSettings, root string, candidate db.RunStartedCandidate) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !core.RunIDRe.MatchString(candidate.RunID) {
 		return nil
 	}
@@ -85,6 +94,9 @@ func (w *workflowPoll) reapRun(ctx context.Context, settings core.GeneralSetting
 	if session, ok := candidate.Payload["session"].(string); ok && session != "" && w.tmuxAlive(ctx, session) {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if pidPath, ok := safeRegularFile(repo, runDir, "child.pid"); ok {
 		if raw, ok := readNoFollow(pidPath); ok {
 			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 && unix.Kill(pid, 0) == nil {
@@ -107,14 +119,23 @@ func (w *workflowPoll) reapRun(ctx context.Context, settings core.GeneralSetting
 	if candidate.Role == "builder" {
 		payload["result"] = "failure"
 		var headValue any
-		if headSHA := w.builderHeadSHA(manifest); headSHA != nil {
+		if headSHA := w.builderHeadSHA(ctx, manifest); headSHA != nil {
 			headValue = *headSHA
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		payload["head_sha"] = headValue
-		if err := w.persistResumeCheckpoint(repo, runDir, candidate.RunID, manifest, payload); err != nil {
+		if err := w.persistResumeCheckpoint(ctx, repo, runDir, candidate.RunID, manifest, payload); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			w.logger().Warn("workflow poll: resume checkpoint failed",
 				"run_id", candidate.RunID, "error", err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	finished := map[string]any{
 		"run_id": candidate.RunID, "project": candidate.Project, "role": candidate.Role,
@@ -154,7 +175,7 @@ func (w *workflowPoll) reapRun(ctx context.Context, settings core.GeneralSetting
 		noCallback = value
 	}
 	if !noCallback {
-		w.sendCallback(candidate.Payload, candidate.RunID, candidate.Role, stage, diagnostic, !delivered)
+		w.sendCallback(ctx, candidate.Payload, candidate.RunID, candidate.Role, stage, diagnostic, !delivered)
 	}
 	return nil
 }
@@ -189,7 +210,9 @@ func parseWorkflowTS(ts string) (time.Time, error) {
 }
 
 func (w *workflowPoll) tmuxAlive(ctx context.Context, session string) bool {
-	result, err := w.runner().Run(ctx, host.Command{
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result, err := w.runner().Run(callCtx, host.Command{
 		Name: "tmux", Args: []string{"has-session", "-t", session},
 		Timeout: 5 * time.Second, MaxBytes: 4096,
 	})
@@ -298,7 +321,7 @@ func boundRunes(text string, limit int) string {
 	return string(runes)
 }
 
-func (w *workflowPoll) builderHeadSHA(manifest map[string]any) *string {
+func (w *workflowPoll) builderHeadSHA(ctx context.Context, manifest map[string]any) *string {
 	worktree, ok := manifest["worktree"].(string)
 	if !ok || worktree == "" {
 		return nil
@@ -306,7 +329,7 @@ func (w *workflowPoll) builderHeadSHA(manifest map[string]any) *string {
 	if info, err := os.Stat(worktree); err != nil || !info.IsDir() {
 		return nil
 	}
-	head, ok := w.gitOutput(worktree, "rev-parse", "--verify", "HEAD^{commit}")
+	head, ok := w.gitOutput(ctx, worktree, "rev-parse", "--verify", "HEAD^{commit}")
 	if !ok || !sha40Re.MatchString(head) {
 		return nil
 	}
@@ -314,14 +337,16 @@ func (w *workflowPoll) builderHeadSHA(manifest map[string]any) *string {
 	if !sha40Re.MatchString(base) || base == head {
 		return nil
 	}
-	if !w.gitOK(worktree, "merge-base", "--is-ancestor", base, head) {
+	if !w.gitOK(ctx, worktree, "merge-base", "--is-ancestor", base, head) {
 		return nil
 	}
 	return &head
 }
 
-func (w *workflowPoll) gitOutput(dir string, args ...string) (string, bool) {
-	result, err := w.runner().Run(context.Background(), host.Command{
+func (w *workflowPoll) gitOutput(ctx context.Context, dir string, args ...string) (string, bool) {
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := w.runner().Run(callCtx, host.Command{
 		Name: "git", Args: args, Dir: dir, Timeout: 10 * time.Second, MaxBytes: 1 << 20,
 	})
 	if err != nil || result.ExitCode != 0 {
@@ -330,7 +355,7 @@ func (w *workflowPoll) gitOutput(dir string, args ...string) (string, bool) {
 	return strings.TrimSpace(result.Stdout), true
 }
 
-func (w *workflowPoll) gitOK(dir string, args ...string) bool {
-	_, ok := w.gitOutput(dir, args...)
+func (w *workflowPoll) gitOK(ctx context.Context, dir string, args ...string) bool {
+	_, ok := w.gitOutput(ctx, dir, args...)
 	return ok
 }

@@ -35,7 +35,10 @@ func sha256Hex(data []byte) string {
 // persistResumeCheckpoint mirrors jaxflow_workerkit's helper: only managed
 // builder manifests (requested_profile + plan_path) get a checkpoint, and an
 // existing file is never overwritten.
-func (w *workflowPoll) persistResumeCheckpoint(repo, runDir, runID string, manifest, payload map[string]any) error {
+func (w *workflowPoll) persistResumeCheckpoint(ctx context.Context, repo, runDir, runID string, manifest, payload map[string]any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if requested, ok := manifest["requested_profile"]; !ok || requested == nil || requested == "" {
 		return nil
 	}
@@ -47,8 +50,11 @@ func (w *workflowPoll) persistResumeCheckpoint(repo, runDir, runID string, manif
 	if !ok || worktree == "" {
 		return nil
 	}
-	state, err := w.captureWorkState(worktree, planPath)
+	state, err := w.captureWorkState(ctx, worktree, planPath)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	branch, _ := manifest["target"].(string)
@@ -92,8 +98,11 @@ func (w *workflowPoll) persistResumeCheckpoint(repo, runDir, runID string, manif
 	return file.Close()
 }
 
-func (w *workflowPoll) captureWorkState(worktree, planPath string) (map[string]any, error) {
-	head, ok := w.gitRaw(worktree, "rev-parse", "--verify", "HEAD^{commit}")
+func (w *workflowPoll) captureWorkState(ctx context.Context, worktree, planPath string) (map[string]any, error) {
+	head, ok := w.gitRaw(ctx, worktree, "rev-parse", "--verify", "HEAD^{commit}")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !ok || !sha40Re.MatchString(strings.TrimSpace(head)) {
 		return nil, errResumeIneligible
 	}
@@ -101,7 +110,7 @@ func (w *workflowPoll) captureWorkState(worktree, planPath string) (map[string]a
 	if !ok {
 		return nil, errResumeIneligible
 	}
-	fingerprint, err := w.worktreeFingerprint(worktree)
+	fingerprint, err := w.worktreeFingerprint(ctx, worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +121,10 @@ func (w *workflowPoll) captureWorkState(worktree, planPath string) (map[string]a
 	}, nil
 }
 
-func (w *workflowPoll) gitRaw(dir string, args ...string) (string, bool) {
-	result, err := w.runner().Run(context.Background(), host.Command{
+func (w *workflowPoll) gitRaw(ctx context.Context, dir string, args ...string) (string, bool) {
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := w.runner().Run(callCtx, host.Command{
 		Name: "git", Args: args, Dir: dir, Timeout: 10 * time.Second, MaxBytes: 64 << 20,
 	})
 	if err != nil || result.ExitCode != 0 {
@@ -122,12 +133,18 @@ func (w *workflowPoll) gitRaw(dir string, args ...string) (string, bool) {
 	return result.Stdout, true
 }
 
-func (w *workflowPoll) worktreeFingerprint(worktree string) (string, error) {
-	status, ok := w.gitRaw(worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+func (w *workflowPoll) worktreeFingerprint(ctx context.Context, worktree string) (string, error) {
+	status, ok := w.gitRaw(ctx, worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if !ok {
 		return "", errResumeIneligible
 	}
-	indexRaw, ok := w.gitRaw(worktree, "ls-files", "-s", "-z")
+	indexRaw, ok := w.gitRaw(ctx, worktree, "ls-files", "-s", "-z")
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if !ok {
 		return "", errResumeIneligible
 	}
@@ -142,6 +159,9 @@ func (w *workflowPoll) worktreeFingerprint(worktree string) (string, error) {
 	scanned := int64(0)
 	records := make([][]byte, 0, len(entries))
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if entry.xy == "!!" || runtimeArtifact(entry.path) || (entry.orig != "" && runtimeArtifact(entry.orig)) {
 			continue
 		}

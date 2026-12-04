@@ -19,7 +19,10 @@ import (
 
 // sendCallback writes the shared [JAXFLOW] completion line through `codex
 // queue` for Codex callers or the callback file drop for everyone else.
-func (w *workflowPoll) sendCallback(started map[string]any, runID, role, stage, diagnostic string, ledgerPending bool) {
+func (w *workflowPoll) sendCallback(ctx context.Context, started map[string]any, runID, role, stage, diagnostic string, ledgerPending bool) {
+	if ctx.Err() != nil {
+		return
+	}
 	caller, _ := started["caller"].(string)
 	session, _ := started["caller_session"].(string)
 	kind, _ := started["kind"].(string)
@@ -43,7 +46,9 @@ func (w *workflowPoll) sendCallback(started map[string]any, runID, role, stage, 
 			w.logger().Warn("workflow poll: callback skipped, invalid codex session", "run_id", runID)
 			return
 		}
-		if _, err := w.runner().Run(context.Background(), host.Command{
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := w.runner().Run(callCtx, host.Command{
 			Name: "codex", Args: []string{"queue", "--thread", session, "--message", line},
 			Timeout: 10 * time.Second, MaxBytes: 1 << 20,
 		}); err != nil {

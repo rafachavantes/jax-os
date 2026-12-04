@@ -58,7 +58,13 @@ func (w *workflowPoll) drainDeferred(ctx context.Context, settings core.GeneralS
 		return err
 	}
 	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := w.drainDeferredRow(ctx, settings, row); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			w.logger().Error("workflow poll: deferred row failed", "id", row.ID, "error", err)
 		}
 	}

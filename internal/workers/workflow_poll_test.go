@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1025,4 +1026,95 @@ func TestWorkflowPollUnreadableSettingsKeepsDeferredPending(t *testing.T) {
 			t.Fatalf("deferred row settled on unreadable settings: %s/%s", status, rule)
 		}
 	})
+}
+
+type blockingCancelRunner struct {
+	mu          sync.Mutex
+	tmuxTargets []string
+	gitCalls    int
+	started     chan struct{}
+	once        sync.Once
+}
+
+func (r *blockingCancelRunner) Run(ctx context.Context, cmd host.Command) (host.CommandResult, error) {
+	switch cmd.Name {
+	case "tmux":
+		for i, arg := range cmd.Args {
+			if arg == "-t" && i+1 < len(cmd.Args) {
+				r.mu.Lock()
+				r.tmuxTargets = append(r.tmuxTargets, cmd.Args[i+1])
+				r.mu.Unlock()
+			}
+		}
+		return host.CommandResult{ExitCode: 1}, nil
+	case "git":
+		r.mu.Lock()
+		r.gitCalls++
+		r.mu.Unlock()
+		r.once.Do(func() { close(r.started) })
+		<-ctx.Done()
+		return host.CommandResult{}, ctx.Err()
+	default:
+		return host.CommandResult{ExitCode: 1}, nil
+	}
+}
+
+func TestWorkflowPollReapCancellationStopsBacklog(t *testing.T) {
+	ph := newPollHarness(t)
+	cand1 := "aaaaaaaaaaaa"
+	cand2 := "bbbbbbbbbbbb"
+	for _, runID := range []string{cand1, cand2} {
+		dir := ph.runDir(runID)
+		manifest, _ := json.Marshal(map[string]any{"worktree": ph.repo})
+		ph.writeFile(filepath.Join(dir, "manifest.json"), string(manifest))
+		ph.runStarted(runID, nil)
+	}
+	ph.now = ph.now.Add(time.Minute)
+
+	runner := &blockingCancelRunner{started: make(chan struct{})}
+	opts := ph.opts()
+	opts.Runner = runner
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- WorkflowPollWorker(opts).Run(ctx)
+	}()
+
+	select {
+	case <-runner.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("git helper for candidate 1 did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("poll worker did not exit promptly on cancellation")
+	}
+
+	if ph.finishedPayload(cand1) != nil || ph.finishedPayload(cand2) != nil {
+		t.Fatal("cancelled poll still synthesized run-finished events")
+	}
+	if _, err := os.Stat(filepath.Join(ph.runDir(cand1), "finished.json")); !os.IsNotExist(err) {
+		t.Fatal("cancelled poll wrote finished.json spool for candidate 1")
+	}
+	if _, err := os.Stat(ph.callbackPath(cand1)); !os.IsNotExist(err) {
+		t.Fatal("cancelled poll wrote callback for candidate 1")
+	}
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if runner.gitCalls != 1 {
+		t.Fatalf("git calls = %d, want 1", runner.gitCalls)
+	}
+	for _, target := range runner.tmuxTargets {
+		if target == "sess-"+cand2 {
+			t.Fatalf("candidate 2 was processed after cancellation: tmuxTargets=%v", runner.tmuxTargets)
+		}
+	}
 }
