@@ -133,7 +133,7 @@ describe("RuleDiffModal", () => {
     expect(html).toContain("bg-danger-soft");
     expect(html).toContain("diffAdd");
     expect(html).toContain("bg-success-soft");
-    const globals = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+    const globals = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
     expect(globals).toContain("dialog::backdrop");
     expect(globals).toContain(":focus-visible");
     expect(globals).toContain("outline: 2px solid var(--focus-ring)");
