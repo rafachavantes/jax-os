@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { useQuery } from "@tanstack/react-query";
 import { Cpu, HardDrive, MemoryStick } from "lucide-react";
 import { fetchEnvelope } from "@/lib/api";

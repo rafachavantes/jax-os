@@ -8,7 +8,7 @@ import {
   ChevronDown, ChevronRight, File, FileArchive, FileAudio, FileCode, FileImage, FileJson, FileText,
   FileVideo, Folder, FolderOpen, ListCollapse, MoreHorizontal, RefreshCw, ScanSearch, Upload,
 } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
 import type { DirListing, RepoRef, Root } from "@/server/collectors/files";
 import type { FileGitStatus } from "@/server/collectors/gitStatus";

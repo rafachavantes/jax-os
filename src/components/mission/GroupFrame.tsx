@@ -1,7 +1,7 @@
 "use client";
 
 import { FolderGit2 } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { useState } from "react";
 import { postWorkflowAction, projectSectionKey, type MissionCard, type MissionGroupFooter, type MissionLastRun } from "@/lib/mission";
 import { useGeneralSettings } from "@/lib/settingsQuery";

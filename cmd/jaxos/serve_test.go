@@ -297,3 +297,126 @@ func TestServeWorkersLifecycle(t *testing.T) {
 		t.Fatalf("metrics worker did not run: metrics=%d", count)
 	}
 }
+
+func TestParseServeConfigWebDirPrecedence(t *testing.T) {
+	cases := []struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{[]string{"--web-dir", "/from-flag"}, map[string]string{"JAXOS_WEB_DIR": "/from-env"}, "/from-flag"},
+		{nil, map[string]string{"JAXOS_WEB_DIR": "/from-env"}, "/from-env"},
+		{nil, nil, ""},
+	}
+	for _, tc := range cases {
+		cfg, err := parseServeConfig(tc.args, fakeLookup(tc.env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.WebDir != tc.want {
+			t.Fatalf("args=%v env=%v webDir=%q want %q", tc.args, tc.env, cfg.WebDir, tc.want)
+		}
+	}
+}
+
+func TestResolveWebFailsBeforeBind(t *testing.T) {
+	root := t.TempDir()
+	missingIndex := filepath.Join(root, "no-index")
+	if err := os.MkdirAll(missingIndex, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside.html")
+	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	escaping := filepath.Join(root, "escaping")
+	if err := os.MkdirAll(escaping, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(escaping, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, webDir := range map[string]string{
+		"missing dir":    filepath.Join(root, "does-not-exist"),
+		"missing index":  missingIndex,
+		"escaping index": escaping,
+	} {
+		if _, _, err := resolveWebFS(webDir); err == nil {
+			t.Fatalf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestResolveWebFSOpensValidDirectory(t *testing.T) {
+	webDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	webFS, closeFn, err := resolveWebFS(webDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if webFS == nil || closeFn == nil {
+		t.Fatal("expected a usable web FS and a close function")
+	}
+	closeFn()
+}
+
+func TestServeWithWebDirServesSPAAndAPI(t *testing.T) {
+	root := t.TempDir()
+	isolateCliEnv(t, root)
+	userHome := filepath.Join(root, "home")
+	home := filepath.Join(root, "jaxos")
+	webDir := filepath.Join(root, "web")
+	if err := os.MkdirAll(filepath.Join(webDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte(`<div id="root"></div>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "assets", "app.js"), []byte("app"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	addr, cancel, errCh := startServeWithArgs(t, home, userHome, "--web-dir", webDir)
+	base := "http://" + addr.String()
+	defer stopServe(t, cancel, errCh)
+
+	for _, target := range []string{"/", "/kanban", "/index.html"} {
+		resp, err := http.Get(base + target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d", target, resp.StatusCode)
+		}
+		if resp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Fatalf("%s content-type = %q", target, resp.Header.Get("Content-Type"))
+		}
+		if resp.Header.Get("Cache-Control") != "no-cache" {
+			t.Fatalf("%s cache-control = %q", target, resp.Header.Get("Cache-Control"))
+		}
+		if string(raw) != `<div id="root"></div>` {
+			t.Fatalf("%s body = %q", target, string(raw))
+		}
+	}
+
+	resp, err := http.Get(base + "/assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("asset status = %d", resp.StatusCode)
+	}
+	if resp.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("asset cache-control = %q", resp.Header.Get("Cache-Control"))
+	}
+
+	if body := getEnvelope(t, base+"/api/health"); body["ok"] != true {
+		t.Fatalf("health = %v", body)
+	}
+}

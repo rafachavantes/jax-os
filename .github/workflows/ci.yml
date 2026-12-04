@@ -51,7 +51,9 @@ jobs:
           python3 scripts/check_oss_docs.py
 
       - name: Build
-        run: pnpm build
+        run: |
+          pnpm build
+          pnpm build:web
 
       - name: Go
         uses: actions/setup-go@v5

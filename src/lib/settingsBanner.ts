@@ -1,10 +1,13 @@
-import type { GeneralSettings, SettingsResult } from "../server/settings";
+import type { GeneralSettings } from "../server/settings";
 
 // The ONE app-wide banner's label derivation (spec: "ONE app-wide warning banner"):
-// settings-malformed|settings-unreadable -> a translation key; valid/absent -> no banner.
-export function bannerLabelKey(result: SettingsResult): "settings.malformed" | "settings.unreadable" | null {
+// settings-malformed|settings-unreadable -> a translation key; valid/absent/unrecognized -> no
+// banner (never mislabel unrelated/network failures as unreadable settings).
+export function bannerLabelKey(result: { ok: true; data?: unknown } | { ok: false; error: string }): "settings.malformed" | "settings.unreadable" | null {
   if (result.ok) return null;
-  return result.error === "settings-malformed" ? "settings.malformed" : "settings.unreadable";
+  if (result.error === "settings-malformed") return "settings.malformed";
+  if (result.error === "settings-unreadable") return "settings.unreadable";
+  return null;
 }
 
 // "none" = no agent on; "no-reviewer" = only OpenCode on (jaxflow review needs claude or

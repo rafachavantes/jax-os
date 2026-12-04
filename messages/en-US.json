@@ -43,7 +43,9 @@
     "toggleTheme": "Toggle theme",
     "collapse": "Collapse",
     "expand": "Expand",
-    "hide": "Hide"
+    "hide": "Hide",
+    "notFoundTitle": "Page not found",
+    "notFoundBack": "Back to home"
   },
   "mission": {
     "executionsLink": "Executions",

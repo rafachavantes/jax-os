@@ -7,7 +7,7 @@ const harness = vi.hoisted(() => ({
   labels: { data: { ok: true, data: [] } as unknown, isError: false },
 }));
 
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey }: { queryKey: string[] }) => {
     if (queryKey.includes("members")) return harness.members;

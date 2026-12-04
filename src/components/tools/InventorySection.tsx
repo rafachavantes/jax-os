@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { useRef, useState } from "react";
 import { fetchEnvelope } from "@/lib/api";
 import { SourceWarning } from "@/components/mission/SourceWarning";

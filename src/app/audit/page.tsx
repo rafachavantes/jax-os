@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { Suspense, useEffect, useReducer, useRef } from "react";
 import { parseAuditSearch, searchHref, serializeAuditSearch } from "@/lib/cockpitUrl";
 import { fetchEnvelope, type Envelope } from "@/lib/api";

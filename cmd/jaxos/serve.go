@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/httpapi"
 	usagepkg "github.com/rafachavantes/jax-os/internal/usage"
+	"github.com/rafachavantes/jax-os/internal/webassets"
 	"github.com/rafachavantes/jax-os/internal/workers"
 )
 
@@ -33,6 +35,7 @@ type serveConfig struct {
 	TemplatesDir     string
 	Workers          bool
 	WorkersImmediate bool
+	WebDir           string
 }
 
 // parseServeConfig validates the loopback bind and resolves port precedence
@@ -46,6 +49,7 @@ func parseServeConfig(args []string, lookupEnv func(string) (string, bool)) (ser
 	templatesDir := fs.String("templates-dir", "", "override for bundled global-rules starter templates")
 	workersFlag := fs.Bool("workers", false, "run the in-process background workers")
 	workersImmediate := fs.Bool("workers-immediate", false, "skip the 2m worker boot delay")
+	webDir := fs.String("web-dir", "", "directory with the built SPA (default: embedded assets when built with -tags embedweb)")
 	if err := fs.Parse(args); err != nil {
 		return serveConfig{}, err
 	}
@@ -63,9 +67,13 @@ func parseServeConfig(args []string, lookupEnv func(string) (string, bool)) (ser
 		}
 		resolvedPort = parsed
 	}
+	resolvedWebDir := *webDir
+	if resolvedWebDir == "" {
+		resolvedWebDir = envValue(lookupEnv, "JAXOS_WEB_DIR")
+	}
 	return serveConfig{
 		Host: addr.String(), Port: resolvedPort, Home: *home, TemplatesDir: *templatesDir,
-		Workers: *workersFlag, WorkersImmediate: *workersImmediate,
+		Workers: *workersFlag, WorkersImmediate: *workersImmediate, WebDir: resolvedWebDir,
 	}, nil
 }
 
@@ -92,6 +100,34 @@ func runServeCLI(ctx context.Context, args []string) error {
 	return runServeArgs(ctx, args, os.LookupEnv, userHome, nil)
 }
 
+// resolveWebFS validates the SPA directory before TCP bind: missing dirs, a missing
+// index.html and an escaping index.html symlink all fail fast.
+func resolveWebFS(webDir string) (fs.FS, func(), error) {
+	if webDir == "" {
+		return webassets.EmbeddedFS(), nil, nil
+	}
+	root, err := os.OpenRoot(webDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open web dir %q: %w", webDir, err)
+	}
+	info, err := root.Stat("index.html")
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, fmt.Errorf("web dir %q is missing index.html: %w", webDir, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = root.Close()
+		return nil, nil, fmt.Errorf("web dir %q index.html is not a regular file", webDir)
+	}
+	file, err := root.Open("index.html")
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, fmt.Errorf("web dir %q index.html cannot be opened: %w", webDir, err)
+	}
+	_ = file.Close()
+	return root.FS(), func() { _ = root.Close() }, nil
+}
+
 func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (string, bool), userHome string, ready func(net.Addr)) error {
 	start := time.Now()
 	jaxosHome := core.JaxosHome(cfg.Home, envValue(lookupEnv, "JAXOS_HOME"), userHome)
@@ -108,6 +144,14 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	if _, err := db.SeedAgentsIfFirstRun(ctx, handle.Writer(), jaxosHome, userHome, cliProbe, time.Now()); err != nil {
 		// Never crash boot on a seeding failure; never log secret values.
 		slog.Warn("agent seed failed, defaults apply", "error", err)
+	}
+
+	webFS, closeWebFS, err := resolveWebFS(cfg.WebDir)
+	if err != nil {
+		return err
+	}
+	if closeWebFS != nil {
+		defer closeWebFS()
 	}
 
 	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
@@ -134,6 +178,7 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 			ClaudeConfigDir: envValue(lookupEnv, "CLAUDE_CONFIG_DIR"),
 			CodexHome:       envValue(lookupEnv, "CODEX_HOME"),
 			UsageCollector:  collector,
+			WebFS:           webFS,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

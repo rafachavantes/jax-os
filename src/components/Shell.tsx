@@ -1,15 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { SidebarMode } from "@/lib/nav";
 import type { Theme } from "@/components/ThemeToggle";
+import { writeSidebarPref } from "@/lib/preferences";
 import { UnsavedFilesNotice, useFilesEditWorkspace } from "./files/FilesWorkspaceProvider";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
-
-const SIDEBAR_COOKIE = "sidebar";
-const MAX_AGE = 31536000;
 
 function nextMode(mode: SidebarMode): SidebarMode {
   if (mode === "expanded") return "collapsed";
@@ -32,7 +30,7 @@ export function Shell({
 
   function setSidebarMode(next: SidebarMode) {
     setSidebar(next);
-    document.cookie = `${SIDEBAR_COOKIE}=${next};path=/;max-age=${MAX_AGE};SameSite=Lax`;
+    writeSidebarPref(next);
   }
 
   function cycleSidebar() {

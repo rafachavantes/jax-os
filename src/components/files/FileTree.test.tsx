@@ -27,7 +27,7 @@ const harness = vi.hoisted(() => ({
   isLocked: (root: string, rel: string) => harness.locked && root === "repos" && rel === "",
 }));
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 

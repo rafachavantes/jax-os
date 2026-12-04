@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en-US" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Self-hosted work cockpit. You watch; your agents do the work." />
+    <title>Jax OS</title>
+    <link rel="icon" href="/src/app/icon.svg" type="image/svg+xml" />
+    <link rel="alternate icon" href="/src/app/favicon.ico" />
+    <script>
+      (function () {
+        function cookie(name) {
+          var parts = document.cookie ? document.cookie.split(";") : [];
+          for (var i = 0; i < parts.length; i++) {
+            var part = parts[i].trim();
+            var eq = part.indexOf("=");
+            if (eq < 0) continue;
+            if (part.slice(0, eq) === name) return part.slice(eq + 1);
+          }
+          return undefined;
+        }
+
+        var theme;
+        try {
+          theme = localStorage.getItem("jax-os.theme");
+        } catch (e) {
+          theme = undefined;
+        }
+        if (theme !== "dark" && theme !== "light") theme = cookie("theme");
+        if (theme !== "dark" && theme !== "light") theme = "dark";
+        document.documentElement.dataset.theme = theme;
+
+        var locale;
+        try {
+          locale = localStorage.getItem("jax-os.locale");
+        } catch (e) {
+          locale = undefined;
+        }
+        if (locale !== "pt-BR" && locale !== "en-US") locale = cookie("locale");
+        if (locale !== "pt-BR" && locale !== "en-US") locale = "en-US";
+        document.documentElement.lang = locale;
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/spa/main.tsx"></script>
+  </body>
+</html>

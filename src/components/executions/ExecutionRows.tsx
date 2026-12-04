@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { ChevronDown, ChevronRight, GitBranch } from "lucide-react";
 import { RelativeTime } from "@/components/RelativeTime";
 import { serializeFileSelection } from "@/lib/filesUrl";

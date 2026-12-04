@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { RelativeTime } from "@/components/RelativeTime";
 import { retainOkMeta } from "@/lib/api";

@@ -11,7 +11,7 @@ const harness = vi.hoisted(() => ({
   intervals: [] as unknown[],
 }));
 
-vi.mock("next-intl", () => {
+vi.mock("use-intl", () => {
   const translate = (key: string) => (key === "state.indexing" ? "collecting" : key);
   translate.has = () => true;
   return { useTranslations: () => translate, useLocale: () => "en-US" };

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
 import { FORWARDABLE_EVENT_TYPES } from "@/lib/workflow";
 import type { EventType } from "@/lib/workflow";

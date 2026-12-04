@@ -16,7 +16,7 @@ const harness = vi.hoisted(() => ({
   afkQuery: { data: undefined as Envelope<AfkSettings> | undefined, isError: false },
 }));
 
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
 vi.mock("@tanstack/react-query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-query")>();
   return {

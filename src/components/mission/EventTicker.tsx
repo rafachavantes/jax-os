@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useLocale, useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "use-intl";
 import { formatClock, pageSlice, tickerSentence, type TickerItem } from "@/lib/mission";
 
 // Spec §9: a pure cross-project feed over already-polled data — no new API route, no

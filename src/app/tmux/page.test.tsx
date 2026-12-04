@@ -19,7 +19,7 @@ const harness = vi.hoisted(() => ({
   useQueryCalls: [] as { key: string; enabled: boolean }[],
 }));
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));

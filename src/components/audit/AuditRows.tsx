@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { auditStatusKey, mutationSummary } from "@/lib/auditSummary";
 import type { MutationRow } from "@/server/db/mutations";
 import { RelativeTime } from "@/components/RelativeTime";

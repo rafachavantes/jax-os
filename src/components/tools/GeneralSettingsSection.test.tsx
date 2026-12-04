@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
 
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string, vars?: Record<string, unknown>) => (vars ? `${key}:${JSON.stringify(vars)}` : key) }));
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string, vars?: Record<string, unknown>) => (vars ? `${key}:${JSON.stringify(vars)}` : key) }));
 
 // vi.hoisted, not a plain const — a vi.mock factory runs before any of this file's own top-level
 // `const`s initialize, so the closure below must close over a binding vi.mock's own hoisting

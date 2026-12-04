@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 // sibling static-render test mocks the same pair (`ProjectCard.test.tsx` et al).
 // Round-2 F2: a call with no `values` still returns the bare key (existing assertions
 // unaffected); a call with values appends them for the value-bearing sentence test.
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string, values?: Record<string, string>) => (values ? `${key}:${JSON.stringify(values)}` : key), useLocale: () => "en-US" })); // replaces this file's existing next-intl mock
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string, values?: Record<string, string>) => (values ? `${key}:${JSON.stringify(values)}` : key), useLocale: () => "en-US" })); // replaces this file's existing next-intl mock
 const sentenceOverride = vi.hoisted(() => ({ current: null as null | ((e: unknown) => { key: string; values?: Record<string, string> }) }));
 vi.mock("@/lib/mission", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/mission")>();

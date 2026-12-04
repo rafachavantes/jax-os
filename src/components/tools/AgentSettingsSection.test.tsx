@@ -1,5 +1,5 @@
 import { createElement } from "react";
-import { NextIntlClientProvider } from "next-intl";
+import { IntlProvider } from "use-intl";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { BOOTSTRAP_DRAFT, type ConnectionChoice, type EditorRevision } from "@/lib/agent-settings";
@@ -94,7 +94,7 @@ function render(current: ToolsDraftApi, locale: "pt-BR" | "en-US" = "pt-BR", age
     dataUpdatedAt: 0,
     error: undefined,
   };
-  return renderToStaticMarkup(createElement(NextIntlClientProvider, {
+  return renderToStaticMarkup(createElement(IntlProvider, {
     locale,
     messages: locale === "pt-BR" ? pt : en,
     timeZone: "UTC",

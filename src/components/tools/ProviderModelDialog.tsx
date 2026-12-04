@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { validateModelInput, type EditorRevision, type ModelChoice } from "@/lib/agent-settings";
 import { classifyWrite, postJson, writeKindText } from "./ToolsDraftProvider";
 import { BTN, FIELD, GHOST } from "./ui";

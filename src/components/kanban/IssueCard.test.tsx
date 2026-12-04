@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { KanbanIssue } from "@/server/collectors/linear";
 import { IssueCard } from "./IssueCard";
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));

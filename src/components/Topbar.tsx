@@ -2,7 +2,7 @@
 
 import { PanelLeft } from "lucide-react";
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "use-intl";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { navItemFor } from "@/lib/nav";

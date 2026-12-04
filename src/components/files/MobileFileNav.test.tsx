@@ -13,7 +13,7 @@ const harness = vi.hoisted(() => ({
   vaultPath: "/tmp/vault" as string | null,
 }));
 
-vi.mock("next-intl", () => ({ useTranslations: () => (k: string) => k, useLocale: () => "en-US" }));
+vi.mock("use-intl", () => ({ useTranslations: () => (k: string) => k, useLocale: () => "en-US" }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: (opts: { queryKey: unknown[] }) =>
     opts.queryKey[0] === "settings"

@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Cpu, Gauge, HardDrive, MemoryStick, Server } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { Suspense } from "react";
 import { fetchEnvelope } from "@/lib/api";
 import { parseHealthSearch, searchHref, serializeHealthSearch } from "@/lib/cockpitUrl";

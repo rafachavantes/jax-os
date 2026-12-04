@@ -1,7 +1,7 @@
 "use client";
 
 import { PanelLeftClose } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { BrandImage } from "./BrandImage";
 import { NavList } from "./NavList";
 import type { SidebarMode } from "@/lib/nav";

@@ -3,7 +3,7 @@
 // M5 Task 4: four independent Environment polls. A slow package or workload probe can never
 // delay components/resources; every section renders its own warning while siblings stay usable.
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { fetchEnvelope } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";

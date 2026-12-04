@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Routing } from "@/lib/agent-settings";
 import type { EndpointComparison } from "@/server/collectors/openrouter";
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 vi.mock("@/components/RelativeTime", () => ({

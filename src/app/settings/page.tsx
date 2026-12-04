@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { useRef, useState } from "react";
 import { nextToolsTab, resolveToolsTab, visibleToolsTabs, type ToolsTab } from "@/lib/agent-settings";
 import { agentsOf, useGeneralSettings } from "@/lib/settingsQuery";

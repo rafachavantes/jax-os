@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { TriangleAlert } from "lucide-react";
 import type { Envelope } from "@/lib/api";
 import { Switch } from "@/components/Switch";

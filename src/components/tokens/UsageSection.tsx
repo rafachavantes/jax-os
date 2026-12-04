@@ -1,7 +1,7 @@
 "use client";
 
 import { useReducer, useState } from "react";
-import { useLocale, useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "use-intl";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { RelativeTime } from "@/components/RelativeTime";
 import { useTokensApi } from "@/lib/useTokensApi";

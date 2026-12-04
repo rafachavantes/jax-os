@@ -1,5 +1,7 @@
 node_modules/
 public/monaco-vs/
+web/dist/
+internal/webassets/dist/
 .next/
 .env*.local
 next-env.d.ts

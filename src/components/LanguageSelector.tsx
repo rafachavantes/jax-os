@@ -1,7 +1,10 @@
 "use client";
 
-import { useLocale } from "next-intl";
+import { useLocale } from "use-intl";
 import { useRouter } from "next/navigation";
+import { writeLocalePref } from "@/lib/preferences";
+import { useSpaLocale } from "@/spa/SpaLocaleContext";
+import type { Locale } from "@/server/settings";
 
 const LOCALES = [
   { value: "pt-BR", label: "PT" },
@@ -11,9 +14,14 @@ const LOCALES = [
 export function LanguageSelector() {
   const locale = useLocale();
   const router = useRouter();
+  const spa = useSpaLocale();
 
-  function setLocale(value: string) {
-    document.cookie = `locale=${value};path=/;max-age=31536000;SameSite=Lax`;
+  function setLocale(value: Locale) {
+    writeLocalePref(value);
+    if (spa !== null) {
+      spa.setLocale(value);
+      return;
+    }
     router.refresh();
   }
 

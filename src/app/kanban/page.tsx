@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { fetchEnvelope } from "@/lib/api";
 import { filterIssues, sortIssues } from "@/lib/boardView";

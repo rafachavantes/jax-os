@@ -1,6 +1,6 @@
 "use client";
 
-import { useLocale } from "next-intl";
+import { useLocale } from "use-intl";
 import { useEffect, useState } from "react";
 
 const UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [

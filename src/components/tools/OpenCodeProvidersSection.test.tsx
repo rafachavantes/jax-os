@@ -12,7 +12,7 @@ const harness = vi.hoisted(() => ({
   query: { data: undefined as unknown, isError: false, dataUpdatedAt: 0, error: undefined as unknown },
 }));
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));
