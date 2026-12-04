@@ -505,8 +505,8 @@ func GetRegistryCounts(ctx context.Context, reader *DbReader, source string, now
 	err := reader.query(ctx, func(conn *sql.Conn) error {
 		err := conn.QueryRowContext(ctx,
 			`SELECT COUNT(*) AS total,
-			        SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END) AS done,
-			        SUM(CASE WHEN done = 0 AND failed_until <= ? THEN 1 ELSE 0 END) AS pending
+			        COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS done,
+			        COALESCE(SUM(CASE WHEN done = 0 AND failed_until <= ? THEN 1 ELSE 0 END), 0) AS pending
 			   FROM native_usage_files WHERE source = ?`, now, source).Scan(&counts.Total, &counts.Done, &counts.Pending)
 		return err
 	})

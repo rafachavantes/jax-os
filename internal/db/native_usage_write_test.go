@@ -343,6 +343,17 @@ func TestOpenCodeCursorNullAndEmptyProgress(t *testing.T) {
 	}
 }
 
+func TestGetRegistryCountsEmptySource(t *testing.T) {
+	handle := openMemory(t)
+	counts, err := GetRegistryCounts(usageCtx(), handle.Reader(), "claude", usageNow)
+	if err != nil {
+		t.Fatalf("empty counts err = %v", err)
+	}
+	if counts != (RegistryCounts{}) {
+		t.Fatalf("counts = %+v want zero", counts)
+	}
+}
+
 func TestRecomputeCanonicalizesOpenCodeV2OverV1(t *testing.T) {
 	handle := openMemory(t)
 	for _, item := range []NativeUsageItem{

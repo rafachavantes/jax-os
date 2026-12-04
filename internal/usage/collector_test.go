@@ -480,3 +480,28 @@ func TestOpenCodeRecoversFromNullProgress(t *testing.T) {
 		t.Fatalf("tokens = %d want 172", snapshot.TotalTokens)
 	}
 }
+
+func TestJsonlEmptyAndUnsupportedOnlyRootsReportEmpty(t *testing.T) {
+	env := newUsageTestEnv(t)
+	// Claude root exists and is completely empty.
+	// Codex root exists and contains only unsupported files.
+	writeFile(t, filepath.Join(env.roots.Codex, "notes.txt"), "not a transcript\n")
+	writeFile(t, filepath.Join(env.roots.Codex, "2026", "11", "17", "other.json"), "{}\n")
+	// Agy root exists and contains only unsupported files.
+	writeFile(t, filepath.Join(env.roots.Agy, "conv-1", "README.md"), "ignored\n")
+
+	if err := env.collector.RunPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"claude", "codex", "agy"} {
+		status := findStatus(t, env.handle, source)
+		if status == nil || status.State != "empty" {
+			t.Fatalf("%s status = %+v want state=empty", source, status)
+		}
+		for _, warning := range status.Warnings {
+			if warning == "read-failed" {
+				t.Fatalf("%s unexpected read-failed warning: %+v", source, status)
+			}
+		}
+	}
+}
