@@ -251,11 +251,11 @@ func (o *options) bootstrapSequence(canonical, preset string, repoPending, dryRu
 			if _, err := o.runOK([]string{"git", "add", "-A"}, canonical, "git add", "command-failed"); err != nil {
 				return err
 			}
-			staged, err := o.runOK([]string{"git", "diff", "--cached", "--name-only"}, canonical, "git diff", "command-failed")
+			staged, err := o.runOK([]string{"git", "diff", "--cached", "--name-only", "-z"}, canonical, "git diff", "command-failed")
 			if err != nil {
 				return err
 			}
-			for _, rel := range strings.Split(staged.Stdout, "\n") {
+			for _, rel := range strings.Split(staged.Stdout, "\x00") {
 				if rel == "" {
 					continue
 				}

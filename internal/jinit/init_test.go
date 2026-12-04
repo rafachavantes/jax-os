@@ -483,6 +483,37 @@ func TestSecretGuardBlocksStagedKey(t *testing.T) {
 	}
 }
 
+func TestSecretGuardBlocksQuotedStagedFilenames(t *testing.T) {
+	setupGitIdentity(t)
+	cases := []struct {
+		name     string
+		filename string
+	}{
+		{name: "unicode key", filename: "café.key"},
+		{name: "tab in id_rsa", filename: "id_rsa\tbackup"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			target := filepath.Join(root, "app")
+			_ = os.MkdirAll(target, 0o755)
+			git(t, target, "init", "-b", "main")
+			if err := os.WriteFile(filepath.Join(target, tc.filename), []byte("private"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result := runInit(t, Options{AllowlistRoot: root}, argsFor(target, "App")...)
+			want := "secret-detected: " + tc.filename
+			if result.code != 2 || result.body["refused"] != want {
+				t.Fatalf("result = %d %v (want %q) stderr=%s", result.code, result.body["refused"], want, result.stderr)
+			}
+			_, code := gitAllowFail(t, target, "rev-parse", "--verify", "-q", "HEAD")
+			if code == 0 {
+				t.Fatal("commit happened despite quoted secret filename")
+			}
+		})
+	}
+}
+
 func TestSecretPathMatrix(t *testing.T) {
 	cases := map[string]bool{
 		".env": true, ".ENV.local": true, "foo.pem": true, "foo.KEY": true,
