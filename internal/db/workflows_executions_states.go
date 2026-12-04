@@ -37,35 +37,44 @@ func GetCurrentRunStates(ctx context.Context, reader *DbReader, selectors []Exec
 	if len(bounded) == 0 {
 		return []CurrentExecutionState{}, nil
 	}
-	values := make([]string, len(bounded))
-	params := make([]any, 0, len(bounded)*3)
-	for i, selector := range bounded {
-		values[i] = "(?, ?, ?)"
-		params = append(params, i, selector.Destination, selector.RunID)
+	unique := make([]ExecutionSelector, 0, len(bounded))
+	seen := make(map[ExecutionSelector]struct{}, len(bounded))
+	for _, selector := range bounded {
+		if _, ok := seen[selector]; ok {
+			continue
+		}
+		seen[selector] = struct{}{}
+		unique = append(unique, selector)
 	}
-	sqlText := `WITH sel(idx, project, run_id) AS (VALUES ` + strings.Join(values, ", ") + `), ev AS (
+	values := make([]string, len(unique))
+	params := make([]any, 0, len(unique)*2)
+	for i, selector := range unique {
+		values[i] = "(?, ?)"
+		params = append(params, selector.Destination, selector.RunID)
+	}
+	sqlText := `WITH raw_sel(project, run_id) AS (VALUES ` + strings.Join(values, ", ") + `),
+    uniq AS (SELECT DISTINCT project, run_id FROM raw_sel),
+    ev AS (
       SELECT e.id, e.project, e.run_id, e.type, e.role, e.emitter, e.ts, ` + executionScalarColumns("e.") + `
       FROM workflow_events e
-      JOIN sel ON e.project = sel.project AND e.run_id = sel.run_id
       WHERE ` + executionEventBase("e.") + `
+        AND EXISTS (SELECT 1 FROM uniq u WHERE u.project = e.project AND u.run_id = e.run_id)
     ), ` + executionGrouped + `
-    SELECT sel.idx AS idx, sel.project AS destination, sel.run_id AS runId, r.latest_id AS latestId,
+    SELECT uniq.project AS destination, uniq.run_id AS runId, r.latest_id AS latestId,
       r.start_id AS startId, evs.role AS startRole, evs.ts AS startTs, sr.payload AS startPayload,
       r.finish_id AS finishId, evf.role AS finishRole, evf.ts AS finishTs, fr.payload AS finishPayload,
       fsr.ts AS firstStartTs, ffr.ts AS lastFinishTs,
       CASE WHEN COALESCE(fc.conflicts, 0) > 1 THEN 1 ELSE 0 END AS finishConflict
-    FROM sel
-    LEFT JOIN r ON r.project = sel.project AND r.run_id = sel.run_id
+    FROM uniq
+    LEFT JOIN r ON r.project = uniq.project AND r.run_id = uniq.run_id
     LEFT JOIN ev evs ON evs.id = r.start_id
     LEFT JOIN ev evf ON evf.id = r.finish_id
     LEFT JOIN workflow_events sr ON sr.id = r.start_id
     LEFT JOIN workflow_events fr ON fr.id = r.finish_id
     LEFT JOIN ev fsr ON fsr.id = r.first_start_id
     LEFT JOIN ev ffr ON ffr.id = r.last_finish_id
-    LEFT JOIN fc ON fc.project = r.project AND fc.run_id = r.run_id
-    ORDER BY sel.idx`
+    LEFT JOIN fc ON fc.project = r.project AND fc.run_id = r.run_id`
 	type stateRow struct {
-		idx            int
 		destination    string
 		runID          string
 		latestID       sql.NullInt64
@@ -81,26 +90,31 @@ func GetCurrentRunStates(ctx context.Context, reader *DbReader, selectors []Exec
 		lastFinishTs   sql.NullString
 		finishConflict int
 	}
-	rows := make([]stateRow, 0)
+	bySelector := make(map[ExecutionSelector]stateRow, len(unique))
 	err := queryRows(ctx, reader, sqlText, params, func(qr *sql.Rows) error {
 		for qr.Next() {
 			var row stateRow
 			if err := qr.Scan(
-				&row.idx, &row.destination, &row.runID, &row.latestID, &row.startID, &row.startRole,
+				&row.destination, &row.runID, &row.latestID, &row.startID, &row.startRole,
 				&row.startTs, &row.startPayload, &row.finishID, &row.finishRole, &row.finishTs,
 				&row.finishPayload, &row.firstStartTs, &row.lastFinishTs, &row.finishConflict,
 			); err != nil {
 				return err
 			}
-			rows = append(rows, row)
+			bySelector[ExecutionSelector{Destination: row.destination, RunID: row.runID}] = row
 		}
 		return qr.Err()
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]CurrentExecutionState, 0, len(rows))
-	for _, row := range rows {
+	out := make([]CurrentExecutionState, 0, len(bounded))
+	for _, selector := range bounded {
+		row, ok := bySelector[selector]
+		if !ok {
+			out = append(out, CurrentExecutionState{Destination: selector.Destination, RunID: selector.RunID})
+			continue
+		}
 		var start, finish *ExecutionEventFact
 		if row.startID.Valid {
 			start = &ExecutionEventFact{

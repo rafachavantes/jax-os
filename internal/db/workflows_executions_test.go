@@ -178,3 +178,35 @@ func TestGetCurrentRunStatesAttemptSession(t *testing.T) {
 		t.Fatalf("unexpected row %+v", states[0].Row)
 	}
 }
+
+func TestGetCurrentRunStatesRepeatedSelectorsBounded(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	seedExecution(t, h, "p1", "111111111111", "builder", -2*time.Minute, -time.Minute, map[string]any{"result": "success"}, "s1")
+	selectors := make([]ExecutionSelector, 20)
+	for i := range selectors {
+		selectors[i] = ExecutionSelector{Destination: "p1", RunID: "111111111111"}
+	}
+	start := time.Now()
+	states, err := GetCurrentRunStates(testCtx(), h.Reader(), selectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("repeated selectors took too long: %v", time.Since(start))
+	}
+	if len(states) != 20 {
+		t.Fatalf("expected 20 states, got %d", len(states))
+	}
+	for i, state := range states {
+		if state.Destination != "p1" || state.RunID != "111111111111" {
+			t.Fatalf("selector %d mismatch: %+v", i, state)
+		}
+		if state.Row == nil || !state.Row.Terminal || state.Row.Outcome != "success" || state.FinishEventID == nil {
+			t.Fatalf("selector %d unexpected row: %+v", i, state.Row)
+		}
+	}
+}
