@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 func readerError(step string) error {
@@ -258,7 +259,7 @@ func (o *options) prospectiveIgnores(canonical, excludeText string, planned []st
 }
 
 func (o *options) bootstrapAdoptionExcludes(canonical string, dryRun bool, st *state) error {
-	_, exclude, err := o.excludeDestination(canonical)
+	common, exclude, err := o.excludeDestination(canonical)
 	if err != nil {
 		return err
 	}
@@ -282,19 +283,8 @@ func (o *options) bootstrapAdoptionExcludes(canonical string, dryRun bool, st *s
 		return err
 	}
 	if changed && !dryRun {
-		if err := os.Mkdir(excludeDir(exclude), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-			return readerError("excludes")
-		}
-		fd, err := os.OpenFile(exclude, os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return readerError("excludes")
-		}
-		if _, err := fd.WriteString(updated[len(current):]); err != nil {
-			_ = fd.Close()
-			return readerError("excludes")
-		}
-		if err := fd.Close(); err != nil {
-			return readerError("excludes")
+		if err := o.appendAdoptionExclude(common, exclude, updated[len(current):]); err != nil {
+			return err
 		}
 	}
 	if changed {
@@ -309,6 +299,39 @@ func (o *options) bootstrapAdoptionExcludes(canonical string, dryRun bool, st *s
 	return nil
 }
 
-func excludeDir(exclude string) string {
-	return filepath.Dir(exclude)
+func (o *options) appendAdoptionExclude(common, exclude, addition string) error {
+	infoDir := filepath.Dir(exclude)
+	if err := os.Mkdir(infoDir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return readerError("excludes")
+	}
+	infoStat, err := os.Lstat(infoDir)
+	if err != nil {
+		return readerError("excludes")
+	}
+	if infoStat.Mode()&os.ModeSymlink != 0 {
+		return &refusal{code: "path-outside-allowlist"}
+	}
+	if !infoStat.IsDir() {
+		return readerError("excludes")
+	}
+	root := o.canonicalAllowlistRoot()
+	resolvedInfo, err := resolvePath(infoDir)
+	if err != nil || resolvedInfo != filepath.Join(common, "info") || !containsPath(resolvedInfo, common) || !containsPath(resolvedInfo, root) {
+		return &refusal{code: "path-outside-allowlist"}
+	}
+	if isSymlink(exclude) {
+		return &refusal{code: "path-outside-allowlist"}
+	}
+	fd, err := os.OpenFile(exclude, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		return readerError("excludes")
+	}
+	if _, err := fd.WriteString(addition); err != nil {
+		_ = fd.Close()
+		return readerError("excludes")
+	}
+	if err := fd.Close(); err != nil {
+		return readerError("excludes")
+	}
+	return nil
 }

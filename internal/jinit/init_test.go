@@ -285,6 +285,40 @@ func TestAdoptionAppendsRootScopedExcludes(t *testing.T) {
 	}
 }
 
+func TestAdoptionCreatesMissingInfoExclude(t *testing.T) {
+	setupGitIdentity(t)
+	root := t.TempDir()
+	target := filepath.Join(root, "app")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, target, "init", "--template=", "-b", "main")
+	excludePath := filepath.Join(target, ".git", "info", "exclude")
+	if _, err := os.Stat(excludePath); !os.IsNotExist(err) {
+		t.Fatalf("expected missing info/exclude with --template=, got err=%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, target, "add", "-A")
+	git(t, target, "commit", "-m", "feat: initial")
+
+	result := runInit(t, Options{AllowlistRoot: root}, argsFor(target, "App")...)
+	if result.code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", result.code, result.stderr)
+	}
+	exclude, err := os.ReadFile(excludePath)
+	if err != nil {
+		t.Fatalf("read created info/exclude: %v", err)
+	}
+	text := string(exclude)
+	for _, entry := range []string{"/.local/", "/.jax-os/", "/AGENTS.md", "/CLAUDE.md"} {
+		if !strings.Contains(text, entry+"\n") {
+			t.Fatalf("created exclude missing %s:\n%s", entry, text)
+		}
+	}
+}
+
 func TestAdoptionSecondRunIsCreateOnly(t *testing.T) {
 	setupGitIdentity(t)
 	root := t.TempDir()
