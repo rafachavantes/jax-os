@@ -67,10 +67,12 @@ func (c *Coordinator) Inspect(ctx context.Context, selectors []InspectionSelecto
 		budget = NewInspectionBudget(4, 2*time.Second, now)
 	}
 	response, err := runPass(ctx, bounded, deps, budget)
+	c.mu.Lock()
 	pass.response = response
 	pass.err = err
 	pass.responded = true
 	close(pass.responseReady)
+	c.mu.Unlock()
 	go func() {
 		budget.Settled(context.Background())
 		close(pass.settled)

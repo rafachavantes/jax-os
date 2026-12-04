@@ -3,6 +3,7 @@ package executions
 import (
 	"context"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,4 +106,42 @@ func TestCoordinatorDatabaseOnlyFallback(t *testing.T) {
 		t.Fatalf("expected database-only fallback, got %+v", rows[0])
 	}
 	close(release)
+}
+
+func TestCoordinatorConcurrentSameSelectorCoalesce(t *testing.T) {
+	coordinator := NewCoordinator()
+	root := t.TempDir()
+	lookup := func(_ context.Context, selectors []InspectionSelector) []CurrentState {
+		time.Sleep(5 * time.Millisecond)
+		out := make([]CurrentState, 0, len(selectors))
+		for _, selector := range selectors {
+			out = append(out, inspectionState(selector.Destination, selector.RunID, 1))
+		}
+		return out
+	}
+	sel := []InspectionSelector{{Destination: "proj", RunID: "111111111111", StartEventID: intPtr64(1)}}
+	for round := 0; round < 8; round++ {
+		var wg sync.WaitGroup
+		for g := 0; g < 16; g++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				if idx%3 == 0 {
+					time.Sleep(time.Duration(idx%7) * time.Millisecond)
+				}
+				rows, err := coordinator.Inspect(context.Background(), sel, Deps{
+					Now: time.Now, ReposRoot: root, CurrentLookup: lookup,
+					Tmux: func(context.Context) (string, error) { return "", nil },
+				})
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+					return
+				}
+				if len(rows) != 1 || rows[0].RunID != "111111111111" {
+					t.Errorf("unexpected rows: %+v", rows)
+				}
+			}(g)
+		}
+		wg.Wait()
+	}
 }
