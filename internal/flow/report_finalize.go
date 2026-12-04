@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -139,14 +138,11 @@ func FinalizeReviewerReport(e *Env, paths RunPaths, runID, project, phase string
 	return "ok", validation.Summary, validation.Outcome, CountFindings(text, validation.Summary)
 }
 
-// payloadJSONSize measures the payload the way the TS ingress validator does:
-// re-serialized UTF-8 bytes with non-ASCII characters kept raw.
+// payloadJSONSize measures the serialized UTF-8 JSON byte length of payload.
 func payloadJSONSize(payload map[string]any) int {
-	var buf strings.Builder
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(payload); err != nil {
+	raw, err := json.Marshal(payload)
+	if err != nil {
 		return 0
 	}
-	return len(strings.TrimRight(buf.String(), "\n"))
+	return len(raw)
 }

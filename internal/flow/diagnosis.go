@@ -259,6 +259,34 @@ func logContext(e *Env, window string) []string {
 	return out
 }
 
+func trimTailToFit(payload map[string]any, limit int) {
+	tail, ok := payload["tail"].(string)
+	if !ok || payloadJSONSize(payload) <= limit {
+		return
+	}
+	runes := []rune(tail)
+	lo, hi, best := 0, len(runes), 0
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		if mid == 0 {
+			delete(payload, "tail")
+		} else {
+			payload["tail"] = string(runes[len(runes)-mid:])
+		}
+		if payloadJSONSize(payload) <= limit {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best == 0 {
+		delete(payload, "tail")
+		return
+	}
+	payload["tail"] = string(runes[len(runes)-best:])
+}
+
 func capPayloadBytes(payload map[string]any, limit int) {
 	for _, key := range []string{"log_context", "tally"} {
 		if payloadJSONSize(payload) <= limit {
@@ -266,6 +294,7 @@ func capPayloadBytes(payload map[string]any, limit int) {
 		}
 		delete(payload, key)
 	}
+	trimTailToFit(payload, limit)
 }
 
 // logDiagnosis adds reason/tail/log_context when the report needed a diagnosis.

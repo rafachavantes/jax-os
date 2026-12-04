@@ -1,10 +1,12 @@
 package flow
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
@@ -180,6 +182,70 @@ func TestCapPayloadBytesDropsSupplementaryKeys(t *testing.T) {
 	}
 	if payload["summary"] != "keep" {
 		t.Fatal("identity dropped")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > 1024 {
+		t.Fatalf("serialized payload exceeded limit: %d > 1024", len(raw))
+	}
+}
+
+func TestCapPayloadBytesTrimsMultiByteUnicodeTail(t *testing.T) {
+	payload := map[string]any{
+		"phase":           "wave3a-p3",
+		"exit_code":       1,
+		"contract_status": "missing",
+		"report_path":     "/tmp/repo/.local/reports/aaaaaaaaaaaa.md",
+		"summary":         "builder exited without a report",
+		"head_sha":        strings.Repeat("a", 40),
+		"result":          "failure",
+		"reason":          "crash",
+		"tail":            strings.Repeat("🚀", 4096),
+		"log_context":     []string{"chunk-1", "chunk-2"},
+		"tally":           "1 HIGH",
+	}
+	capPayloadBytes(payload, runFinishedPayloadMax)
+	if _, ok := payload["log_context"]; ok {
+		t.Fatal("log_context survived")
+	}
+	if _, ok := payload["tally"]; ok {
+		t.Fatal("tally survived")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > runFinishedPayloadMax {
+		t.Fatalf("serialized payload = %d bytes, want <= %d", len(raw), runFinishedPayloadMax)
+	}
+	if !utf8.Valid(raw) {
+		t.Fatal("serialized payload is not valid UTF-8")
+	}
+	tail, ok := payload["tail"].(string)
+	if !ok || tail == "" || !utf8.ValidString(tail) {
+		t.Fatalf("trimmed tail invalid or unexpectedly empty: ok=%v len=%d", ok, len(tail))
+	}
+	if payload["summary"] != "builder exited without a report" {
+		t.Fatalf("summary dropped: %v", payload["summary"])
+	}
+
+	// Extreme case: required fields leave no room for tail at all.
+	tight := map[string]any{
+		"summary": strings.Repeat("a", 100),
+		"tail":    strings.Repeat("🚀", 50),
+	}
+	capPayloadBytes(tight, 120)
+	if _, exists := tight["tail"]; exists {
+		t.Fatalf("tail survived when no room remained: %v", tight["tail"])
+	}
+	tightRaw, err := json.Marshal(tight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tightRaw) > 120 {
+		t.Fatalf("tight payload = %d bytes, want <= 120", len(tightRaw))
 	}
 }
 
