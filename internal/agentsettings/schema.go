@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -589,6 +590,59 @@ func BlockedHost(host string) bool {
 	return false
 }
 
+func numericLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	if strings.HasPrefix(label, "0x") || strings.HasPrefix(label, "0X") {
+		if len(label) == 2 {
+			return false
+		}
+		for _, r := range label[2:] {
+			if !isHexDigit(r) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, r := range label {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexDigit(r rune) bool {
+	return (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+}
+
+// ambiguousNumericHost rejects legacy numeric IPv4 spellings that URL parsers
+// or resolvers can normalize into loopback/private addresses. A four-octet
+// canonical decimal address is accepted here and then checked by BlockedHost.
+func ambiguousNumericHost(host string) bool {
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if !numericLabel(label) {
+			return false
+		}
+	}
+	if len(labels) != 4 {
+		return true
+	}
+	for _, label := range labels {
+		if len(label) > 3 || (len(label) > 1 && label[0] == '0') {
+			return true
+		}
+		value, err := strconv.Atoi(label)
+		if err != nil || value > 255 {
+			return true
+		}
+	}
+	ip := net.ParseIP(host)
+	return ip == nil || ip.To4() == nil
+}
+
 // ValidateBaseURL enforces the https/SSRF URL contract.
 func ValidateBaseURL(raw string) bool {
 	if raw == "" {
@@ -606,7 +660,11 @@ func ValidateBaseURL(raw string) bool {
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
 	}
-	return !BlockedHost(parsed.Hostname())
+	host := parsed.Hostname()
+	if ambiguousNumericHost(host) {
+		return false
+	}
+	return !BlockedHost(host)
 }
 
 // ParseProviderConnection parses the shared provider-connection shape.

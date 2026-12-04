@@ -72,14 +72,20 @@ func CandidateRevisionPair(paths Paths, targetName, newText, operationID string)
 // PublishOpenCodeCandidate writes one native OpenCode source and republishes
 // agent-settings.json, under the shared configuration lock.
 func PublishOpenCodeCandidate(paths Paths, targetName, newText, operationID string, expectedSources map[string]string, expectedSettings string) (*ApplyResult, error) {
-	if !ValidUUID(operationID) || (targetName != "opencode.json" && targetName != "opencode.jsonc") {
-		return nil, malformed()
-	}
 	claim, err := configedit.ClaimLock(paths.Lock)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = claim.Close() }()
+	return PublishOpenCodeCandidateUnderLock(paths, targetName, newText, operationID, expectedSources, expectedSettings)
+}
+
+// PublishOpenCodeCandidateUnderLock is PublishOpenCodeCandidate for callers
+// that already hold the configuration lock.
+func PublishOpenCodeCandidateUnderLock(paths Paths, targetName, newText, operationID string, expectedSources map[string]string, expectedSettings string) (*ApplyResult, error) {
+	if !ValidUUID(operationID) || (targetName != "opencode.json" && targetName != "opencode.jsonc") {
+		return nil, malformed()
+	}
 	settings, err := ReadSettings(paths.Settings)
 	if err != nil {
 		return nil, err
@@ -152,6 +158,7 @@ func PublishOpenCodeCandidate(paths Paths, targetName, newText, operationID stri
 		[]configedit.FileCandidate{{Path: nativePath, Content: []byte(newText), Cap: SourceCap}},
 		&configedit.FileCandidate{Path: paths.Settings, Content: settingsRaw, Cap: SettingsCap},
 		verify)
+	invalidateModelCatalog()
 	if err != nil {
 		return nil, err
 	}

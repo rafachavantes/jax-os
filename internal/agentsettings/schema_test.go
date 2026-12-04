@@ -85,3 +85,25 @@ func TestParseEditorRevisionStrict(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateBaseURLRejectsAmbiguousNumericHosts(t *testing.T) {
+	rejected := []string{
+		"https://127.1",
+		"https://2130706433",
+		"https://0x7f000001",
+		"https://0177.0.0.1",
+		"https://[::ffff:127.0.0.1]",
+		"https://10.1",
+		"https://0x7f.0.0.1",
+	}
+	for _, raw := range rejected {
+		if ValidateBaseURL(raw) {
+			t.Fatalf("%s should be rejected", raw)
+		}
+	}
+	for _, raw := range []string{"https://8.8.8.8/v1", "https://provider.example/v1"} {
+		if !ValidateBaseURL(raw) {
+			t.Fatalf("%s should be accepted", raw)
+		}
+	}
+}

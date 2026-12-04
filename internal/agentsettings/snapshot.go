@@ -121,8 +121,13 @@ func modelEffortTemplate(src map[string]any) *string {
 	return nil
 }
 
-func modelChoice(modelID string, override any, npm string) *ModelChoice {
+func modelChoice(modelID string, override, catalog any, npm string) *ModelChoice {
 	src, ok := override.(map[string]any)
+	origin := "override"
+	if !ok {
+		src, ok = catalog.(map[string]any)
+		origin = "catalog"
+	}
 	if !ok {
 		return nil
 	}
@@ -133,11 +138,17 @@ func modelChoice(modelID string, override any, npm string) *ModelChoice {
 		}
 		sort.Strings(efforts)
 	}
-	compatible := supportedNPM[npm]
+	effectiveNPM := npm
+	if effectiveNPM == "" {
+		if catalogNPM, ok := src["npm"].(string); ok {
+			effectiveNPM = catalogNPM
+		}
+	}
+	compatible := supportedNPM[effectiveNPM]
 	choice := &ModelChoice{
 		ID:             modelID,
 		Label:          modelID,
-		Origin:         "override",
+		Origin:         origin,
 		Efforts:        efforts,
 		NoEffort:       len(efforts) == 0,
 		Compatible:     compatible,
@@ -255,6 +266,13 @@ type foundConnection struct {
 
 // SnapshotOf builds the sanitized editor snapshot natively.
 func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, error) {
+	return SnapshotOfWithOptions(paths, SnapshotOptions{LookupEnv: lookupEnv})
+}
+
+// SnapshotOfWithOptions builds the snapshot with optional built-in model
+// catalog discovery.
+func SnapshotOfWithOptions(paths Paths, options SnapshotOptions) (*Snapshot, error) {
+	lookupEnv := options.LookupEnv
 	settings, err := ReadSettings(paths.Settings)
 	if err != nil {
 		return nil, err
@@ -269,6 +287,13 @@ func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, 
 	}
 	authStatus, authOrder, authEntries := loadAuthOrdered(paths.Auth)
 	env := map[string]string{}
+	fileEnv, err := ReadEnvFile(paths.Env, false)
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range fileEnv {
+		env[name] = value
+	}
 	disabled, enabled := providerVisibility(set)
 	found := map[string]*foundConnection{}
 	order := []string{}
@@ -310,7 +335,8 @@ func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, 
 		order = append(order, cid)
 	}
 
-	// Resolve the env-ref credential table from the injected lookup.
+	// Resolve the env-ref credential table from the protected env file first,
+	// then let the injected process lookup override it.
 	for _, cid := range order {
 		native := found[cid].native
 		options := objectMap(native["options"])
@@ -321,6 +347,14 @@ func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, 
 		}
 	}
 
+	catalogConnections := []string{}
+	for _, cid := range order {
+		if disabled[cid] || (enabled != nil && !enabled[cid]) {
+			continue
+		}
+		catalogConnections = append(catalogConnections, cid)
+	}
+	catalogs := discoverCatalogs(options.Context, options.ModelLister, paths.OpenCodeDir, catalogConnections)
 	connections := []ConnectionChoice{}
 	for _, cid := range order {
 		if disabled[cid] || (enabled != nil && !enabled[cid]) {
@@ -328,9 +362,13 @@ func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, 
 		}
 		row := found[cid]
 		native := row.native
+		catalog := catalogs[cid]
 		npm := ""
 		if text, ok := stringValue(native, "npm"); ok {
 			npm = text
+		}
+		if npm == "" {
+			npm = catalogNPM(catalog)
 		}
 		baseURL, unsafe := dtoURL(native)
 		ambiguous := len(row.files) > 1
@@ -387,6 +425,15 @@ func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, 
 			sort.Strings(modelOrder)
 		}
 		seenModels := map[string]bool{}
+		inSourceOrder := map[string]bool{}
+		for _, mid := range modelOrder {
+			inSourceOrder[mid] = true
+		}
+		for _, mid := range catalogModelIDs(catalog) {
+			if !inSourceOrder[mid] {
+				modelOrder = append(modelOrder, mid)
+			}
+		}
 		for _, mid := range modelOrder {
 			if seenModels[mid] || strings.HasPrefix(mid, "jaxflow-builder-") || blacklist[mid] {
 				continue
@@ -395,7 +442,7 @@ func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, 
 				continue
 			}
 			seenModels[mid] = true
-			if choice := modelChoice(mid, nativeModels[mid], npm); choice != nil {
+			if choice := modelChoice(mid, nativeModels[mid], catalog[mid], npm); choice != nil {
 				models = append(models, *choice)
 			}
 		}
@@ -477,9 +524,11 @@ func dtoURL(native map[string]any) (*string, bool) {
 	if !ok {
 		return nil, false
 	}
-	unsafe := !ValidateBaseURL(raw)
+	if !ValidateBaseURL(raw) {
+		return nil, true
+	}
 	value := raw
-	return &value, unsafe
+	return &value, false
 }
 
 // SanitizeConnections strips internal builder aliases from a connection list.
