@@ -12,37 +12,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ReadFileCapped reads a protected regular file without following symlinks.
-// A missing file returns (nil, nil). The prefix selects the refusal-code family
-// ("agent-settings" or "inventory").
+// ReadFileCapped reads a protected regular file without following the leaf or
+// any symlinked ancestor. A missing file returns (nil, nil). The prefix selects
+// the refusal-code family ("agent-settings" or "inventory").
 func ReadFileCapped(path string, cap int64, prefix string) ([]byte, error) {
-	var st unix.Stat_t
-	if err := unix.Lstat(path, &st); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil, nil
-		}
-		return nil, Refuse(prefix + "-permissions")
-	}
-	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-		return nil, Refuse(prefix + "-symlink")
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, Refuse(prefix + "-not-file")
-	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, Refuse(prefix + "-permissions")
-	}
-	defer func() { _ = unix.Close(fd) }()
-	var opened unix.Stat_t
-	if err := unix.Fstat(fd, &opened); err != nil || opened.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, Refuse(prefix + "-permissions")
-	}
-	raw, err := readAllCap(fd, cap, prefix)
-	if err != nil {
-		return nil, err
-	}
-	return raw, nil
+	return ReadFileNoFollowAncestors(path, cap, prefix)
 }
 
 func readAllCap(fd int, cap int64, prefix string) ([]byte, error) {
@@ -62,7 +36,7 @@ func readAllCap(fd int, cap int64, prefix string) ([]byte, error) {
 			return buf, nil
 		}
 		if err != nil {
-			return nil, Refuse("agent-settings-permissions")
+			return nil, Refuse(prefix + "-permissions")
 		}
 	}
 }
@@ -230,6 +204,11 @@ func cleanupStaged(staged []stagedFile) {
 	}
 }
 
+// PublishRenameHook, when non-nil, runs immediately before each publish
+// rename. It exists for tests that simulate an external writer during publish;
+// production leaves it nil.
+var PublishRenameHook func(kind, leaf string)
+
 // PublishTwoPhase stages native files and the settings document, re-checks
 // state through verify, publishes natives first and settings last, and reports
 // a partial publication as activation-pending.
@@ -285,7 +264,14 @@ func PublishTwoPhase(artifactID string, native []FileCandidate, settings *FileCa
 		if item.kind != "native" {
 			continue
 		}
+		if PublishRenameHook != nil {
+			PublishRenameHook(item.kind, item.leaf)
+		}
 		if err := unix.Renameat(item.parentFD, item.tmp, item.parentFD, item.leaf); err != nil {
+			if nativePublished {
+				cleanupStaged(staged)
+				return true, nil
+			}
 			return fail(refuseRename(err))
 		}
 		item.tmp = ""
@@ -297,9 +283,12 @@ func PublishTwoPhase(artifactID string, native []FileCandidate, settings *FileCa
 		if item.kind != "settings" {
 			continue
 		}
+		if PublishRenameHook != nil {
+			PublishRenameHook(item.kind, item.leaf)
+		}
 		if err := unix.Renameat(item.parentFD, item.tmp, item.parentFD, item.leaf); err != nil {
 			cleanupStaged(staged)
-			if _, ok := CodeOf(refuseRename(err)); ok && nativePublished && !settingsPublished {
+			if nativePublished && !settingsPublished {
 				return true, nil
 			}
 			return false, refuseRename(err)
@@ -352,11 +341,51 @@ func PublishFileAtomic(targetPath string, expectedRaw, newContent []byte, artifa
 	if err != nil {
 		return err
 	}
+	if PublishRenameHook != nil {
+		PublishRenameHook("atomic", leaf)
+	}
+	// Re-verify directory identity and exact target bytes immediately before
+	// the rename so an intervening writer is never overwritten.
+	if err := RequireSameDirectory(parentFD, parent); err != nil {
+		_ = unix.Unlinkat(parentFD, tmp, 0)
+		return err
+	}
+	latest, err := readFileAt(parentFD, leaf, SourceCap, "inventory")
+	if err != nil {
+		_ = unix.Unlinkat(parentFD, tmp, 0)
+		return err
+	}
+	if !bytesEqual(latest, expectedRaw) {
+		_ = unix.Unlinkat(parentFD, tmp, 0)
+		return Refuse("inventory-source-changed")
+	}
 	if err := unix.Renameat(parentFD, tmp, parentFD, leaf); err != nil {
 		_ = unix.Unlinkat(parentFD, tmp, 0)
 		return refuseRename(err)
 	}
 	return unix.Fsync(parentFD)
+}
+
+func readFileAt(parentFD int, leaf string, cap int64, prefix string) ([]byte, error) {
+	fd, err := unix.Openat(parentFD, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil, nil
+		}
+		if errors.Is(err, unix.ELOOP) {
+			return nil, Refuse(prefix + "-symlink")
+		}
+		return nil, Refuse(prefix + "-permissions")
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, Refuse(prefix + "-permissions")
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, Refuse(prefix + "-not-file")
+	}
+	return readAllCap(fd, cap, prefix)
 }
 
 func bytesEqual(a, b []byte) bool {

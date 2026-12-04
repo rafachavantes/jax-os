@@ -69,11 +69,12 @@ const (
 )
 
 type jsonMemberNode struct {
-	key       string
-	keyStart  int
-	keyEnd    int
-	value     *jsonNode
-	memberEnd int
+	key        string
+	keyStart   int
+	keyEnd     int
+	value      *jsonNode
+	memberEnd  int
+	commaAfter int // offset of the member's trailing comma, or -1
 }
 
 type jsonNode struct {
@@ -294,7 +295,7 @@ func (p *jsonParser) parseObject(depth int) (*jsonNode, error) {
 			return nil, err
 		}
 		node.members = append(node.members, jsonMemberNode{
-			key: key, keyStart: keyStart, keyEnd: keyEnd, value: value, memberEnd: value.end,
+			key: key, keyStart: keyStart, keyEnd: keyEnd, value: value, memberEnd: value.end, commaAfter: -1,
 		})
 		if err := p.skip(); err != nil {
 			return nil, err
@@ -310,6 +311,7 @@ func (p *jsonParser) parseObject(depth int) (*jsonNode, error) {
 		if p.src[p.i] != ',' {
 			return nil, p.fail()
 		}
+		node.members[len(node.members)-1].commaAfter = p.i
 		p.i++
 		if err := p.skip(); err != nil {
 			return nil, err
@@ -629,6 +631,13 @@ func quoteKey(key string) string {
 	return scratch.String()
 }
 
+func skipHorizontal(source string, i int) int {
+	for i < len(source) && (source[i] == ' ' || source[i] == '\t') {
+		i++
+	}
+	return i
+}
+
 func removeAt(source string, node *jsonNode, path []string) (string, error) {
 	if node.kind != kindObject {
 		return "", Refuse("native-config-malformed")
@@ -646,32 +655,32 @@ func removeAt(source string, node *jsonNode, path []string) (string, error) {
 	}
 	start := member.keyStart
 	end := member.memberEnd
-	// A middle/first member: drop its trailing comma and the following gaps.
 	if idx < len(node.members)-1 {
-		for end < len(source) && (source[end] == ' ' || source[end] == '\t') {
-			end++
-		}
-		if end < len(source) && source[end] == ',' {
-			end++
-			for end < len(source) && (source[end] == ' ' || source[end] == '\t') {
-				end++
+		// Middle/first member: delete the member together with its trailing
+		// comma. The comma span already includes any intervening comment.
+		if member.commaAfter >= 0 {
+			end = skipHorizontal(source, member.commaAfter+1)
+		} else {
+			end = skipHorizontal(source, end)
+			if end < len(source) && source[end] == ',' {
+				end = skipHorizontal(source, end+1)
 			}
 		}
-		// Remove the indentation before the key, keeping the newline.
 		for start > 0 && (source[start-1] == ' ' || source[start-1] == '\t') {
 			start--
 		}
 		return source[:start] + source[end:], nil
 	}
-	// Last member: drop the preceding comma instead.
-	for start > 0 && (source[start-1] == ' ' || source[start-1] == '\t' || source[start-1] == '\n' || source[start-1] == '\r') {
+	// Last member: delete the preceding comma instead, so the object never
+	// ends up with a dangling or missing separator.
+	if idx > 0 && node.members[idx-1].commaAfter >= 0 {
+		start = node.members[idx-1].commaAfter
+	}
+	for start > 0 && (source[start-1] == ' ' || source[start-1] == '\t') {
 		start--
 	}
-	if start > 0 && source[start-1] == ',' {
-		start--
-		for start > 0 && (source[start-1] == ' ' || source[start-1] == '\t') {
-			start--
-		}
+	if member.commaAfter >= 0 {
+		end = skipHorizontal(source, member.commaAfter+1)
 	}
 	return source[:start] + source[end:], nil
 }

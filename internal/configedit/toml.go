@@ -46,6 +46,94 @@ func tomlLines(source string) []tomlLine {
 	return lines
 }
 
+type tomlScan struct {
+	lines    []tomlLine
+	inString []bool
+}
+
+// scanTOML splits the source into lines and marks every line that begins
+// inside a TOML multiline string, so header-like text inside strings is never
+// mistaken for real table headers or key assignments.
+func scanTOML(source string) tomlScan {
+	const (
+		stateNormal = iota
+		stateBasic
+		stateLiteral
+		stateMultilineBasic
+		stateMultilineLiteral
+		stateComment
+	)
+	inside := make([]bool, len(source))
+	state := stateNormal
+	for i := 0; i < len(source); i++ {
+		inside[i] = state == stateMultilineBasic || state == stateMultilineLiteral
+		c := source[i]
+		switch state {
+		case stateNormal:
+			switch c {
+			case '#':
+				state = stateComment
+			case '"':
+				if i+2 < len(source) && source[i+1] == '"' && source[i+2] == '"' {
+					state = stateMultilineBasic
+					i += 2
+				} else {
+					state = stateBasic
+				}
+			case '\'':
+				if i+2 < len(source) && source[i+1] == '\'' && source[i+2] == '\'' {
+					state = stateMultilineLiteral
+					i += 2
+				} else {
+					state = stateLiteral
+				}
+			}
+		case stateBasic:
+			if c == '\\' && i+1 < len(source) {
+				i++
+			} else if c == '"' {
+				state = stateNormal
+			}
+		case stateLiteral:
+			if c == '\'' {
+				state = stateNormal
+			}
+		case stateMultilineBasic:
+			if c == '\\' && i+1 < len(source) {
+				i++
+				inside[i] = true
+			} else if c == '"' && i+2 < len(source) && source[i+1] == '"' && source[i+2] == '"' {
+				inside[i+1] = true
+				inside[i+2] = true
+				state = stateNormal
+				i += 2
+			}
+		case stateMultilineLiteral:
+			if c == '\'' && i+2 < len(source) && source[i+1] == '\'' && source[i+2] == '\'' {
+				inside[i+1] = true
+				inside[i+2] = true
+				state = stateNormal
+				i += 2
+			}
+		case stateComment:
+			if c == '\n' {
+				state = stateNormal
+			}
+		}
+		if c == '\n' && (state == stateBasic || state == stateLiteral) {
+			state = stateNormal
+		}
+	}
+	lines := tomlLines(source)
+	inString := make([]bool, len(lines))
+	for i, line := range lines {
+		if line.start < len(inside) {
+			inString[i] = inside[line.start]
+		}
+	}
+	return tomlScan{lines: lines, inString: inString}
+}
+
 func lineText(source string, line tomlLine) string { return source[line.start:line.end] }
 
 func isTableHeader(source string, line tomlLine) (segments []string, array bool, ok bool) {
@@ -137,9 +225,12 @@ type tomlBlock struct {
 }
 
 func tomlBlocks(source string) []tomlBlock {
-	lines := tomlLines(source)
+	scan := scanTOML(source)
 	blocks := []tomlBlock{}
-	for _, line := range lines {
+	for index, line := range scan.lines {
+		if scan.inString[index] {
+			continue
+		}
 		segments, array, ok := isTableHeader(source, line)
 		if !ok {
 			continue
@@ -316,7 +407,11 @@ func findPluginBlock(source string, pluginID string) *tomlBlock {
 }
 
 func findEnabledLine(source string, block *tomlBlock) *tomlLine {
-	for _, line := range tomlLines(source) {
+	scan := scanTOML(source)
+	for index, line := range scan.lines {
+		if scan.inString[index] {
+			continue
+		}
 		if line.start < block.header.end || line.end > block.end || line.start <= block.header.start {
 			continue
 		}
@@ -332,7 +427,8 @@ func findEnabledLine(source string, block *tomlBlock) *tomlLine {
 // EditCodexPluginEnabled toggles `enabled` inside [plugins.<id>] while
 // preserving every unrelated byte.
 func EditCodexPluginEnabled(source, pluginID string, enabled bool) (string, bool, error) {
-	if _, err := ParseCodexTOML(source); err != nil {
+	beforeDoc, err := ParseCodexTOML(source)
+	if err != nil {
 		return "", false, err
 	}
 	block := findPluginBlock(source, pluginID)
@@ -349,8 +445,12 @@ func EditCodexPluginEnabled(source, pluginID string, enabled bool) (string, bool
 		return "", false, Refuse("inventory-item-unknown")
 	}
 	text, _ := replaceEnabledValue(source, *line, enabled)
-	if _, err := ParseCodexTOML(text); err != nil {
+	afterDoc, err := ParseCodexTOML(text)
+	if err != nil {
 		return "", false, Refuse("inventory-format-unsupported")
+	}
+	if err := verifyPluginEdit(beforeDoc, afterDoc, pluginID, enabled); err != nil {
+		return "", false, err
 	}
 	return text, prior, nil
 }
@@ -363,12 +463,16 @@ type skillBlockRef struct {
 
 func skillBlocks(source string) []skillBlockRef {
 	out := []skillBlockRef{}
+	scan := scanTOML(source)
 	for _, block := range tomlBlocks(source) {
 		if !block.array || !equalSegments(block.segments, []string{"skills", "config"}) {
 			continue
 		}
 		ref := skillBlockRef{block: block}
-		for _, line := range tomlLines(source) {
+		for index, line := range scan.lines {
+			if scan.inString[index] {
+				continue
+			}
 			if line.start < block.header.end || line.end > block.end || line.start <= block.header.start {
 				continue
 			}
@@ -432,7 +536,8 @@ func removeEnabledLine(source string, line tomlLine) string {
 // EditCodexSkillEnabled applies a managed [[skills.config]] disable/enable.
 // The returned map is the restoration provenance the caller persists.
 func EditCodexSkillEnabled(source, canonical string, enabled bool, provenance map[string]any) (string, map[string]any, error) {
-	if _, err := ParseCodexTOML(source); err != nil {
+	beforeDoc, err := ParseCodexTOML(source)
+	if err != nil {
 		return "", nil, err
 	}
 	refs := skillBlocks(source)
@@ -445,6 +550,13 @@ func EditCodexSkillEnabled(source, canonical string, enabled bool, provenance ma
 			target = &refs[i]
 		}
 	}
+	verifySame := func(text string, normalize func(map[string]any)) error {
+		afterDoc, err := ParseCodexTOML(text)
+		if err != nil {
+			return refuseFormat()
+		}
+		return verifySkillSameEntries(beforeDoc, afterDoc, canonical, normalize)
+	}
 	if !enabled {
 		if target != nil {
 			line := findEnabledLineInBlock(source, target)
@@ -455,30 +567,32 @@ func EditCodexSkillEnabled(source, canonical string, enabled bool, provenance ma
 					return "", nil, Refuse("inventory-format-unsupported")
 				}
 				text, _ := replaceEnabledValue(source, *line, false)
-				if _, err := ParseCodexTOML(text); err != nil {
-					return "", nil, Refuse("inventory-format-unsupported")
+				if err := verifySame(text, func(entry map[string]any) { entry["enabled"] = prior }); err != nil {
+					return "", nil, err
 				}
 				return text, map[string]any{
 					"selector": canonical, "prior": prior, "priorPresent": true, "createdEntry": false,
 				}, nil
 			}
 			text := insertEnabledLine(source, *target, false)
-			if _, err := ParseCodexTOML(text); err != nil {
-				return "", nil, Refuse("inventory-format-unsupported")
+			if err := verifySame(text, func(entry map[string]any) { delete(entry, "enabled") }); err != nil {
+				return "", nil, err
 			}
 			return text, map[string]any{
 				"selector": canonical, "prior": nil, "priorPresent": false, "createdEntry": false,
 			}, nil
 		}
-		selector, _ := provenance["selector"].(string)
-		if selector != canonical {
-			return "", nil, Refuse("inventory-no-managed-state")
-		}
+		// Initial disable of an independent skill: derive the canonical
+		// selector server-side and create the managed entry.
 		createdRoot := !hasTable(source, "skills")
 		createdContainer := len(refs) == 0
 		text := appendSkillBlock(source, canonical)
-		if _, err := ParseCodexTOML(text); err != nil {
+		afterDoc, err := ParseCodexTOML(text)
+		if err != nil {
 			return "", nil, Refuse("inventory-format-unsupported")
+		}
+		if err := verifySkillCreated(beforeDoc, afterDoc, canonical); err != nil {
+			return "", nil, err
 		}
 		return text, map[string]any{
 			"selector": canonical, "prior": nil, "priorPresent": false,
@@ -517,11 +631,18 @@ func EditCodexSkillEnabled(source, canonical string, enabled bool, provenance ma
 			if createdRoot || (createdContainer && len(skillBlocks(text)) == 0) {
 				text = removeEmptySkillsTable(text)
 			}
+			afterDoc, err := ParseCodexTOML(text)
+			if err != nil {
+				return "", nil, Refuse("inventory-format-unsupported")
+			}
+			if err := verifySkillRemoved(beforeDoc, afterDoc, canonical, createdRoot, createdContainer); err != nil {
+				return "", nil, err
+			}
 		} else {
 			text = removeEnabledLine(source, *line)
-		}
-		if _, err := ParseCodexTOML(text); err != nil {
-			return "", nil, Refuse("inventory-format-unsupported")
+			if err := verifySame(text, func(entry map[string]any) { entry["enabled"] = false }); err != nil {
+				return "", nil, err
+			}
 		}
 		return text, map[string]any{"prior": nil, "priorPresent": false}, nil
 	}
@@ -530,14 +651,18 @@ func EditCodexSkillEnabled(source, canonical string, enabled bool, provenance ma
 		return "", nil, Refuse("inventory-no-managed-state")
 	}
 	text, _ := replaceEnabledValue(source, *line, priorBool)
-	if _, err := ParseCodexTOML(text); err != nil {
-		return "", nil, Refuse("inventory-format-unsupported")
+	if err := verifySame(text, func(entry map[string]any) { entry["enabled"] = false }); err != nil {
+		return "", nil, err
 	}
 	return text, map[string]any{"prior": priorBool, "priorPresent": true}, nil
 }
 
 func findEnabledLineInBlock(source string, ref *skillBlockRef) *tomlLine {
-	for _, line := range tomlLines(source) {
+	scan := scanTOML(source)
+	for index, line := range scan.lines {
+		if scan.inString[index] {
+			continue
+		}
 		if line.start < ref.block.header.end || line.end > ref.block.end || line.start <= ref.block.header.start {
 			continue
 		}
@@ -551,12 +676,16 @@ func findEnabledLineInBlock(source string, ref *skillBlockRef) *tomlLine {
 }
 
 func removeEmptySkillsTable(source string) string {
+	scan := scanTOML(source)
 	for _, block := range tomlBlocks(source) {
 		if block.array || !equalSegments(block.segments, []string{"skills"}) {
 			continue
 		}
 		empty := true
-		for _, line := range tomlLines(source) {
+		for index, line := range scan.lines {
+			if scan.inString[index] {
+				continue
+			}
 			if line.start < block.header.end || line.end > block.end || line.start <= block.header.start {
 				continue
 			}

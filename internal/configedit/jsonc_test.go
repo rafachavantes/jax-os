@@ -86,3 +86,60 @@ func TestApplyJSONEditsCreatesPathInEmptyObject(t *testing.T) {
 		t.Fatalf("unexpected value: %#v", value)
 	}
 }
+
+func TestApplyJSONEditsRemoveSoleMemberWithTrailingComma(t *testing.T) {
+	text, value, err := ApplyJSONEdits(`{"a":1,}`, []JSONEdit{{Path: []string{"a"}, Remove: true}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "{}" {
+		t.Fatalf("unexpected text: %q", text)
+	}
+	if len(value) != 0 {
+		t.Fatalf("unexpected value: %#v", value)
+	}
+}
+
+func TestApplyJSONEditsRemoveMemberWithCommentBeforeComma(t *testing.T) {
+	cases := []string{
+		`{"a": 1 /* trailing */, "b": 2}`,
+		"{\"a\": 1 // trailing\n, \"b\": 2}",
+	}
+	for _, src := range cases {
+		text, value, err := ApplyJSONEdits(src, []JSONEdit{{Path: []string{"a"}, Remove: true}}, true)
+		if err != nil {
+			t.Fatalf("%q: %v", src, err)
+		}
+		if text != `{"b": 2}` {
+			t.Fatalf("%q: unexpected text %q", src, text)
+		}
+		if _, ok := value["a"]; ok {
+			t.Fatalf("%q: a still present", src)
+		}
+	}
+}
+
+func TestApplyJSONEditsRemoveFirstMiddleLast(t *testing.T) {
+	src := "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}\n"
+	text, _, err := ApplyJSONEdits(src, []JSONEdit{{Path: []string{"a"}, Remove: true}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, err = ApplyJSONEdits(text, []JSONEdit{{Path: []string{"b"}, Remove: true}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := ParseJSONObject(text, false)
+	if err != nil {
+		t.Fatalf("invalid result %q: %v", text, err)
+	}
+	if _, exists := value["a"]; exists {
+		t.Fatalf("a still present: %q", text)
+	}
+	if _, exists := value["b"]; exists {
+		t.Fatalf("b still present: %q", text)
+	}
+	if value["c"].(int64) != 3 {
+		t.Fatalf("c lost: %q", text)
+	}
+}
