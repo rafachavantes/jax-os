@@ -58,17 +58,21 @@ type ExecutionRunContext struct {
 }
 
 func (f ExecutionFilters) identity() string {
+	var project any
+	if f.Project != "" {
+		project = f.Project
+	}
 	var run any
 	if f.Run != nil {
 		run = f.Run.Project + "/" + f.Run.RunID
 	}
 	encoded, _ := json.Marshal(struct {
-		Project string `json:"project"`
+		Project any    `json:"project"`
 		Kind    string `json:"kind"`
 		State   string `json:"state"`
 		Period  string `json:"period"`
 		Run     any    `json:"run"`
-	}{f.Project, f.Kind, f.State, f.Period, run})
+	}{project, f.Kind, f.State, f.Period, run})
 	return string(encoded)
 }
 

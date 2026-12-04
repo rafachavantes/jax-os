@@ -210,3 +210,16 @@ func TestGetCurrentRunStatesRepeatedSelectorsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionFiltersIdentityEncodesUnsetProjectAsNull(t *testing.T) {
+	got := ExecutionFilters{Kind: "all", State: "all", Period: "30d"}.identity()
+	want := `{"project":null,"kind":"all","state":"all","period":"30d","run":null}`
+	if got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	withProject := ExecutionFilters{Project: "jax-os", Kind: "build", State: "open", Period: "7d"}.identity()
+	wantWithProject := `{"project":"jax-os","kind":"build","state":"open","period":"7d","run":null}`
+	if withProject != wantWithProject {
+		t.Fatalf("got %s, want %s", withProject, wantWithProject)
+	}
+}
