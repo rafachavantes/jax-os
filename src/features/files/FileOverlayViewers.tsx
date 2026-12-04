@@ -1,14 +1,13 @@
 "use client";
 
-import dynamic from "next/dynamic";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { CsvTable } from "@/components/files/CsvTable";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { Markdown } from "@/components/kanban/Markdown";
 import type { FileRead } from "@/types/files";
 import { fmtSize, langOf, wrapHtmlForPreview } from "./fileViewerMeta";
-import { beforeMonacoMount } from "./monacoTheme";
 
-const DiffEditor = dynamic(() => import("@monaco-editor/react").then((mod) => mod.DiffEditor), { ssr: false });
+const MonacoDiffEditor = lazy(() => import("./MonacoEditors").then((mod) => ({ default: mod.MonacoDiffEditor })));
 
 export type OverlayKind = "loading" | "error" | "image" | "binary" | "pdf" | "audio" | "video" | "csv" | "csvTooBig" | "placeholder";
 
@@ -54,6 +53,8 @@ export function SvgPreview({
 export function DiffOverlay({
   rel, original, modified, onOverwrite, onReload, t,
 }: { rel: string; original: string; modified: string; onOverwrite: () => void; onReload: () => void; t: Translator }) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   return (
     <div className="absolute inset-0 z-10 flex flex-col bg-surface-inset">
       <div className="flex flex-none items-center justify-between border-b border-line px-4 py-2">
@@ -76,15 +77,11 @@ export function DiffOverlay({
         </div>
       </div>
       <div className="min-h-0 flex-1">
-        <DiffEditor
-          height="100%"
-          language={langOf(rel)}
-          original={original}
-          modified={modified}
-          theme="jax"
-          beforeMount={beforeMonacoMount}
-          options={{ readOnly: true, renderSideBySide: true }}
-        />
+        {mounted ? (
+          <Suspense fallback={null}>
+            <MonacoDiffEditor language={langOf(rel)} original={original} modified={modified} readOnly />
+          </Suspense>
+        ) : null}
       </div>
     </div>
   );

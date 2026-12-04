@@ -33,11 +33,6 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ setQueryData: vi.fn() }),
 }));
 
-vi.mock("next/dynamic", () => ({
-  default: () => () => null,
-}));
-
-vi.mock("@/components/files/monacoLoader", () => ({}));
 vi.mock("@/components/kanban/Markdown", () => ({ Markdown: () => null }));
 
 vi.mock("./FilesWorkspaceProvider", () => ({

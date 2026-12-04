@@ -2,11 +2,9 @@
 import { apiGetJson, apiPostJson, apiUrl } from "@/api/client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Monaco, OnMount } from "@monaco-editor/react";
-import dynamic from "next/dynamic";
 import { useLocale, useTranslations } from "use-intl";
 import { ChevronLeft } from "lucide-react";
-import { useEffect, useRef, useState, useLayoutEffect } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
 import type { Envelope } from "@/lib/api";
 import type { FileRead, Root } from "@/types/files";
 import { tabKey, type EditState } from "@/lib/filesState";
@@ -17,13 +15,15 @@ import { reloadEdit, reloadReadResult } from "@/lib/fileReload";
 import { parseCsv } from "@/components/files/CsvTable";
 import { useFilesWorkspace } from "@/components/files/FilesWorkspaceProvider";
 import { repoOf, shouldRevealLine } from "@/lib/filesWorkspace";
-// side-effect: points @monaco-editor/react at /monaco-vs/vs (self-hosted, no CDN)
-import "@/components/files/monacoLoader";
 import { DiffOverlay, FileOverlayViewers, HtmlPreview, MarkdownPreview, SvgPreview, type OverlayKind } from "./FileOverlayViewers";
 import { chipToneClass, statusChip, syncReadCacheAfterSave, applyPollOutcome, disposeUnattachedModels } from "./editorState";
 import { IMAGE_CAP, csvDelimiterFor, isImage, langOf, viewerFor } from "./fileViewerMeta";
-import { applyMonacoTheme, beforeMonacoMount } from "./monacoTheme";
-const Editor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
+import type { MonacoApi, MonacoEditorHandle } from "./MonacoEditors";
+
+// React.lazy + a client-mounted guard: Next.js SSR never evaluates monaco-editor,
+// and Vite splits Monaco + its workers into an async chunk.
+const MonacoEditor = lazy(() => import("./MonacoEditors").then((mod) => ({ default: mod.MonacoEditor })));
+
 type FileRef = { root: Root; rel: string };
 type Props = { file: FileRef | null; onClose?: () => void };
 export function FileEditor({ file, onClose }: Props) {
@@ -33,6 +33,8 @@ export function FileEditor({ file, onClose }: Props) {
   const key = file ? tabKey(file) : null;
   const edit = key ? ws.getEdit(key) : undefined;
   const m = edit;
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const pending = useRef(new Set<symbol>());
   const locked = !!file && (ws.isLocked(file.root, file.rel) || !!edit?.pathLocked);
 
@@ -107,32 +109,26 @@ export function FileEditor({ file, onClose }: Props) {
   const saveRef = useRef<() => void>(() => {});
   useLayoutEffect(() => { saveRef.current = () => void save(); });
 
-  // ThemeToggle flips data-theme client-side with no event/context — watch the attribute directly.
-  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  // ThemeToggle flips data-theme client-side with no event/context — the Monaco
+  // wrapper watches the attribute directly; this ref only drives model disposal.
+  const editorRef = useRef<MonacoEditorHandle | null>(null);
   const [mountTick, setMountTick] = useState(0);
-  const observerRef = useRef<MutationObserver | null>(null);
-  const beforeMount = beforeMonacoMount;
-  const monacoRef = useRef<Monaco | null>(null);
-  const onMount: OnMount = (editor, monaco) => {
+  const monacoRef = useRef<MonacoApi | null>(null);
+  const onMount = (editor: MonacoEditorHandle, monaco: MonacoApi) => {
     monacoRef.current = monaco;
     editorRef.current = editor;
     setMountTick((tick) => tick + 1);
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current());
-    if (observerRef.current) return;
-    const obs = new MutationObserver(() => applyMonacoTheme(monaco));
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    observerRef.current = obs;
   };
   useEffect(() => {
     const monaco = monacoRef.current;
     if (!monaco) return;
     const attached = file ? `${file.root}/${file.rel}` : null;
     disposeUnattachedModels(
-      (path) => monaco.editor.getModel(monaco.Uri.parse(path)),
+      (path) => monaco.editor.getModel(monaco.Uri.file(path)),
       ws.retiredModels,
       attached,
     );
-  }, [file, ws.retiredModels]);
+  }, [file, ws.retiredModels, mountTick]);
   useEffect(() => {
     const request = ws.lineRevealRequest;
     if (!shouldRevealLine(request, key) || !edit) return;
@@ -143,8 +139,6 @@ export function FileEditor({ file, onClose }: Props) {
     ws.consumeLineReveal(request!.version);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mirrors FileTree's reveal effect: only a NEW request should re-fire.
   }, [ws.lineRevealRequest, key, edit, mountTick]);
-  useEffect(() => () => observerRef.current?.disconnect(), []);
-
   if (!file || !key) {
     return (
       <div className="flex flex-1 items-start p-5 font-mono text-[12.5px] text-muted">
@@ -256,26 +250,28 @@ export function FileEditor({ file, onClose }: Props) {
         </div>
       </div>
       <div className="relative min-h-0 flex-1">
-        <Editor
-          height="100%"
-          // path is Uri.parse()d by monaco — use "root/rel" (plain path form), NOT tabKey's "root:rel".
-          path={`${file.root}/${file.rel}`}
-          language={langOf(file.rel)}
-          value={edit?.content ?? ""}
-          theme="jax"
-          beforeMount={beforeMount}
-          onMount={onMount}
-            onChange={(v) => {
-            if (!edit || locked) return;
-            ws.onEdit(key, edit.id, { content: v ?? "", justSaved: false });
-            ws.onUserEdit();
-          }}
-          options={{
-            minimap: { enabled: false },
-            scrollBeyondLastLine: false,
-            readOnly: locked,
-          }}
-        />
+        {mounted ? (
+          <Suspense fallback={null}>
+            <MonacoEditor
+              // A plain "root/rel" path (never tabKey's "root:rel"); the wrapper owns the URI form.
+              path={`${file.root}/${file.rel}`}
+              language={langOf(file.rel)}
+              value={edit?.content ?? ""}
+              readOnly={locked}
+              onMount={onMount}
+              onSave={() => saveRef.current()}
+              onChange={(v) => {
+                if (!edit || locked) return;
+                ws.onEdit(key, edit.id, { content: v, justSaved: false });
+                ws.onUserEdit();
+              }}
+              options={{
+                minimap: { enabled: false },
+                scrollBeyondLastLine: false,
+              }}
+            />
+          </Suspense>
+        ) : null}
         {isMd && preview && edit && overlay === null ? <MarkdownPreview content={edit.content} /> : null}
         {isHtml && preview && edit && overlay === null ? <HtmlPreview title={file.rel} content={edit.content} /> : null}
         {isSvg && preview && overlay === null ? (
