@@ -305,6 +305,63 @@ func TestSubscriptionsRateLimitedWithoutLastGood(t *testing.T) {
 	}
 }
 
+func TestSubscriptionsGeminiTierRateLimitBackoff(t *testing.T) {
+	now := fixedNow()
+	home := t.TempDir()
+	writeCredFile(t, filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		`{"token":{"access_token":"tok-gemini","expiry":"`+now.Add(24*time.Hour).Format(time.RFC3339)+`"}}`)
+
+	var tierCalls, quotaCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gemini/v1internal:loadCodeAssist":
+			if atomic.AddInt32(&tierCalls, 1) == 1 {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte(`{"paidTier":{"name":"Pro"}}`))
+		case "/gemini/v1internal:fetchAvailableModels":
+			atomic.AddInt32(&quotaCalls, 1)
+			_, _ = w.Write([]byte(`{"models":{"gemini-pro":{"quotaInfo":{"remainingFraction":0.25}}}}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	collector := NewSubscriptionCollector(srv.Client(), home, nil, func() time.Time { return now })
+	collector.GeminiBaseURL = srv.URL + "/gemini"
+	enabled := core.SubscriptionIntegrations{Agy: true}
+
+	first := collector.Collect(context.Background(), enabled).Gemini
+	if !first.OK || first.Stale || first.Data == nil || first.Data.Plan != nil || first.Data.FiveHour == nil || first.Data.FiveHour.UsedPercent != 75 {
+		t.Fatalf("first = %+v", first)
+	}
+	if gotTier, gotQuota := atomic.LoadInt32(&tierCalls), atomic.LoadInt32(&quotaCalls); gotTier != 1 || gotQuota != 1 {
+		t.Fatalf("after first: tierCalls=%d quotaCalls=%d", gotTier, gotQuota)
+	}
+
+	now = fixedNow().Add(10 * time.Second)
+	second := collector.Collect(context.Background(), enabled).Gemini
+	if !second.OK || second.Stale || second.Data == nil || second.Data.Plan != nil || second.Data.FiveHour == nil || second.Data.FiveHour.UsedPercent != 75 {
+		t.Fatalf("second = %+v", second)
+	}
+	if gotTier, gotQuota := atomic.LoadInt32(&tierCalls), atomic.LoadInt32(&quotaCalls); gotTier != 1 || gotQuota != 2 {
+		t.Fatalf("during backoff: tierCalls=%d quotaCalls=%d", gotTier, gotQuota)
+	}
+
+	now = fixedNow().Add(61 * time.Second)
+	third := collector.Collect(context.Background(), enabled).Gemini
+	if !third.OK || third.Stale || third.Data == nil || third.Data.Plan == nil || *third.Data.Plan != "Pro" || third.Data.FiveHour == nil || third.Data.FiveHour.UsedPercent != 75 {
+		t.Fatalf("third = %+v", third)
+	}
+	if gotTier, gotQuota := atomic.LoadInt32(&tierCalls), atomic.LoadInt32(&quotaCalls); gotTier != 2 || gotQuota != 3 {
+		t.Fatalf("after backoff: tierCalls=%d quotaCalls=%d", gotTier, gotQuota)
+	}
+}
+
 func TestSubscriptionsHeadersAndPayloads(t *testing.T) {
 	now := fixedNow()
 	home := t.TempDir()

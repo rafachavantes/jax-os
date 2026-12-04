@@ -161,6 +161,13 @@ func (c *SubscriptionCollector) setBackoff(name string, delay time.Duration) {
 	c.mu.Unlock()
 }
 
+func (c *SubscriptionCollector) inBackoff(name string, now time.Time) bool {
+	c.mu.Lock()
+	until := c.backoffUntil[name]
+	c.mu.Unlock()
+	return now.Before(until)
+}
+
 func retryAfterDuration(raw string) time.Duration {
 	if raw != "" {
 		if seconds, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil &&
@@ -284,7 +291,8 @@ func (c *SubscriptionCollector) fetchGemini(ctx context.Context) (ProviderUsage,
 	if err != nil {
 		return ProviderUsage{}, errSubsMissingCredentials
 	}
-	token, err := core.ParseGeminiCreds(raw, c.Now().UnixMilli())
+	now := c.Now()
+	token, err := core.ParseGeminiCreds(raw, now.UnixMilli())
 	if err != nil {
 		return ProviderUsage{}, err
 	}
@@ -295,9 +303,11 @@ func (c *SubscriptionCollector) fetchGemini(ctx context.Context) (ProviderUsage,
 	}
 	var plan *string
 	// The plan label is cosmetic: a failed tier read never blocks the quota.
-	if body, err := c.requestJSON(ctx, http.MethodPost, c.GeminiBaseURL+"/v1internal:loadCodeAssist", headers, "gemini-tier"); err == nil {
-		if v, err := decodeUsageJSON(body); err == nil {
-			plan = parseGeminiPlan(v)
+	if !c.inBackoff("gemini-tier", now) {
+		if body, err := c.requestJSON(ctx, http.MethodPost, c.GeminiBaseURL+"/v1internal:loadCodeAssist", headers, "gemini-tier"); err == nil {
+			if v, err := decodeUsageJSON(body); err == nil {
+				plan = parseGeminiPlan(v)
+			}
 		}
 	}
 	body, err := c.requestJSON(ctx, http.MethodPost, c.GeminiBaseURL+"/v1internal:fetchAvailableModels", headers, "gemini")
