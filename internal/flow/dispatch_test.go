@@ -34,6 +34,7 @@ type dispatchHarness struct {
 	onTmuxNew     func(argv []string)
 	runIDs        []string
 	runIDIndex    int
+	exe           string
 }
 
 func gitTest(t *testing.T, dir string, args ...string) string {
@@ -127,8 +128,25 @@ func newDispatchHarness(t *testing.T) *dispatchHarness {
 		WaitPoll:    time.Millisecond,
 		SignalGrace: 50 * time.Millisecond,
 	}
+	h.exe = writeDispatchExecutable(t, filepath.Join(root, "bin", "jaxos"))
+	h.e.Executable = func() (string, error) { return h.exe, nil }
+	h.e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 	h.writeAgentSettings()
 	return h
+}
+
+func writeDispatchExecutable(t *testing.T, path string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func (h *dispatchHarness) nextRunID() string {
@@ -269,7 +287,7 @@ func TestDispatchReviewDocDispatchAndFallback(t *testing.T) {
 	}
 	command := h.tmuxCalls[len(h.tmuxCalls)-1][len(h.tmuxCalls[len(h.tmuxCalls)-1])-1]
 	if !strings.Contains(command, "env JAXFLOW_ONESHOT=1") || !strings.Contains(command, "--run-worker") ||
-		!strings.Contains(command, "/usr/local/bin/jaxos") {
+		!strings.Contains(command, shellQuote(h.exe)+" flow --run-worker ") {
 		t.Fatalf("dispatch command = %q", command)
 	}
 	manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
@@ -708,4 +726,135 @@ func TestWriteCallbackFileRefusesSymlinks(t *testing.T) {
 			t.Fatalf("callback line = %q, %v", lineRaw, err)
 		}
 	})
+}
+
+func TestDispatchJaxflowAliasUsesDirectRunWorker(t *testing.T) {
+	h := newDispatchHarness(t)
+	alias := filepath.Join(h.root, "bin", "jaxflow")
+	if err := os.Symlink(h.exe, alias); err != nil {
+		t.Fatal(err)
+	}
+	h.e.Executable = func() (string, error) { return alias, nil }
+	h.runIDs = []string{"aaaaaaaaaaaa"}
+	specPath := h.writeFile("spec.md", "## Goal\n", 0o600)
+	if _, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"}); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	calls := h.tmuxCalls[len(h.tmuxCalls)-1]
+	command := calls[len(calls)-1]
+	if !strings.Contains(command, "env JAXFLOW_ONESHOT=1 "+shellQuote(alias)+" --run-worker ") {
+		t.Fatalf("dispatch command = %q", command)
+	}
+	if strings.Contains(command, " flow --run-worker ") {
+		t.Fatalf("jaxflow alias must not receive the flow subcommand: %q", command)
+	}
+}
+
+func TestDispatchFallsBackToLookPathWhenExecutableInvalid(t *testing.T) {
+	cases := []struct {
+		name string
+		path func(t *testing.T, root string) (string, error)
+		skip bool
+	}{
+		{"missing", func(t *testing.T, root string) (string, error) {
+			return filepath.Join(root, "missing-jaxos"), nil
+		}, false},
+		{"stale-error", func(t *testing.T, root string) (string, error) {
+			return filepath.Join(root, "stale-jaxos"), os.ErrNotExist
+		}, false},
+		{"not-executable", func(t *testing.T, root string) (string, error) {
+			return writeDispatchCandidate(t, filepath.Join(root, "jaxos-600"), 0o600), nil
+		}, false},
+		{"group-only-execute", func(t *testing.T, root string) (string, error) {
+			return writeDispatchCandidate(t, filepath.Join(root, "jaxos-055"), 0o055), nil
+		}, os.Geteuid() == 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skip {
+				t.Skip("root bypasses execute-permission checks")
+			}
+			h := newDispatchHarness(t)
+			badPath, badErr := tc.path(t, h.root)
+			h.e.Executable = func() (string, error) { return badPath, badErr }
+			fallback := writeDispatchExecutable(t, filepath.Join(h.root, "path-bin", "jaxos"))
+			h.e.LookPath = func(name string) (string, error) {
+				if name != "jaxos" {
+					t.Fatalf("lookPath name = %q", name)
+				}
+				return fallback, nil
+			}
+			h.runIDs = []string{"aaaaaaaaaaaa"}
+			specPath := h.writeFile("spec.md", "## Goal\n", 0o600)
+			if _, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"}); err != nil {
+				t.Fatalf("dispatch: %v", err)
+			}
+			calls := h.tmuxCalls[len(h.tmuxCalls)-1]
+			command := calls[len(calls)-1]
+			if !strings.Contains(command, shellQuote(fallback)+" flow --run-worker ") {
+				t.Fatalf("dispatch command = %q", command)
+			}
+		})
+	}
+}
+
+func TestDispatchRefusesBeforeSideEffectsWhenNoExecutable(t *testing.T) {
+	cases := []struct {
+		name string
+		path func(t *testing.T, root string) (string, error)
+		skip bool
+	}{
+		{"not-executable", func(t *testing.T, root string) (string, error) {
+			return writeDispatchCandidate(t, filepath.Join(root, "jaxos-600"), 0o600), nil
+		}, false},
+		{"group-only-execute", func(t *testing.T, root string) (string, error) {
+			return writeDispatchCandidate(t, filepath.Join(root, "jaxos-055"), 0o055), nil
+		}, os.Geteuid() == 0},
+		{"reserved", func(t *testing.T, root string) (string, error) {
+			return writeDispatchCandidate(t, filepath.Join(root, "jax-init"), 0o755), nil
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skip {
+				t.Skip("root bypasses execute-permission checks")
+			}
+			h := newDispatchHarness(t)
+			badPath, badErr := tc.path(t, h.root)
+			h.e.Executable = func() (string, error) { return badPath, badErr }
+			h.e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+			h.runIDs = []string{"aaaaaaaaaaaa"}
+			specPath := h.writeFile("spec.md", "## Goal\n", 0o600)
+			_, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+			refusal, ok := asRefusal(err)
+			if !ok || refusal.Code != "dispatch-failed" {
+				t.Fatalf("err = %v", err)
+			}
+			if len(h.posts) != 0 {
+				t.Fatalf("run-started must not be posted: %v", h.posts)
+			}
+			for _, call := range h.tmuxCalls {
+				if len(call) > 1 && call[1] == "new-session" {
+					t.Fatalf("tmux worker session must not be launched: %v", call)
+				}
+			}
+			if _, statErr := os.Stat(manifestDir(h.repo, "aaaaaaaaaaaa")); !os.IsNotExist(statErr) {
+				t.Fatalf("manifest dir must not exist: %v", statErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(h.repo, ".local", "reports", "aaaaaaaaaaaa.tests.txt")); !os.IsNotExist(statErr) {
+				t.Fatalf("cleanup path must be removed: %v", statErr)
+			}
+		})
+	}
+}
+
+func writeDispatchCandidate(t *testing.T, path string, mode os.FileMode) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

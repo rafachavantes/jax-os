@@ -87,7 +87,7 @@ func TestDispatchDiffReviewReusesVerification(t *testing.T) {
 		t.Fatalf("verify = %+v", verify)
 	}
 	command := f.h.tmuxCalls[len(f.h.tmuxCalls)-1]
-	if !strings.Contains(command[len(command)-1], "--run-worker") {
+	if !strings.Contains(command[len(command)-1], shellQuote(f.h.exe)+" flow --run-worker ") {
 		t.Fatalf("dispatch command = %v", command)
 	}
 }

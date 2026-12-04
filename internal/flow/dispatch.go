@@ -61,11 +61,25 @@ type dispatchParams struct {
 	BeforeLaunch   func() error
 }
 
+func workerCommand(exe, manifestPath string) string {
+	if filepath.Base(exe) == "jaxflow" {
+		return "env JAXFLOW_ONESHOT=1 " + shellQuote(exe) + " --run-worker " + shellQuote(manifestPath)
+	}
+	return "env JAXFLOW_ONESHOT=1 " + shellQuote(exe) + " flow --run-worker " + shellQuote(manifestPath)
+}
+
 // dispatchRun writes the manifest, POSTs run-started, releases any pre-launch hold,
 // and launches the worker in tmux. Every failure cleans up and refuses.
 func dispatchRun(e *Env, params dispatchParams) (string, error) {
 	if err := CheckHubCaps(capsFromStarted(params.StartedPayload)); err != nil {
 		return "", err
+	}
+	exe, err := core.ResolveJaxosExecutable("", e.Executable, e.LookPath)
+	if err != nil {
+		for _, path := range params.CleanupPaths {
+			_ = os.Remove(path)
+		}
+		return "", Refuse("dispatch-failed", "hint: "+bound(err.Error(), 200))
 	}
 	manifestPath := filepath.Join(params.ManifestDir, "manifest.json")
 	if err := os.MkdirAll(params.ManifestDir, 0o700); err != nil {
@@ -100,11 +114,7 @@ func dispatchRun(e *Env, params dispatchParams) (string, error) {
 		}
 	}
 
-	exe, exeErr := e.Executable()
-	if exeErr != nil || exe == "" {
-		exe = "jaxos"
-	}
-	command := "env JAXFLOW_ONESHOT=1 " + shellQuote(exe) + " --run-worker " + shellQuote(manifestPath)
+	command := workerCommand(exe, manifestPath)
 	result := e.run([]string{"tmux", "new-session", "-d", "-s", params.Session, "-c", params.Repo, command}, "")
 	if result.Code != 0 {
 		cancelled := map[string]any{

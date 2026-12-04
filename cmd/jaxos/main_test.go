@@ -222,6 +222,14 @@ func TestFlowDispatchSurfaceWithoutPython(t *testing.T) {
 	if code != 2 || !strings.Contains(stderr, "absolute manifest path") {
 		t.Fatalf("run-worker missing = %d %q", code, stderr)
 	}
+	code, _, stderr = runBinary(t, bin, env, "", "flow", "--run-worker", "relative-manifest.json")
+	if code != 2 || !strings.Contains(stderr, "absolute manifest path") {
+		t.Fatalf("jaxos flow --run-worker relative = %d %q", code, stderr)
+	}
+	code, _, stderr = runBinary(t, bin, env, "", "flow", "--run-worker", filepath.Join(jaxosHome, "missing.json"))
+	if code != 2 || !strings.Contains(stderr, "absolute manifest path") {
+		t.Fatalf("jaxos flow --run-worker missing = %d %q", code, stderr)
+	}
 	code, _, stderr = runBinary(t, flowLink, env, "", "review")
 	if code != 2 || !strings.Contains(stderr, "exactly one of --spec, --plan, or --diff") {
 		t.Fatalf("review no target = %d %q", code, stderr)
