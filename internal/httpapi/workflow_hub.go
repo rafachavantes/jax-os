@@ -80,8 +80,8 @@ func codexTerminalObservations(panes []host.LivePane) []core.CodexTerminalObserv
 	observations := make([]core.CodexTerminalObservation, 0, len(panes))
 	for _, pane := range panes {
 		eligible := pane.SessionName != "" && len(pane.SessionName) <= 256 &&
-			!hasControlRunes(pane.SessionName, 0x1f) && pane.PaneTitle != "" &&
-			!hasControlRunes(pane.PaneTitle, 0x7f) && len(pane.PaneTitle) <= 1024 &&
+			!hasControlRunes(pane.SessionName) && pane.PaneTitle != "" &&
+			!hasControlRunes(pane.PaneTitle) && len(pane.PaneTitle) <= 1024 &&
 			core.PaneRe.MatchString(pane.Pane)
 		observations = append(observations, core.CodexTerminalObservation{
 			Pane: pane.Pane, TmuxIncarnation: pane.Incarnation, Session: pane.SessionName,
@@ -91,9 +91,9 @@ func codexTerminalObservations(panes []host.LivePane) []core.CodexTerminalObserv
 	return observations
 }
 
-func hasControlRunes(value string, max rune) bool {
+func hasControlRunes(value string) bool {
 	for _, r := range value {
-		if r <= max {
+		if r <= 0x1f || r == 0x7f {
 			return true
 		}
 	}

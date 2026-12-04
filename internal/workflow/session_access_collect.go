@@ -70,9 +70,9 @@ func ParseSessionAccessSnapshot(stdout string) (SessionAccessSnapshot, error) {
 		}
 		validIncarn := sessionPIDRe.MatchString(fields[3]) && sessionTimeRe.MatchString(fields[4])
 		validIDs := core.PaneRe.MatchString(fields[0]) && sessionIDRe.MatchString(fields[1]) && windowIDRe.MatchString(fields[2])
-		validName := fields[8] != "" && len(fields[8]) <= SessionNameCap && !hasControlByteRange(fields[8], 0x1f)
+		validName := fields[8] != "" && len(fields[8]) <= SessionNameCap && !hasControlChar(fields[8])
 		title := fields[10]
-		validTitle := len(title) <= 1024 && !hasControlByteRange(title, 0x7f)
+		validTitle := len(title) <= 1024 && !hasControlChar(title)
 		row := SessionAccessRow{
 			Pane: fields[0], SessionID: fields[1], WindowID: fields[2],
 			ServerPID: fields[3], ServerStart: fields[4],

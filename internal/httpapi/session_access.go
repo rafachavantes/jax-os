@@ -178,7 +178,7 @@ func (s *Server) handleTmuxTakeControlPost(w http.ResponseWriter, r *http.Reques
 			legacy.Session = &value
 		}
 	}
-	if legacy.Session == nil || *legacy.Session == "" || len(*legacy.Session) > 256 || hasControlRunes(*legacy.Session, 0x1f) {
+	if legacy.Session == nil || *legacy.Session == "" || len(*legacy.Session) > 256 || hasControlRunes(*legacy.Session) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "invalid payload"})
 		return
 	}

@@ -107,12 +107,12 @@ type SessionAccessConfig struct {
 }
 
 func boundedSessionText(value string, cap int) bool {
-	return value != "" && len(value) <= cap && !hasControlByteRange(value, 0x1f)
+	return value != "" && len(value) <= cap && !hasControlChar(value)
 }
 
-func hasControlByteRange(value string, max byte) bool {
-	for i := 0; i < len(value); i++ {
-		if value[i] <= max {
+func hasControlChar(value string) bool {
+	for _, r := range value {
+		if r <= 0x1f || r == 0x7f {
 			return true
 		}
 	}

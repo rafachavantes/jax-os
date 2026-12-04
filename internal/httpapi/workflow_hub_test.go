@@ -300,3 +300,80 @@ func TestHubCacheCoalescesLiveSources(t *testing.T) {
 		t.Fatalf("expected one coalesced tmux call, got %d", calls)
 	}
 }
+
+type codexTmuxRunner struct {
+	liveLine   string
+	accessLine string
+}
+
+func (r *codexTmuxRunner) Run(_ context.Context, cmd host.Command) (host.CommandResult, error) {
+	if cmd.Name == "tmux" && len(cmd.Args) >= 4 && cmd.Args[0] == "list-panes" {
+		if strings.Contains(cmd.Args[3], "#{session_id}") {
+			return host.CommandResult{Stdout: r.accessLine}, nil
+		}
+		return host.CommandResult{Stdout: r.liveLine}, nil
+	}
+	return host.CommandResult{}, nil
+}
+
+func TestCodexRawTmuxTitlesAcrossHubTargetAndTakeControl(t *testing.T) {
+	threadID := "11111111-2222-3333-4444-555555555555"
+	owner := "proj"
+	title := "work | proj | " + threadID
+	runner := &codexTmuxRunner{
+		liveLine:   fmt.Sprintf("%%1\t10\t20\t789\t0\tcodex\tagent\t%s\n", title),
+		accessLine: fmt.Sprintf("%%1\t$1\t@1\t10\t20\t0\t1\t1\tagent\tcodex\t%s\n", title),
+	}
+	snapshot := &core.CodexSnapshot{
+		Ok: true, LoadedThreadIDs: []string{threadID},
+		Threads: []core.CodexThread{{ThreadID: threadID, Owner: &owner, Source: "cli", Status: "active"}},
+	}
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.WorkflowCodexEnabled = func() bool { return true }
+		opts.WorkflowCodexPresent = func() bool { return true }
+		opts.WorkflowCodexSnapshot = func(context.Context) (*core.CodexSnapshot, error) { return snapshot, nil }
+		opts.LookupEnv = func(key string) (string, bool) {
+			if key == "TTYD_RO_URL" {
+				return "http://127.0.0.1:7681", true
+			}
+			if key == "TTYD_RW_URL" {
+				return "http://127.0.0.1:7682", true
+			}
+			return "", false
+		}
+	})
+	ensureReposRoot(t, env)
+	writeSettingsFile(t, env.jaxosHome, `{"integrations":{"ttyd":true,"agents":{"codex":true}}}`)
+	_, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), core.IngressEvent{
+		Project: "proj", Role: "lead", Type: "turn-started", Source: "deterministic",
+		Emitter: "codex-userprompt", HarnessSession: &threadID, Payload: map[string]any{},
+	}, true, true, env.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hubData := dataOf(t, env.do(t, "GET", "/api/mission/hub", "", nil))
+	byProject := hubData["byProject"].(map[string]any)
+	proj := byProject["proj"].(map[string]any)
+	codexSessions := proj["codexSessions"].([]any)
+	if len(codexSessions) != 1 {
+		t.Fatalf("expected 1 codex session, got %v", codexSessions)
+	}
+	terminal, ok := codexSessions[0].(map[string]any)["terminal"].(map[string]any)
+	if !ok || terminal["pane"] != "%1" || terminal["tmuxIncarnation"] != "10:20" {
+		t.Fatalf("expected hub Codex terminal binding, got %v", codexSessions[0])
+	}
+
+	targetURL := "/api/tmux/target?kind=card&project=proj&harnessSession=" + threadID + "&pane=%251&incarnation=10:20"
+	targetData := dataOf(t, env.do(t, "GET", targetURL, "", nil))
+	if targetData["runtime"] != "codex" || targetData["sessionName"] != "agent" || targetData["roUrl"] == "" {
+		t.Fatalf("unexpected codex target response: %v", targetData)
+	}
+
+	takeBody := fmt.Sprintf(`{"selector":{"kind":"card","project":"proj","harnessSession":%q,"pane":"%%1","incarnation":"10:20"},"expected":{"target":"$1:@1.%%1","incarnation":"10:20"}}`, threadID)
+	takeData := dataOf(t, env.do(t, "POST", "/api/tmux/take-control", takeBody, nil))
+	if takeData["runtime"] != "codex" || takeData["rwUrl"] == "" {
+		t.Fatalf("unexpected codex take-control response: %v", takeData)
+	}
+}

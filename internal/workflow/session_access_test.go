@@ -165,6 +165,18 @@ func TestParseSessionAccessSnapshot(t *testing.T) {
 	if len(snapshot.Rows) != 1 || !snapshot.Rows[0].Eligible || snapshot.ServerIncarnation == nil {
 		t.Fatalf("unexpected snapshot %+v", snapshot)
 	}
+	if snapshot.Rows[0].Title == nil || *snapshot.Rows[0].Title != "jax | proj | id" {
+		t.Fatalf("valid ASCII title must be kept, got %v", snapshot.Rows[0].Title)
+	}
+	for _, bad := range []string{"bad\x1ftitle", "bad\x7ftitle"} {
+		badSnap, err := ParseSessionAccessSnapshot("%1\t$1\t@1\t10\t20\t0\t1\t1\tagent\tcodex\t" + bad + "\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if badSnap.Rows[0].Title != nil {
+			t.Fatalf("control char title %q must be rejected", bad)
+		}
+	}
 	if _, err := ParseSessionAccessSnapshot("%1\t$1\n"); err == nil {
 		t.Fatalf("malformed row must be unreadable")
 	}
