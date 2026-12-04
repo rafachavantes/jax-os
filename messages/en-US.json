@@ -26,9 +26,9 @@
     "kanban": "Issues synced from Linear",
     "sessions": "Live tmux — watch your agents work",
     "executions": "Build and review history, from the event ledger",
-    "files": "Browse & edit — repos + obsidian-vault",
+    "files": "Repositories and Vault",
     "tokens": "Where your tokens go",
-    "server": "jax-server vitals",
+    "server": "Server vitals",
     "audit": "Every sanctioned mutation, on the record",
     "tools": "Owner, paths, integrations, agents and rules"
   },
@@ -457,8 +457,8 @@
     "controlGatewayDown": "ttyd gateway not configured or unreachable",
     "empty": "No tmux sessions right now — no agents working.",
     "unavailable": "Sessions unavailable",
-    "notConfigured": "ttyd not configured — set TTYD_RO_URL and TTYD_RW_URL in .env.local (Phase 3 setup).",
-    "unreachable": "ttyd is down — check: systemctl --user status ttyd-ro",
+    "notConfigured": "ttyd not configured — check that ttyd is running and enabled in Settings.",
+    "unreachable": "ttyd is down — check that ttyd is running and enabled in Settings.",
     "selectHint": "Select a session on the left",
     "back": "back",
     "switcher": "switch session",
@@ -562,7 +562,7 @@
   "files": {
     "roots": {
       "repos": "repos",
-      "vault": "obsidian-vault"
+      "vault": "Vault"
     },
     "empty": "Empty directory",
     "unavailable": "Directory unavailable",
@@ -642,7 +642,7 @@
     "treeLabel": "File tree",
     "csvTooManyRows": "Too many rows to display — download the file",
     "scopeAll": "All repos",
-    "scopeVault": "obsidian-vault",
+    "scopeVault": "Vault",
     "scopeChipLabel": "Search scope",
     "scopeChipPlaceholder": "Filter repos…",
     "noRepoMatch": "No matching repo",
@@ -880,7 +880,7 @@
       "integrationsHeading": "Integrations",
       "linearLabel": "Linear",
       "ttydLabel": "ttyd (web terminal)",
-      "classifierLabel": "Classifier (Jev)",
+      "classifierLabel": "Turn classifier (OpenAI-compatible)",
       "githubLabel": "GitHub (PRs)",
       "vaultLabel": "Files vault",
       "saveFailed": "Save failed. Check the current state before trying again.",
@@ -943,7 +943,7 @@
     "identityReadonly": "The connection identity is immutable.",
     "connectionIdHint": "Stable identifier used by OpenCode.",
     "adapterReadonly": "Native definition: adapter and base URL are not editable here.",
-    "pendingBadge": "Credential saved in BWS · local activation pending",
+    "pendingBadge": "Credential saved · local activation pending",
     "pendingSelect": "Activation pending · not a builder choice",
     "searchModels": "Search models",
     "noModels": "No models",
