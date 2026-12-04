@@ -870,3 +870,97 @@ func TestWorkflowPollReapCodexCallback(t *testing.T) {
 		t.Fatalf("codex call = %q", call)
 	}
 }
+
+func TestWorkflowPollCallbackRejectsSymlinks(t *testing.T) {
+	const sentinel = "untouched-outside-content\n"
+	runID := "aaaaaaaaaaaa"
+	cases := []struct {
+		name           string
+		setup          func(t *testing.T, ph *pollHarness, outside, outsideFile string)
+		expectCallback bool
+	}{
+		{
+			name: "symlinked callbacks dir",
+			setup: func(t *testing.T, ph *pollHarness, outside, _ string) {
+				if err := os.Symlink(outside, filepath.Join(ph.jaxosHome, "callbacks")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlinked session dir",
+			setup: func(t *testing.T, ph *pollHarness, outside, _ string) {
+				if err := os.MkdirAll(filepath.Join(ph.jaxosHome, "callbacks"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(ph.jaxosHome, "callbacks", testCallbackSession)); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlinked predictable tmp file",
+			setup: func(t *testing.T, ph *pollHarness, _, outsideFile string) {
+				dir := filepath.Join(ph.jaxosHome, "callbacks", testCallbackSession)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outsideFile, filepath.Join(dir, runID+".line.tmp")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			expectCallback: true,
+		},
+		{
+			name: "symlinked destination file",
+			setup: func(t *testing.T, ph *pollHarness, _, outsideFile string) {
+				dir := filepath.Join(ph.jaxosHome, "callbacks", testCallbackSession)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outsideFile, filepath.Join(dir, runID+".line")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ph := newPollHarness(t)
+			outside := t.TempDir()
+			outsideFile := filepath.Join(outside, "target.txt")
+			if err := os.WriteFile(outsideFile, []byte(sentinel), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, ph, outside, outsideFile)
+			ph.runDir(runID)
+			ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
+			ph.runStarted(runID, nil)
+			ph.now = ph.now.Add(time.Minute)
+			ph.tick()
+
+			gotOutside, err := os.ReadFile(outsideFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(gotOutside) != sentinel {
+				t.Fatalf("outside target modified: %q", string(gotOutside))
+			}
+			if _, err := os.Stat(filepath.Join(outside, runID+".line")); !os.IsNotExist(err) {
+				t.Fatal("callback leaked into outside directory")
+			}
+			if _, err := os.Stat(filepath.Join(outside, testCallbackSession, runID+".line")); !os.IsNotExist(err) {
+				t.Fatal("callback leaked into outside session directory")
+			}
+			if tc.expectCallback {
+				raw, err := os.ReadFile(ph.callbackPath(runID))
+				if err != nil {
+					t.Fatalf("expected valid callback despite stale .tmp symlink: %v", err)
+				}
+				if !strings.Contains(string(raw), "[JAXFLOW] spec "+runID) {
+					t.Fatalf("callback line = %q", string(raw))
+				}
+			}
+		})
+	}
+}

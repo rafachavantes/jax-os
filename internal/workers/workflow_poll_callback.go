@@ -2,6 +2,8 @@ package workers
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,21 +55,33 @@ func (w *workflowPoll) sendCallback(started map[string]any, runID, role, stage, 
 		w.logger().Warn("workflow poll: callback skipped, unsafe callback path", "run_id", runID)
 		return
 	}
-	dir := filepath.Join(w.opts.JaxosHome, "callbacks", session)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := ensureCallbackDir(w.opts.JaxosHome, session)
+	if err != nil {
 		w.logger().Warn("workflow poll: callback directory failed", "run_id", runID, "error", err)
 		return
 	}
-	dest := filepath.Join(dir, runID+".line")
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, []byte(line+"\n"), 0o600); err != nil {
+	if err := writeAtomicNoFollow(dir, runID+".line", []byte(line+"\n")); err != nil {
 		w.logger().Warn("workflow poll: callback write failed", "run_id", runID, "error", err)
-		return
 	}
-	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
-		w.logger().Warn("workflow poll: callback rename failed", "run_id", runID, "error", err)
+}
+
+func ensureCallbackDir(jaxosHome, session string) (string, error) {
+	if jaxosHome == "" {
+		return "", errors.New("empty jaxos home")
 	}
+	homeRoot, err := filepath.EvalSymlinks(jaxosHome)
+	if err != nil {
+		return "", err
+	}
+	callbacksDir, ok := ensureChildDir(homeRoot, homeRoot, "callbacks")
+	if !ok {
+		return "", errors.New("unsafe callbacks directory")
+	}
+	sessionDir, ok := ensureChildDir(homeRoot, callbacksDir, session)
+	if !ok {
+		return "", errors.New("unsafe callback session directory")
+	}
+	return sessionDir, nil
 }
 
 // writeSpool atomically writes finished.json before the terminal event is
@@ -77,31 +91,43 @@ func writeSpool(path string, event map[string]any) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if info, err := os.Lstat(tmp); err == nil {
+	return writeAtomicNoFollow(filepath.Dir(path), filepath.Base(path), raw)
+}
+
+func writeAtomicNoFollow(dir, name string, data []byte) error {
+	dest := filepath.Join(dir, name)
+	if info, err := os.Lstat(dest); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return errors.New("unsafe spool temp file")
-		}
-		if err := os.Remove(tmp); err != nil {
-			return err
+			return errors.New("unsafe destination file")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, fmt.Sprintf(".%s.%s.tmp", name, hex.EncodeToString(suffix[:])))
 	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := file.Write(raw); err != nil {
+	cleanup := func(cause error) error {
 		_ = file.Close()
 		_ = os.Remove(tmp)
-		return err
+		return cause
+	}
+	if _, err := file.Write(data); err != nil {
+		return cleanup(err)
+	}
+	if err := file.Sync(); err != nil {
+		return cleanup(err)
 	}
 	if err := file.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := os.Rename(tmp, dest); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
