@@ -76,6 +76,48 @@ func TestOpenCodeApplyRefusesStaleRevision(t *testing.T) {
 	}
 }
 
+func TestOpenCodeApplyRefusesExternalEditBeforeLockedLoad(t *testing.T) {
+	external := `{
+  // external edit after prepare and before locked LoadSources
+  "plugin": ["pkg@1.2.3", "./local.ts"],
+  "permission": {"skill": {"denied": "deny", "asked": "allow"}}
+}
+`
+	cases := []struct {
+		name   string
+		item   string
+		change Change
+		opID   string
+	}{
+		{name: "skill-change", item: "asked", change: ChangeDisable, opID: "12121212-1212-4121-8121-121212121212"},
+		{name: "remove-plugin", item: "pkg@1.2.3", change: ChangeRemoveRegistration, opID: "34343434-3434-4343-8343-343434343434"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			roots := fixtureRoots(t)
+			writeMinimalSettings(t, roots, strings.Repeat("e", 32), 0o600)
+			item := findItemByName(t, roots, "opencode", tc.item)
+			revision := itemRevision(t, roots, item)
+			if _, err := Prepare(roots, item.ID, tc.change, revision, nil, tc.opID); err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			path := filepath.Join(roots.OpenCodeDir, "opencode.jsonc")
+			openCodeBeforeLoadSources = func() {
+				write(t, path, external)
+			}
+			defer func() { openCodeBeforeLoadSources = nil }()
+			if _, err := Apply(roots, item.ID, tc.change, revision, tc.opID, nil); err == nil {
+				t.Fatal("expected inventory-source-changed refusal")
+			} else if code, _ := configedit.CodeOf(err); code != "inventory-source-changed" {
+				t.Fatalf("unexpected code: %v", err)
+			}
+			if got := readString(t, path); got != external {
+				t.Fatalf("external edit was overwritten: %s", got)
+			}
+		})
+	}
+}
+
 func TestOpenCodeDirectorySkillJoinsPermission(t *testing.T) {
 	roots := fixtureRoots(t)
 	writeMinimalSettings(t, roots, strings.Repeat("f", 32), 0o600)

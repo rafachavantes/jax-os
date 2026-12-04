@@ -63,7 +63,7 @@ func candidateEditWithSet(roots Roots, item Item, change Change, provenance any,
 			}
 			set = loaded
 		}
-		targetName := opencodeSourceName(roots, item)
+		targetName := opencodeSourceNameFromSet(item, set)
 		value := set.Values[targetName]
 		text := set.Texts[targetName]
 		if value == nil {

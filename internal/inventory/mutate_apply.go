@@ -198,6 +198,28 @@ func sourceTokensFrom(set *agentsettings.SourceSet) map[string]string {
 	return out
 }
 
+// openCodeBeforeLoadSources is an internal test hook invoked under
+// agent-settings.lock immediately before loading OpenCode sources.
+var openCodeBeforeLoadSources func()
+
+func loadOpenCodeSourcesLocked(paths agentsettings.Paths) (*agentsettings.SourceSet, error) {
+	if openCodeBeforeLoadSources != nil {
+		openCodeBeforeLoadSources()
+	}
+	return agentsettings.LoadSources(paths)
+}
+
+func opencodeSourceNameFromSet(item Item, set *agentsettings.SourceSet) string {
+	name := filepath.Base(item.Path)
+	if name == "opencode.json" || name == "opencode.jsonc" {
+		return name
+	}
+	if set != nil && set.Texts["opencode.jsonc"] != nil {
+		return "opencode.jsonc"
+	}
+	return "opencode.json"
+}
+
 func opencodeRemovePlugin(roots Roots, item Item, operationID, expectedRevision string) (map[string]any, error) {
 	paths := pathsFor(roots)
 	claim, err := configedit.ClaimLock(paths.Lock)
@@ -205,7 +227,11 @@ func opencodeRemovePlugin(roots Roots, item Item, operationID, expectedRevision 
 		return nil, err
 	}
 	defer func() { _ = claim.Close() }()
-	if RevisionFor(roots, item) != expectedRevision {
+	set, err := loadOpenCodeSourcesLocked(paths)
+	if err != nil {
+		return nil, err
+	}
+	if revisionFromOpenCodeSet(roots, item, set) != expectedRevision {
 		return nil, configedit.Refuse("inventory-source-changed")
 	}
 	settings, err := agentsettings.ReadSettings(paths.Settings)
@@ -214,10 +240,6 @@ func opencodeRemovePlugin(roots Roots, item Item, operationID, expectedRevision 
 	}
 	if settings == nil {
 		return nil, configedit.Refuse("agent-settings-source-changed")
-	}
-	set, err := agentsettings.LoadSources(paths)
-	if err != nil {
-		return nil, err
 	}
 	text, _, err := candidateEditWithSet(roots, item, ChangeRemoveRegistration, nil, set)
 	if err != nil {
@@ -237,7 +259,11 @@ func opencodeSkillChange(roots Roots, item Item, change Change, operationID stri
 		return nil, err
 	}
 	defer func() { _ = claim.Close() }()
-	if RevisionFor(roots, item) != expectedRevision {
+	set, err := loadOpenCodeSourcesLocked(paths)
+	if err != nil {
+		return nil, err
+	}
+	if revisionFromOpenCodeSet(roots, item, set) != expectedRevision {
 		return nil, configedit.Refuse("inventory-source-changed")
 	}
 	settings, err := agentsettings.ReadSettings(paths.Settings)
@@ -247,15 +273,11 @@ func opencodeSkillChange(roots Roots, item Item, change Change, operationID stri
 	if settings == nil {
 		return nil, configedit.Refuse("agent-settings-source-changed")
 	}
-	set, err := agentsettings.LoadSources(paths)
-	if err != nil {
-		return nil, err
-	}
 	text, prov, err := candidateEditWithSet(roots, item, change, provenance, set)
 	if err != nil {
 		return nil, err
 	}
-	result, err := agentsettings.PublishOpenCodeCandidateUnderLock(paths, opencodeSourceName(roots, item), *text, operationID, sourceTokensFrom(set), settings.Revision)
+	result, err := agentsettings.PublishOpenCodeCandidateUnderLock(paths, opencodeSourceNameFromSet(item, set), *text, operationID, sourceTokensFrom(set), settings.Revision)
 	if err != nil {
 		return nil, err
 	}

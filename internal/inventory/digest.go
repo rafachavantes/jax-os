@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"github.com/rafachavantes/jax-os/internal/agentsettings"
 	"github.com/rafachavantes/jax-os/internal/configedit"
 )
 
@@ -165,6 +166,59 @@ func RevisionFor(roots Roots, item Item) string {
 		return ""
 	}
 	return revisionWithSource(roots, item, source)
+}
+
+func openCodeSourceFromSet(set *agentsettings.SourceSet) []byte {
+	if set == nil {
+		return nil
+	}
+	if text := set.Texts["opencode.jsonc"]; text != nil {
+		return []byte(*text)
+	}
+	if text := set.Texts["opencode.json"]; text != nil {
+		return []byte(*text)
+	}
+	return nil
+}
+
+// revisionFromOpenCodeSet computes an OpenCode item's revision digest directly
+// from an already-loaded SourceSet snapshot without re-reading config files.
+func revisionFromOpenCodeSet(roots Roots, item Item, set *agentsettings.SourceSet) string {
+	source := openCodeSourceFromSet(set)
+	raw := []byte("absent")
+	if item.Path != "" {
+		clean := filepath.Clean(item.Path)
+		jsonPath := filepath.Clean(filepath.Join(roots.OpenCodeDir, "opencode.json"))
+		jsoncPath := filepath.Clean(filepath.Join(roots.OpenCodeDir, "opencode.jsonc"))
+		switch clean {
+		case jsonPath:
+			if set != nil && set.Texts["opencode.json"] != nil {
+				raw = []byte(*set.Texts["opencode.json"])
+			}
+		case jsoncPath:
+			if set != nil && set.Texts["opencode.jsonc"] != nil {
+				raw = []byte(*set.Texts["opencode.jsonc"])
+			}
+		default:
+			if fingerprint, err := pathFingerprint(item.Path); err == nil {
+				raw = fingerprint
+			}
+		}
+	}
+	parts := [][]byte{
+		[]byte("inventory-v2"),
+		[]byte(item.Executor),
+		[]byte(item.Kind),
+		[]byte(item.Registration),
+		raw,
+	}
+	if source != nil {
+		parts = append(parts, source)
+	} else {
+		parts = append(parts, []byte("absent"))
+	}
+	digest := sha256.Sum256(joinParts(parts))
+	return hex.EncodeToString(digest[:])
 }
 
 // ManagedDisableDigestFrom digests a checked post-disable candidate.
