@@ -17,34 +17,36 @@ import (
 // Options carries every dependency the HTTP layer needs, so handlers never
 // touch process globals and tests run fully isolated against t.TempDir().
 type Options struct {
-	DB              *db.DbHandle
-	JaxosHome       string
-	UserHome        string
-	Env             *core.EnvSnapshot
-	LookupEnv       func(string) (string, bool)
-	HTTPClient      *http.Client
-	Now             func() time.Time
-	Cores           func() int
-	Hostname        func() (string, error)
-	ClaudeConfigDir string
-	CodexHome       string
-	Runner          host.CmdRunner
-	PackageObserver *host.PackageObserver
-	EnvRuntime      *host.EnvironmentRuntime
-	LinearClient    *integrations.LinearClient
-	Subscriptions   *integrations.SubscriptionCollector
+	DB               *db.DbHandle
+	JaxosHome        string
+	UserHome         string
+	Env              *core.EnvSnapshot
+	LookupEnv        func(string) (string, bool)
+	HTTPClient       *http.Client
+	Now              func() time.Time
+	Cores            func() int
+	Hostname         func() (string, error)
+	ClaudeConfigDir  string
+	CodexHome        string
+	Runner           host.CmdRunner
+	PackageObserver  *host.PackageObserver
+	EnvRuntime       *host.EnvironmentRuntime
+	LinearClient     *integrations.LinearClient
+	Subscriptions    *integrations.SubscriptionCollector
+	OpenRouterClient *integrations.OpenRouterClient
 }
 
 type Server struct {
-	opts            Options
-	ruleApplier     *RuleFileApplier
-	filesIndexCache *core.SingleFlightCache[string, files.IndexResult]
-	projectsCache   *core.SingleFlightCache[string, host.ProjectScan]
-	hostRunner      host.CmdRunner
-	pkgObserver     *host.PackageObserver
-	envRuntime      *host.EnvironmentRuntime
-	linearClient    *integrations.LinearClient
-	subsCollector   *integrations.SubscriptionCollector
+	opts             Options
+	ruleApplier      *RuleFileApplier
+	filesIndexCache  *core.SingleFlightCache[string, files.IndexResult]
+	projectsCache    *core.SingleFlightCache[string, host.ProjectScan]
+	hostRunner       host.CmdRunner
+	pkgObserver      *host.PackageObserver
+	envRuntime       *host.EnvironmentRuntime
+	linearClient     *integrations.LinearClient
+	subsCollector    *integrations.SubscriptionCollector
+	openRouterClient *integrations.OpenRouterClient
 }
 
 // New applies production defaults for nil dependencies.
@@ -71,13 +73,14 @@ func New(opts Options) *Server {
 		opts.Runner = host.ExecRunner{}
 	}
 	server := &Server{
-		opts:            opts,
-		ruleApplier:     newRuleFileApplier(),
-		filesIndexCache: core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
-		projectsCache:   core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
-		hostRunner:      opts.Runner,
-		linearClient:    opts.LinearClient,
-		subsCollector:   opts.Subscriptions,
+		opts:             opts,
+		ruleApplier:      newRuleFileApplier(),
+		filesIndexCache:  core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
+		projectsCache:    core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
+		hostRunner:       opts.Runner,
+		linearClient:     opts.LinearClient,
+		subsCollector:    opts.Subscriptions,
+		openRouterClient: opts.OpenRouterClient,
 	}
 	// Integration clients keep their own timeouts: never reuse the 800ms ttyd
 	// probe client for GraphQL or quota polling.
@@ -90,6 +93,9 @@ func New(opts Options) *Server {
 		server.subsCollector = integrations.NewSubscriptionCollector(&http.Client{Timeout: 10 * time.Second}, opts.UserHome, func() string {
 			return opts.Env.Get("OPENCODE_GO_API_KEY")
 		}, opts.Now)
+	}
+	if server.openRouterClient == nil {
+		server.openRouterClient = integrations.NewOpenRouterClient(&http.Client{Timeout: 10 * time.Second}, opts.Now)
 	}
 	if opts.PackageObserver != nil {
 		server.pkgObserver = opts.PackageObserver
@@ -162,6 +168,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/kanban/update", s.handleKanbanUpdate)
 	mux.HandleFunc("GET /api/mission/prs", s.handleMissionPrs)
 	mux.HandleFunc("GET /api/tokens/subscriptions", s.handleTokensSubscriptions)
+	mux.HandleFunc("GET /api/agent-settings", s.handleAgentSettingsGet)
+	mux.HandleFunc("POST /api/agent-settings", s.handleAgentSettingsPost)
+	mux.HandleFunc("GET /api/opencode-providers", s.handleOpenCodeProvidersGet)
+	mux.HandleFunc("POST /api/opencode-providers", s.handleOpenCodeProvidersPost)
+	mux.HandleFunc("GET /api/opencode-providers/endpoints", s.handleOpenCodeEndpointsGet)
+	mux.HandleFunc("GET /api/tools", s.handleToolsGet)
+	mux.HandleFunc("GET /api/tools/inventory", s.handleInventoryGet)
+	mux.HandleFunc("POST /api/tools/inventory", s.handleInventoryPost)
 	return noStoreMiddleware(mux)
 }
 

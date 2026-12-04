@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -674,7 +673,7 @@ func ValidateModelInput(value any) bool {
 	if !ok || !validModelID(id) {
 		return false
 	}
-	if label, exists := obj["label"]; exists && label != nil {
+	if label, exists := obj["label"]; exists {
 		text, ok := label.(string)
 		if !ok || len(text) > MaxModelIDBytes {
 			return false
@@ -867,15 +866,3 @@ func CredentialEnvStatus(paths Paths, name string, lookupEnv func(string) (strin
 
 // Errors used to classify intent failures.
 var ErrUnsupportedModelInput = errors.New("unsupported-model-input")
-
-func parseFloatString(raw string) (float64, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return 0, false
-	}
-	f, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil {
-		return 0, false
-	}
-	return f, true
-}

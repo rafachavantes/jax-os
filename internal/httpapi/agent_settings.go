@@ -1,0 +1,487 @@
+package httpapi
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/rafachavantes/jax-os/internal/agentsettings"
+	"github.com/rafachavantes/jax-os/internal/configedit"
+	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/integrations"
+)
+
+const providersKinds = "save-connection|save-model|remove-model|remove-connection|bind-credential"
+
+func newUUID() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	buf[6] = (buf[6] & 0x0f) | 0x40
+	buf[8] = (buf[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16])
+}
+
+func (s *Server) settingsPaths() agentsettings.Paths {
+	return agentsettings.DefaultPaths(s.opts.JaxosHome, s.opts.UserHome)
+}
+
+func keysOk(body map[string]any, required []string, optional ...string) bool {
+	allowed := map[string]bool{}
+	for _, key := range required {
+		allowed[key] = true
+	}
+	for _, key := range optional {
+		allowed[key] = true
+	}
+	for key := range body {
+		if !allowed[key] {
+			return false
+		}
+	}
+	for _, key := range required {
+		if _, ok := body[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func refusalCode(err error) string {
+	if code, ok := configedit.CodeOf(err); ok {
+		return code
+	}
+	return "unavailable"
+}
+
+// readSettingsJSON enforces the exact application/json content type and cap.
+func readSettingsJSON(w http.ResponseWriter, r *http.Request, cap int64) (map[string]any, bool) {
+	contentType := strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])
+	if strings.ToLower(contentType) != "application/json" {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return nil, false
+	}
+	body, message := readBodyCapped(r, cap)
+	if message != "" {
+		if message == "request too large" {
+			writeErr(w, http.StatusOK, "request too large")
+		} else {
+			writeErr(w, http.StatusOK, "invalid payload")
+		}
+		return nil, false
+	}
+	if len(body) == 0 {
+		return map[string]any{}, true
+	}
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return nil, false
+	}
+	obj, ok := value.(map[string]any)
+	if !ok {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return nil, false
+	}
+	return obj, true
+}
+
+func operationIDFrom(body map[string]any) (string, bool) {
+	if _, present := body["operation_id"]; !present {
+		id := newUUID()
+		return id, id != ""
+	}
+	text, ok := body["operation_id"].(string)
+	if !ok || !agentsettings.ValidUUID(text) {
+		return "", false
+	}
+	return text, true
+}
+
+func applyData(result *agentsettings.ApplyResult) map[string]any {
+	if result == nil {
+		return map[string]any{}
+	}
+	data := map[string]any{"effect": result.Effect}
+	if result.EditorRevision != nil {
+		data["editor_revision"] = result.EditorRevision
+	}
+	if result.Settings != nil {
+		data["settings"] = result.Settings
+	}
+	return data
+}
+
+func (s *Server) mutateSettings(
+	w http.ResponseWriter,
+	r *http.Request,
+	kind, action, operationID string,
+	intent agentsettings.Intent,
+	expected agentsettings.EditorRevision,
+) {
+	out := db.RunMutation(r.Context(), s.opts.DB.Writer(), db.MutationEntry{
+		"ts": core.FormatTS(s.opts.Now()), "kind": kind, "action": action, "operation_id": operationID,
+	}, func() (*agentsettings.ApplyResult, error) {
+		result, err := agentsettings.Apply(s.settingsPaths(), intent, expected, operationID)
+		if err != nil {
+			return nil, &db.MutationRejectedError{Message: refusalCode(err)}
+		}
+		return result, nil
+	}, func(result *agentsettings.ApplyResult) map[string]any {
+		return map[string]any{"effect": result.Effect}
+	}, func() map[string]any { return map[string]any{} }, s.opts.Now())
+	if out.OK {
+		data := applyData(out.Value)
+		if out.Value != nil && out.Value.Effect == "activation-pending" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": false, "code": "activation-pending", "effect": "activation-pending",
+				"audit": "recorded", "error": "activation pending; reconcile current state before retrying",
+				"data": data,
+			})
+			return
+		}
+		writeOK(w, data)
+		return
+	}
+	body := map[string]any{
+		"ok": false, "code": out.Code, "effect": out.Effect, "audit": out.Audit, "error": out.Error,
+	}
+	if out.Value != nil {
+		body["data"] = applyData(out.Value)
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+func (s *Server) handleAgentSettingsGet(w http.ResponseWriter, r *http.Request) {
+	snapshot, err := agentsettings.SnapshotOf(s.settingsPaths(), s.opts.LookupEnv)
+	if err != nil {
+		writeErr(w, http.StatusOK, refusalCode(err))
+		return
+	}
+	var settings any
+	if snapshot.Settings != nil {
+		settings = snapshot.Settings
+	}
+	draft := agentsettings.BootstrapDraft()
+	if snapshot.Settings != nil {
+		draft = agentsettings.SettingsDraft{
+			Reviewers: snapshot.Settings.Reviewers,
+			Builders:  snapshot.Settings.Builders,
+		}
+	}
+	writeOK(w, map[string]any{
+		"editor_revision": snapshot.EditorRevision,
+		"settings":        settings,
+		"draft":           draft,
+		"connections":     agentsettings.SanitizeConnections(snapshot.Connections),
+	})
+}
+
+func (s *Server) handleAgentSettingsPost(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	body, ok := readSettingsJSON(w, r, agentsettings.SettingsCap)
+	if !ok {
+		return
+	}
+	action, _ := body["action"].(string)
+	switch action {
+	case "preview":
+		if !keysOk(body, []string{"action", "expected", "reviewers", "builders"}) {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
+		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["builders"])
+		if !valid || !draftOK {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		data, err := agentsettings.Preview(s.settingsPaths(), agentsettings.Intent{
+			Kind: "save-settings", Reviewers: &draft.Reviewers, Builders: &draft.Builders,
+		}, *expected)
+		if err != nil {
+			writeErr(w, http.StatusOK, refusalCode(err))
+			return
+		}
+		writeOK(w, data)
+	case "save":
+		if !keysOk(body, []string{"action", "expected", "reviewers", "builders"}, "operation_id") {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
+		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["builders"])
+		operationID, operationOK := operationIDFrom(body)
+		if !valid || !draftOK || !operationOK {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		s.mutateSettings(w, r, "agent-settings-save", "save", operationID, agentsettings.Intent{
+			Kind: "save-settings", Reviewers: &draft.Reviewers, Builders: &draft.Builders,
+		}, *expected)
+	case "reconcile":
+		if !keysOk(body, []string{"action", "expected"}, "operation_id") {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
+		operationID, operationOK := operationIDFrom(body)
+		if !valid || !operationOK {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		settings, err := agentsettings.ReadSettings(s.settingsPaths().Settings)
+		if err != nil || settings == nil {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		s.mutateSettings(w, r, "agent-settings-reconcile", "reconcile", operationID, agentsettings.Intent{
+			Kind: "save-settings", Reviewers: &settings.Reviewers, Builders: &settings.Builders,
+		}, *expected)
+	default:
+		writeErr(w, http.StatusOK, "invalid payload")
+	}
+}
+
+func (s *Server) handleOpenCodeProvidersGet(w http.ResponseWriter, r *http.Request) {
+	if envName := r.URL.Query().Get("credential-env"); r.URL.Query().Has("credential-env") {
+		state, err := agentsettings.CredentialEnvStatus(s.settingsPaths(), envName, s.opts.LookupEnv)
+		if err != nil {
+			writeErr(w, http.StatusOK, refusalCode(err))
+			return
+		}
+		writeOK(w, map[string]string{"state": state})
+		return
+	}
+	snapshot, err := agentsettings.SnapshotOf(s.settingsPaths(), s.opts.LookupEnv)
+	if err != nil {
+		writeErr(w, http.StatusOK, refusalCode(err))
+		return
+	}
+	writeOK(w, map[string]any{
+		"editor_revision": snapshot.EditorRevision,
+		"connections":     agentsettings.SanitizeConnections(snapshot.Connections),
+	})
+}
+
+func parseProviderIntent(kind string, body map[string]any) (*agentsettings.Intent, bool) {
+	switch kind {
+	case "save-connection":
+		connection, ok := agentsettings.ParseProviderConnection(body["connection"])
+		if !ok {
+			return nil, false
+		}
+		return &agentsettings.Intent{Kind: kind, Connection: connection}, true
+	case "save-model":
+		connection, ok := body["connection"].(string)
+		if !ok || !agentsettings.ValidConnectionID(connection) {
+			return nil, false
+		}
+		model, ok := body["model"].(map[string]any)
+		if !ok || !agentsettings.ValidateModelInput(model) {
+			return nil, false
+		}
+		return &agentsettings.Intent{Kind: kind, Connection: &agentsettings.ConnectionDraft{ID: connection}, Model: model}, true
+	case "remove-model":
+		connection, ok := body["connection"].(string)
+		if !ok || !agentsettings.ValidConnectionID(connection) {
+			return nil, false
+		}
+		model, ok := body["model"].(string)
+		if !ok || !agentsettings.ValidModelIDForRemoval(model) {
+			return nil, false
+		}
+		return &agentsettings.Intent{Kind: kind, Connection: &agentsettings.ConnectionDraft{ID: connection}, ModelID: model}, true
+	case "remove-connection":
+		connection, ok := body["connection"].(string)
+		if !ok || !agentsettings.ValidConnectionID(connection) {
+			return nil, false
+		}
+		return &agentsettings.Intent{Kind: kind, Connection: &agentsettings.ConnectionDraft{ID: connection}}, true
+	case "bind-credential":
+		connection, ok := body["connection"].(string)
+		if !ok || !agentsettings.ValidConnectionID(connection) {
+			return nil, false
+		}
+		credentialMap, ok := body["credential"].(map[string]any)
+		if !ok || !agentsettings.ValidCredentialBinding(credentialMap) {
+			return nil, false
+		}
+		kindValue, _ := credentialMap["kind"].(string)
+		env, _ := credentialMap["env"].(string)
+		return &agentsettings.Intent{
+			Kind: kind, Connection: &agentsettings.ConnectionDraft{ID: connection},
+			Credential: &agentsettings.CredentialRef{Kind: kindValue, Env: env},
+		}, true
+	}
+	return nil, false
+}
+
+func previewProviderKeys(kind string) []string {
+	switch kind {
+	case "save-connection", "remove-connection":
+		return []string{"action", "expected", "kind", "connection"}
+	case "save-model", "remove-model":
+		return []string{"action", "expected", "kind", "connection", "model"}
+	case "bind-credential":
+		return []string{"action", "expected", "kind", "connection", "credential"}
+	}
+	return nil
+}
+
+func mutateProviderKeys(kind string) []string {
+	switch kind {
+	case "save-connection", "remove-connection":
+		return []string{"action", "expected", "connection"}
+	case "save-model", "remove-model":
+		return []string{"action", "expected", "connection", "model"}
+	case "bind-credential":
+		return []string{"action", "expected", "connection", "credential"}
+	}
+	return nil
+}
+
+func providerKind(value any) (string, bool) {
+	text, ok := value.(string)
+	if !ok {
+		return "", false
+	}
+	switch text {
+	case "save-connection", "save-model", "remove-model", "remove-connection", "bind-credential":
+		return text, true
+	}
+	return "", false
+}
+
+func (s *Server) handleOpenCodeProvidersPost(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	body, ok := readSettingsJSON(w, r, agentsettings.SettingsCap)
+	if !ok {
+		return
+	}
+	action, _ := body["action"].(string)
+	if action == "preview" {
+		kind, kindOK := providerKind(body["kind"])
+		if !kindOK || !keysOk(body, previewProviderKeys(kind)) {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
+		intent, intentOK := parseProviderIntent(kind, body)
+		if !valid || !intentOK {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+		data, err := agentsettings.Preview(s.settingsPaths(), *intent, *expected)
+		if err != nil {
+			writeErr(w, http.StatusOK, refusalCode(err))
+			return
+		}
+		writeOK(w, data)
+		return
+	}
+	kind, kindOK := providerKind(action)
+	if !kindOK || !keysOk(body, mutateProviderKeys(kind), "operation_id") {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return
+	}
+	expected, valid := agentsettings.ParseEditorRevision(body["expected"])
+	intent, intentOK := parseProviderIntent(kind, body)
+	operationID, operationOK := operationIDFrom(body)
+	if !valid || !intentOK || !operationOK {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return
+	}
+	s.mutateSettings(w, r, "opencode-providers-"+kind, kind, operationID, *intent, *expected)
+}
+
+func (s *Server) handleOpenCodeEndpointsGet(w http.ResponseWriter, r *http.Request) {
+	connection := r.URL.Query().Get("connection")
+	model := r.URL.Query().Get("model")
+	if !agentsettings.ValidConnectionID(connection) || model == "" {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "1"
+	snapshot, err := agentsettings.SnapshotOf(s.settingsPaths(), s.opts.LookupEnv)
+	if err != nil {
+		writeErr(w, http.StatusOK, "unavailable")
+		return
+	}
+	var row *agentsettings.ConnectionChoice
+	for i := range snapshot.Connections {
+		if snapshot.Connections[i].ID == connection {
+			row = &snapshot.Connections[i]
+			break
+		}
+	}
+	if row == nil || row.Adapter == nil || *row.Adapter != "openrouter" || row.Auth == "oauth" {
+		writeErr(w, http.StatusOK, "unavailable")
+		return
+	}
+	models := []string{}
+	found := false
+	for _, choice := range row.Models {
+		models = append(models, choice.ID)
+		if choice.ID == model {
+			found = true
+		}
+	}
+	if !found || row.Credential == nil {
+		writeErr(w, http.StatusOK, "unavailable")
+		return
+	}
+	token, err := agentsettings.ReadCredential(s.settingsPaths(), *row.Credential, connection)
+	if err != nil || token == "" {
+		writeErr(w, http.StatusOK, "unavailable")
+		return
+	}
+	identity := "native"
+	revision := snapshot.EditorRevision.Sources.OpenCodeJSON
+	if row.Credential.Kind == "env" {
+		identity = row.Credential.Env
+		revision = configedit.SHA256Hex([]byte(token))
+	}
+	comparison, err := s.openRouterClient.CompareEndpoints(r.Context(), integrations.CompareInput{
+		Connection: connection, Model: model, Models: models,
+		Credential: integrations.OpenRouterCredential{Token: token, Identity: identity, Revision: revision},
+		Refresh:    refresh,
+	})
+	if err != nil {
+		writeErr(w, http.StatusOK, "unavailable")
+		return
+	}
+	writeOK(w, comparison)
+}
+
+// Ensure the parser stays referenced for documentation purposes.
+var _ = providersKinds
+
+func decodeBodyMap(r *http.Request, cap int64) (map[string]any, string) {
+	body, message := readBodyCapped(r, cap)
+	if message != "" {
+		return nil, message
+	}
+	if len(body) == 0 {
+		return nil, "invalid payload"
+	}
+	var value any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(&value); err != nil {
+		return nil, "invalid payload"
+	}
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil, "invalid payload"
+	}
+	return obj, ""
+}
