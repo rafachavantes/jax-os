@@ -3,7 +3,6 @@ package flow
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -334,5 +333,3 @@ func runMergeLocal(e *Env, args MergeArgs, repo, project, caller, target string,
 	}
 	return recordMergeStatus(e, repo, caller, target, startedAt, outcome, audit, args.Checks, targetNote), nil
 }
-
-var _ = regexp.MustCompile

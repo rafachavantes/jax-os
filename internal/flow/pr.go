@@ -1,8 +1,6 @@
 package flow
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -366,6 +364,3 @@ func coreUTF16Len(s string) int {
 	}
 	return n
 }
-
-var _ = json.Marshal
-var _ = errors.Is
