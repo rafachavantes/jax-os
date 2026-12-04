@@ -7,7 +7,7 @@ const harness = vi.hoisted(() => ({
   calls: [] as { key: string; enabled?: boolean }[],
 }));
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
     values && typeof values.count === "number" ? `${key}:${values.count}` : key,
   useLocale: () => "en-US",

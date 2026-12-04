@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { MissionBucket, MissionCounts } from "@/lib/mission";
 
 const BUCKETS: MissionBucket[] = ["needs-you", "stuck", "working", "idle"];

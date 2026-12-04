@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { fetchEnvelope, type Envelope, type TtydConfig } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";

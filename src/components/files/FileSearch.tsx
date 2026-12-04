@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { useEffect, useState } from "react";
 import { File as FileIcon, Search as SearchIcon } from "lucide-react";
 import type { Root, SearchScope } from "../../server/collectors/files";

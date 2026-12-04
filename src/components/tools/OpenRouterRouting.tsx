@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { useRef, useState } from "react";
 import { compactRouting, QUANTIZATIONS, type Percentile, type PercentileKey, type Routing } from "@/lib/agent-settings";
 import { canCompare, singlePercentileKey } from "@/lib/openrouter-comparison";

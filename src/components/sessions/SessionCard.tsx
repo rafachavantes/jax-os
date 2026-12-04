@@ -1,7 +1,7 @@
 "use client";
 
 import { Timer } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { Agent } from "@/server/collectors/tmux";
 import { RelativeTime } from "@/components/RelativeTime";
 

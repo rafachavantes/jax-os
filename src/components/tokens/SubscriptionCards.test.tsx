@@ -10,7 +10,7 @@ const harness = vi.hoisted(() => ({
   agyEnabled: false,
 }));
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));

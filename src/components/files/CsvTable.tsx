@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 
 // RFC4180-ish, hand-rolled (ponytail: no csv-parse dependency for one small table view) — quoted
 // fields, doubled-quote escaping, CRLF/LF/CR line endings, trailing field with no newline.

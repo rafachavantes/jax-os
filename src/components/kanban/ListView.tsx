@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { KanbanIssue, KanbanState } from "@/server/collectors/linear";
 import { RelativeTime } from "@/components/RelativeTime";
 import { PRIORITY_DOT } from "./IssueCard";

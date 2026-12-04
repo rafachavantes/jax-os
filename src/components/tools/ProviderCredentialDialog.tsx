@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { fetchEnvelope } from "@/lib/api";
 import { isValidCredentialEnvName, type CredentialRef, type EditorRevision } from "@/lib/agent-settings";
 import { classifyWrite, postJson, useToolsDraft, writeKindText, type CredentialDialogRequest } from "./ToolsDraftProvider";

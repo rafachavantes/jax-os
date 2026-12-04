@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useLocale, useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "use-intl";
 import { ChevronLeft, ChevronRight, Folder } from "lucide-react";
 import type { DirListing, RepoRef } from "@/server/collectors/files";
 import { breadcrumbSegments } from "@/lib/breadcrumb";

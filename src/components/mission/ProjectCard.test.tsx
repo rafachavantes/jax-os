@@ -7,7 +7,7 @@ const harness = vi.hoisted(() => ({
   settingsMode: "loaded" as "loaded" | "loading" | "error",
 }));
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));

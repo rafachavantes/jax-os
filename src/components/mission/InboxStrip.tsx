@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertCircle, Flag, GitPullRequest, HelpCircle } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import Link from "next/link";
 import { sessionAccessHref } from "@/lib/sessionAccess";
 import { answerEventId, attentionRespondTarget, boardCardKeyFor, cancelAction, cardKey, confirmCancel, paneAccessSelector, postWorkflowAction, sessionDisplay, stripPresentation, stuckBoardCards, type InboxRow, type Mission, type MissionCard, type MissionPane } from "@/lib/mission";

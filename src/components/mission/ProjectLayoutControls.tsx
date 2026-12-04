@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, GripVertical } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { normalizeProjectKey, type LayoutEntry, type PrScope, type ProjectWidth } from "@/lib/cockpitLayout";
 import type { OrganizeState } from "@/lib/cockpitPrefsQuery";
 

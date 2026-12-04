@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { X } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { mosaicPaneAction, paneAccessSelector, postWorkflowAction, type MissionCard, type MissionPane } from "@/lib/mission";
 import { sessionAccessHref } from "@/lib/sessionAccess";
 import { LIMITS } from "@/lib/workflow";

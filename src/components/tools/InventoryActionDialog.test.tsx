@@ -9,7 +9,7 @@ vi.mock("react", async () => {
 });
 afterEach(() => { stateFixture.forceConfirmed = false; });
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));

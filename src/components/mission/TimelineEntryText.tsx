@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { MissionTimelineEntry } from "@/lib/mission";
 
 // F3 (diff review): the expanded timeline (ProjectCard.tsx) and EventTicker rendered different

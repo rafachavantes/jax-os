@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { Root, SearchScope } from "@/server/collectors/files";
 import { parseRecents, RECENTS_KEY, type RecentEntry } from "@/lib/filesState";
 import { resolveCurrentRepo, repoOf, serializeScope } from "@/lib/filesWorkspace";

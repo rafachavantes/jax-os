@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { NAV_ITEMS } from "@/lib/nav";
 import { useFilesEditWorkspace } from "@/components/files/FilesWorkspaceProvider";
 import { useToolsDraft } from "@/components/tools/ToolsDraftProvider";

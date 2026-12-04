@@ -7,7 +7,7 @@ import type { EditorRevision } from "@/lib/agent-settings";
 import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
 
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
 vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
 
 import { ProviderCredentialDialog } from "./ProviderCredentialDialog";

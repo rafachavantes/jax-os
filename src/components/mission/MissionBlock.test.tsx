@@ -11,7 +11,7 @@ const harness = vi.hoisted(() => ({
   results: new Map<string, { data: unknown; isError: boolean }>(),
   lastOptions: undefined as { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => unknown; refetchInterval: number } | undefined,
 }));
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: (opts: { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => unknown; refetchInterval: number }) => {
     harness.lastOptions = opts;

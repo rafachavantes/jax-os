@@ -1,6 +1,6 @@
 "use client";
 
-import { useLocale } from "next-intl";
+import { useLocale } from "use-intl";
 import { useRouter } from "next/navigation";
 
 const LOCALES = [

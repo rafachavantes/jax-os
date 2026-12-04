@@ -1,5 +1,5 @@
 import { createElement } from "react";
-import { NextIntlClientProvider } from "next-intl";
+import { IntlProvider } from "use-intl";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import en from "../../messages/en-US.json";
@@ -17,7 +17,7 @@ const agents = (claude: boolean, codex: boolean, opencode: boolean, agy = false)
 
 function render(locale: "en-US" | "pt-BR", query: { data: unknown }) {
   harness.query = query;
-  return renderToStaticMarkup(createElement(NextIntlClientProvider, {
+  return renderToStaticMarkup(createElement(IntlProvider, {
     locale, messages: locale === "pt-BR" ? pt : en, timeZone: "UTC", children: createElement(AgentsBanner),
   }));
 }

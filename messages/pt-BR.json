@@ -43,7 +43,9 @@
     "toggleTheme": "Alternar tema",
     "collapse": "Recolher",
     "expand": "Expandir",
-    "hide": "Ocultar"
+    "hide": "Ocultar",
+    "notFoundTitle": "Página não encontrada",
+    "notFoundBack": "Voltar ao início"
   },
   "mission": {
     "executionsLink": "Execuções",

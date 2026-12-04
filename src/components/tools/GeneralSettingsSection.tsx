@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { postGeneralSettings, SETTINGS_QUERY_KEY, useGeneralSettings, type GeneralSettings } from "../../lib/settingsQuery";
 import { Switch } from "../Switch";
 import { SourceWarning } from "../mission/SourceWarning";

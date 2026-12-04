@@ -32,7 +32,7 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 
-vi.mock("next-intl", () => ({
+vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 

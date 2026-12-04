@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { InventoryItem, InventoryPreview } from "@/server/collectors/inventory"; // type-only
 import { ModalDialog } from "../ModalDialog";
 import css from "./tools.module.css";

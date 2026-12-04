@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const harness = vi.hoisted(() => ({ mission: new Map<string, { data: unknown }>(), subscriptions: { data: undefined as unknown } }));
 
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key, useLocale: () => "en-US" }));
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key, useLocale: () => "en-US" }));
 const nav = vi.hoisted(() => ({ pathname: "/" }));
 vi.mock("next/navigation", () => ({ usePathname: () => nav.pathname }));
 vi.mock("next/link", () => ({

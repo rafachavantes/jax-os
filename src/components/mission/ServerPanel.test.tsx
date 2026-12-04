@@ -1,6 +1,6 @@
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { NextIntlClientProvider } from "next-intl";
+import { IntlProvider } from "use-intl";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ZombieRow } from "@/server/collectors/alerts";
 import type { HealthLatest } from "@/server/db/metrics";
@@ -28,7 +28,7 @@ type Locale = keyof typeof catalogs;
 
 function renderIntl(node: ReactElement, locale: Locale = "en-US") {
   const errors: unknown[] = [];
-  const html = renderToStaticMarkup(createElement(NextIntlClientProvider, {
+  const html = renderToStaticMarkup(createElement(IntlProvider, {
     locale, messages: catalogs[locale], timeZone: "UTC", onError: (error: unknown) => errors.push(error), children: node,
   }));
   return { html, errors };

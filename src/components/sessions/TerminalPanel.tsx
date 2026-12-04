@@ -2,7 +2,7 @@
 
 import { Eye, ExternalLink, Keyboard, RotateCw } from "lucide-react";
 import Link from "next/link";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { SessionAccessCode } from "@/lib/sessionAccess";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";

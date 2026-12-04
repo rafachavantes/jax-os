@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { GHOST } from "./ui";
 import { ModalDialog } from "../ModalDialog";
 import css from "./tools.module.css";

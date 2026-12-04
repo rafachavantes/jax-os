@@ -43,7 +43,7 @@ vi.mock("../../../server/settings", async (importOriginal) => {
   };
 });
 // The board render path is client code: give it the same stand-ins the component tests use.
-vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key, useLocale: () => "en-US" }));
+vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key, useLocale: () => "en-US" }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
 vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({}), useQuery: () => ({ data: undefined }) }));
 // The names reader is wrapped in a spy so "session-less rows never read the registry" is

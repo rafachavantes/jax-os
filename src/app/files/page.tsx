@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { Search, X } from "lucide-react";
 import { FileTree } from "@/components/files/FileTree";
 import { FileSearch } from "@/components/files/FileSearch";

@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import type { Filters, SortKey } from "@/lib/boardView";
 import type { KanbanIssue } from "@/server/collectors/linear";
 

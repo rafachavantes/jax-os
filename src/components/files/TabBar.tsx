@@ -1,7 +1,7 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useTranslations } from "use-intl";
 import { disambiguateTabLabels, tabKey, type Tab } from "@/lib/filesState";
 
 type Props = {
