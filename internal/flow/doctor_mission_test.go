@@ -199,6 +199,46 @@ func TestRunDoctorEnvModeFailure(t *testing.T) {
 	}
 }
 
+func TestRunDoctorAPIHealthRequiresSuccessStatusAndEnvelope(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		wantCode int
+		wantLine string
+	}{
+		{"http 500", http.StatusInternalServerError, `{"ok":false,"error":"boom"}`, 1, "api:reachable missing"},
+		{"http 200 ok false", http.StatusOK, `{"ok":false,"error":"degraded"}`, 1, "api:reachable missing"},
+		{"http 200 ok true", http.StatusOK, `{"ok":true,"data":{}}`, 0, "api:reachable ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/health" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			e, opts := doctorFixture(t)
+			e.APIBaseURL = server.URL
+			opts.Get = defaultGet
+			lines, code := RunDoctor(e, opts)
+			joined := strings.Join(lines, "\n")
+			if code != tc.wantCode {
+				t.Fatalf("code = %d, want %d\n%s", code, tc.wantCode, joined)
+			}
+			if !strings.Contains(joined, tc.wantLine) {
+				t.Fatalf("missing %q in:\n%s", tc.wantLine, joined)
+			}
+		})
+	}
+}
+
 func TestMissionSubcommands(t *testing.T) {
 	e, _, _ := testEnv(t)
 	var bodies []map[string]any

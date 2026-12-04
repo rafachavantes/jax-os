@@ -173,8 +173,9 @@ func RunDoctor(e *Env, opts *DoctorOptions) ([]string, int) {
 	add("env:present", state != core.EnvFileMissing, true, fmt.Sprintf("create $JAXOS_HOME/.env (state: %s)", state))
 	add("env:mode", state == core.EnvFileOK, true, fmt.Sprintf("chmod 0600 $JAXOS_HOME/.env (state: %s)", state))
 
-	_, _, apiErr := get(e.APIBaseURL + "/api/health")
-	add("api:reachable", apiErr == nil, true, "start jaxos (systemctl --user start jaxos)")
+	apiStatus, apiBody, apiErr := get(e.APIBaseURL + "/api/health")
+	apiOK := apiErr == nil && apiStatus >= 200 && apiStatus < 300 && apiBody != nil && apiBody["ok"] == true
+	add("api:reachable", apiOK, true, "start jaxos (systemctl --user start jaxos)")
 
 	lines := make([]string, 0, len(checks)+2)
 	requiredOK := true
