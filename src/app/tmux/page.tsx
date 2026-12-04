@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
-import { Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { fetchEnvelope, type Envelope, type TtydConfig } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";
 import type { Agent } from "@/types/mission";
@@ -117,7 +117,7 @@ export async function fetchTarget(
     const res = await apiFetch(`/api/tmux/target?${targetQueryString(selector, expected)}`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       cache: "no-store",
-    });
+    }, fetchImpl);
     if (!res.ok) return UNKNOWN_TARGET;
     return parseTargetResult(await res.json().catch(() => null));
   } catch {
@@ -226,6 +226,7 @@ function SessionsPageInner() {
   const [lifecycle, dispatchLifecycle] = useReducer(accessLifecycle, initial.lifecycle);
   const [control, dispatchControl] = useReducer(controlStateReducer, { mode: "ro", busy: false, error: null });
   const [mobilePane, setMobilePane] = useState<string | null>(null);
+  const [mountNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
 
   const focusRef = useRef<Focus | null>(null);
@@ -524,12 +525,16 @@ function SessionsPageInner() {
     router.push(sessionAccessHref(selector, "mosaic"));
   }
 
-  const mission: Mission = buildMission(projects.data, hub.data, undefined, Date.now());
+  const dataStamp = Math.max(projects.dataUpdatedAt, hub.dataUpdatedAt) || mountNow;
+  const mission: Mission | null = useMemo(
+    () => (view === "detail" ? null : buildMission(projects.data, hub.data, undefined, dataStamp)),
+    [projects.data, hub.data, dataStamp, view],
+  );
   const readiness = pillReadinessOf(projects.data, hub.data);
   const panesTailData = panesTail.data?.ok ? panesTail.data.data : null;
   const sessions = agents.data?.ok ? agents.data.data : null;
   const ttyd = config.data?.ok ? config.data.data : null;
-  const mobileTarget = findMobilePane(mission.model.cards, mobilePane);
+  const mobileTarget = mission ? findMobilePane(mission.model.cards, mobilePane) : null;
 
   useEffect(() => {
     if (mobilePane && !mobileTarget) setMobilePane(null);
@@ -601,7 +606,7 @@ function SessionsPageInner() {
     <div className="flex h-full flex-col gap-4 overflow-y-auto jax-scroll [animation:jax-rise_.4s_ease]">
       <h1 className="sr-only">{tTitle("sessions")}</h1>
       <Mosaic
-        readiness={readiness} cards={mission.model.cards} panesTail={panesTailData}
+        readiness={readiness} cards={mission?.model.cards ?? []} panesTail={panesTailData}
         busy={busy} onAction={async (url, body) => { setBusy(true); await postWorkflowAction(url, body); setBusy(false); }}
         onOpenDetail={openCard} onOpenMobile={setMobilePane}
       />

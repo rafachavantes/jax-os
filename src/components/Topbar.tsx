@@ -4,7 +4,7 @@ import { PanelLeft } from "lucide-react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "use-intl";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { navItemFor } from "@/lib/nav";
 import type { SidebarMode } from "@/lib/nav";
 import { useMission } from "@/lib/useMission";
@@ -110,10 +110,18 @@ export function Topbar({
   const payload = subscriptions.data?.ok ? subscriptions.data.data : undefined;
   const shownProviders = PROVIDERS.filter((p) => meterShown(payload?.[p.key]));
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [mountNow] = useState(() => Date.now());
+  const dataStamp = Math.max(projects.dataUpdatedAt, hub.dataUpdatedAt) || mountNow;
 
-  const mission = buildMission(projects.data, hub.data, undefined, Date.now());
+  const mission = useMemo(
+    () => buildMission(projects.data, hub.data, undefined, dataStamp),
+    [projects.data, hub.data, dataStamp],
+  );
   const liveCount = liveSourceCount(projects.data?.ok, hub.data?.ok, mission.model.tmuxSource, mission.model.codexSource);
-  const summary = summarizeBuckets(pillReadinessOf(projects.data, hub.data), boardCards(mission.model.cards));
+  const summary = useMemo(
+    () => summarizeBuckets(pillReadinessOf(projects.data, hub.data), boardCards(mission.model.cards)),
+    [projects.data, hub.data, mission],
+  );
 
   return (
     <header className="flex h-[66px] flex-none items-center gap-4 border-b border-line bg-surface px-4 md:px-6">

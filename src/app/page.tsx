@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "use-intl";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useMission } from "@/lib/useMission";
@@ -9,7 +9,7 @@ import { useCockpitSnapshot } from "@/lib/cockpitPrefsQuery";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 import { fetchEnvelope } from "@/lib/api";
 import { boardCards, boardShowsKey, buildMission, buildTicker, summarizeBuckets, toggleFilter } from "@/lib/mission";
-import type { MissionBucket, MissionReadiness } from "@/lib/mission";
+import type { Mission, MissionBucket, MissionReadiness } from "@/lib/mission";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { ProjectsColumn } from "@/components/mission/ProjectsColumn";
@@ -142,6 +142,9 @@ function HomeCockpit() {
   const worktrees = useMission<Record<string, WorktreeResult>>("worktrees", 60_000);
   const [filter, setFilter] = useState<MissionBucket | null>(null);
   const [expandedDir, setExpandedDir] = useState<string | null>(null);
+  // Stable time anchor: mission models refresh when a query delivers new data,
+  // never on every hover/keystroke re-render.
+  const [mountNow] = useState(() => Date.now());
 
   // Persist UI state only after the snapshot initialization; restore the saved scroll ONCE after
   // Home's project content is ready (later polls never force it back).
@@ -197,7 +200,10 @@ function HomeCockpit() {
   const preferencesUnavailable = cockpit.isError && cockpitSnapshot === null;
   const prScope = cockpitSnapshot?.prScope ?? "mine";
   const prs = useMission<Record<string, PrResult>>("prs", 60_000, cockpitSnapshot !== null, `scope=${prScope}`);
-  const prsEnvelope = preferencesUnavailable ? { ok: false as const, error: "preferences unavailable" } : prs.data;
+  const prsEnvelope = useMemo(
+    () => (preferencesUnavailable ? { ok: false as const, error: "preferences unavailable" } : prs.data),
+    [preferencesUnavailable, prs.data],
+  );
 
   // enhancement overlay: counts failure hides quietly (spec carve-out) — the kanban page raises
   // the visible warning for the same Linear outage.
@@ -215,9 +221,14 @@ function HomeCockpit() {
   const { data: settings } = useGeneralSettings();
   const githubEnabled = settings?.ok === true && settings.data.integrations ? settings.data.integrations.github : true;
 
-  const nowMs = Date.now();
+  const dataStamp = Math.max(
+    projects.dataUpdatedAt, hub.dataUpdatedAt, prs.dataUpdatedAt, worktrees.dataUpdatedAt,
+  ) || mountNow;
   // F2: worktrees is a TRAILING argument (after nowMs), never inserted before it.
-  const mission = buildMission(projects.data, hub.data, prsEnvelope, nowMs, worktrees.data, githubEnabled);
+  const mission: Mission = useMemo(
+    () => buildMission(projects.data, hub.data, prsEnvelope, dataStamp, worktrees.data, githubEnabled),
+    [projects.data, hub.data, prsEnvelope, dataStamp, worktrees.data, githubEnabled],
+  );
   // Restore the saved #main-content offset ONCE, only when the real board is committed: both
   // projects and hub succeeded and readiness is no longer loading. At most three animation frames
   // wait for the rendered range; a genuinely shorter board clamps once, a later poll never resets.
@@ -248,13 +259,16 @@ function HomeCockpit() {
     frame = requestAnimationFrame(settle);
     return () => { if (!restoredRef.current) cancelAnimationFrame(frame); };
   }, [boardReady]);
-  const ticker = buildTicker(
+  const ticker = useMemo(() => buildTicker(
     mission.model.cards,
     Array.isArray(activity.data?.data) ? activity.data.data : [],
     prsEnvelope && prsEnvelope.ok ? prsEnvelope.data : {},
-    nowMs,
+    dataStamp,
+  ), [mission, activity.data, prsEnvelope, dataStamp]);
+  const summary = useMemo(
+    () => summarizeBuckets(mission.readiness, boardCards(mission.model.cards)),
+    [mission],
   );
-  const summary = summarizeBuckets(mission.readiness, boardCards(mission.model.cards));
   // F3: worktrees is deliberately OUT of this array (spec §7 quiet-failure exception).
   const staleSource = [projects, hub, activity, counts, cockpitSnapshot !== null ? prs : undefined].find((q) => q?.isError);
   const lastGood = staleSource && staleSource.dataUpdatedAt > 0 ? staleSource.dataUpdatedAt : undefined;
