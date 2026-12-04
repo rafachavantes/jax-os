@@ -44,7 +44,39 @@ func (o *options) gitMetadataPath(canonical string, argv []string, step string) 
 	if !filepath.IsAbs(found) {
 		found = filepath.Join(canonical, found)
 	}
-	return resolvePath(found)
+	resolved, err := resolvePath(found)
+	if err != nil {
+		return "", &refusal{code: "path-outside-allowlist"}
+	}
+	return resolved, nil
+}
+
+func (o *options) canonicalAllowlistRoot() string {
+	if evalRoot, err := filepath.EvalSymlinks(o.allowlistRoot); err == nil {
+		return evalRoot
+	}
+	return o.allowlistRoot
+}
+
+func (o *options) validateGitCommonDir(canonical string) (string, error) {
+	root := o.canonicalAllowlistRoot()
+	common, err := o.gitMetadataPath(canonical,
+		[]string{"git", "rev-parse", "--git-common-dir"}, "git rev-parse --git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if !containsPath(common, root) {
+		return "", &refusal{code: "path-outside-allowlist"}
+	}
+	gitDir, err := o.gitMetadataPath(canonical,
+		[]string{"git", "rev-parse", "--git-dir"}, "git rev-parse --git-dir")
+	if err != nil {
+		return "", err
+	}
+	if !containsPath(gitDir, root) {
+		return "", &refusal{code: "path-outside-allowlist"}
+	}
+	return common, nil
 }
 
 func (o *options) validateAdoptionPaths(canonical string) error {
@@ -89,14 +121,11 @@ func (o *options) resolveDest(canonical, relative string) (string, error) {
 }
 
 func (o *options) excludeDestination(canonical string) (string, string, error) {
-	common, err := o.gitMetadataPath(canonical,
-		[]string{"git", "rev-parse", "--git-common-dir"}, "git rev-parse --git-common-dir")
+	common, err := o.validateGitCommonDir(canonical)
 	if err != nil {
 		return "", "", err
 	}
-	if !containsPath(common, o.allowlistRoot) {
-		return "", "", &refusal{code: "path-outside-allowlist"}
-	}
+	root := o.canonicalAllowlistRoot()
 	expected := filepath.Join(common, "info", "exclude")
 	if isSymlink(expected) || isSymlink(filepath.Dir(expected)) {
 		return "", "", &refusal{code: "path-outside-allowlist"}
@@ -106,10 +135,10 @@ func (o *options) excludeDestination(canonical string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if exclude != expected || !containsPath(exclude, common) || !containsPath(exclude, o.allowlistRoot) {
+	if exclude != expected || !containsPath(exclude, common) || !containsPath(exclude, root) {
 		return "", "", &refusal{code: "path-outside-allowlist"}
 	}
-	if !containsPath(filepath.Dir(exclude), common) || !containsPath(filepath.Dir(exclude), o.allowlistRoot) {
+	if !containsPath(filepath.Dir(exclude), common) || !containsPath(filepath.Dir(exclude), root) {
 		return "", "", &refusal{code: "path-outside-allowlist"}
 	}
 	return common, exclude, nil

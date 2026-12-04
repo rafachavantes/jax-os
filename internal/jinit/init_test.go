@@ -355,6 +355,67 @@ func TestLinkedWorktreeAdoptsSharedMetadata(t *testing.T) {
 	}
 }
 
+func snapshotTree(t *testing.T, root string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			files[rel+"/"] = nil
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[rel] = raw
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestOutOfAllowlistUnbornSeparateGitDirRefused(t *testing.T) {
+	setupGitIdentity(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	target := filepath.Join(root, "unborn")
+	externalGit := filepath.Join(outside, "external.git")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, target, "init", "-b", "main", "--separate-git-dir", externalGit)
+	before := snapshotTree(t, externalGit)
+
+	result := runInit(t, Options{AllowlistRoot: root}, argsFor(target, "Unborn", "--hooks", "preserve")...)
+	if result.code != 2 || result.body["refused"] != "path-outside-allowlist" {
+		t.Fatalf("result = %d %v %s", result.code, result.body["refused"], result.stderr)
+	}
+	after := snapshotTree(t, externalGit)
+	if len(before) != len(after) {
+		t.Fatalf("external git dir mutated: before=%d entries, after=%d entries", len(before), len(after))
+	}
+	for rel, want := range before {
+		got, ok := after[rel]
+		if !ok || !bytes.Equal(got, want) {
+			t.Fatalf("external git dir entry %s changed", rel)
+		}
+	}
+	for _, rel := range []string{".gitignore", ".local", ".jax-os", "CLAUDE.md"} {
+		if _, err := os.Stat(filepath.Join(target, rel)); !os.IsNotExist(err) {
+			t.Fatalf("target mutated with %s", rel)
+		}
+	}
+}
+
 func TestOutOfAllowlistGitCommonDirRefused(t *testing.T) {
 	setupGitIdentity(t)
 	root := t.TempDir()

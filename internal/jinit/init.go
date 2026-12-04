@@ -132,6 +132,9 @@ func (o *options) execute(p *parsed, st *state, pathStr, canonical *string) erro
 	adopted := false
 	origin := ""
 	if !repoPending && class == "C" {
+		if _, err := o.validateGitCommonDir(resolved); err != nil {
+			return err
+		}
 		adopted, err = o.probeRef(resolved, "HEAD")
 		if err != nil {
 			return err
