@@ -56,36 +56,57 @@ func checkNoKnownReference(roots Roots, target string) error {
 		filepath.Join(roots.OpenCodeDir, "skills"),
 		filepath.Join(roots.OpenCodeDir, "plugin"),
 	}
-	for _, base := range known {
-		info, err := os.Stat(base)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		entries, err := os.ReadDir(base)
+	seen := 0
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			continue
+			return configedit.Refuse("inventory-permissions")
 		}
-		if len(entries) > ownershipWalkCap {
-			return configedit.Refuse("inventory-too-large")
-		}
-		names := make([]string, 0, len(entries))
 		for _, entry := range entries {
-			names = append(names, entry.Name())
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			child := filepath.Join(base, name)
+			seen++
+			if seen > ownershipWalkCap {
+				return configedit.Refuse("inventory-too-large")
+			}
+			child := filepath.Join(dir, entry.Name())
 			if child == target {
 				continue
 			}
 			info, err := os.Lstat(child)
-			if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			if err != nil {
+				return configedit.Refuse("inventory-permissions")
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				resolved, err := filepath.EvalSymlinks(child)
+				if err != nil {
+					continue
+				}
+				if resolved == real || strings.HasPrefix(resolved, real+string(filepath.Separator)) {
+					return configedit.Refuse("inventory-shared-origin")
+				}
 				continue
 			}
-			childReal, err := filepath.EvalSymlinks(child)
-			if err == nil && childReal == real {
-				return configedit.Refuse("inventory-shared-origin")
+			if info.IsDir() {
+				if err := walk(child); err != nil {
+					return err
+				}
 			}
+		}
+		return nil
+	}
+	for _, base := range known {
+		info, err := os.Stat(base)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return configedit.Refuse("inventory-permissions")
+		}
+		if !info.IsDir() {
+			return configedit.Refuse("inventory-permissions")
+		}
+		if err := walk(base); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -98,7 +98,7 @@ type Bucket struct {
 // Data is the full inventory snapshot.
 type Data struct {
 	Executors map[string]Bucket `json:"executors"`
-	Recovery  []Recovery        `json:"recovery,omitempty"`
+	Recovery  []Recovery        `json:"recovery"`
 }
 
 // RevisionPair is one settings/sources revision pair.
