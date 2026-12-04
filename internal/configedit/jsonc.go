@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -724,7 +723,7 @@ func FormatError(err error) string {
 	}
 	var refusal *RefusalError
 	if errors.As(err, &refusal) {
-		return fmt.Sprintf("%s", refusal.Code)
+		return refusal.Code
 	}
 	return err.Error()
 }

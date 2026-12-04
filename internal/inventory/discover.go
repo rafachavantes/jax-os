@@ -115,13 +115,6 @@ func itemID(executor Executor, kind Kind, registration string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func caps(pairs map[string]Capability) map[string]Capability {
-	if pairs == nil {
-		pairs = map[string]Capability{}
-	}
-	return pairs
-}
-
 func frontmatterDescription(text *string) string {
 	if text == nil {
 		return ""

@@ -267,9 +267,10 @@ func readAuthFile(path string) (string, map[string]authEntry) {
 			continue
 		}
 		kind, _ := row["type"].(string)
-		if kind == "oauth" {
+		switch kind {
+		case "oauth":
 			entries[cid] = authEntry{kind: "oauth"}
-		} else if kind == "api" {
+		case "api":
 			if key, ok := row["key"].(string); ok && key != "" {
 				entries[cid] = authEntry{kind: "api-key", key: key}
 			}

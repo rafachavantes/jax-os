@@ -469,8 +469,6 @@ func sameStringSet(a, b []string) bool {
 	return true
 }
 
-func stringSetFromAny(value any) map[string]bool { return stringSet(value) }
-
 func (p *projectState) projectProvider(intent Intent, settings *AgentSettings, authEntries map[string]authEntry) ([]string, map[string]any, error) {
 	kind := intent.Kind
 	connection := ""
@@ -1114,8 +1112,8 @@ func Apply(paths Paths, intent Intent, expected EditorRevision, operationID stri
 	publishSettings := intent.Kind == "save-settings" || settings != nil
 	var settingsRaw []byte
 	var revision string
-	documentReviewers := Reviewers{}
-	documentBuilders := Builders{}
+	var documentReviewers Reviewers
+	var documentBuilders Builders
 	if publishSettings {
 		if intent.Kind == "save-settings" {
 			documentReviewers = *intent.Reviewers

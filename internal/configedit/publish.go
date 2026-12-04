@@ -38,14 +38,14 @@ func ReadFileCapped(path string, cap int64, prefix string) ([]byte, error) {
 	if err := unix.Fstat(fd, &opened); err != nil || opened.Mode&unix.S_IFMT != unix.S_IFREG {
 		return nil, Refuse(prefix + "-permissions")
 	}
-	raw, err := readAllCap(fd, cap)
+	raw, err := readAllCap(fd, cap, prefix)
 	if err != nil {
 		return nil, err
 	}
 	return raw, nil
 }
 
-func readAllCap(fd int, cap int64) ([]byte, error) {
+func readAllCap(fd int, cap int64, prefix string) ([]byte, error) {
 	buf := make([]byte, 0, 4096)
 	tmp := make([]byte, 32*1024)
 	var total int64
@@ -54,7 +54,7 @@ func readAllCap(fd int, cap int64) ([]byte, error) {
 		if n > 0 {
 			total += int64(n)
 			if total > cap {
-				return nil, Refuse("agent-settings-too-large")
+				return nil, Refuse(prefix + "-too-large")
 			}
 			buf = append(buf, tmp[:n]...)
 		}
@@ -127,7 +127,7 @@ func backupFile(parentFD int, leaf, artifactID string, cap int64) error {
 		return Refuse("agent-settings-permissions")
 	}
 	defer func() { _ = unix.Close(fd) }()
-	raw, err := readAllCap(fd, cap)
+	raw, err := readAllCap(fd, cap, "agent-settings")
 	if err != nil {
 		return err
 	}

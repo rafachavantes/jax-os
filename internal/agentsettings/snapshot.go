@@ -47,9 +47,10 @@ func loadAuthOrdered(path string) (string, []string, map[string]authEntry) {
 		order = append(order, entry.Key)
 		row := objectMap(configedit.OrderedToMap(entry.Value))
 		kind, _ := row["type"].(string)
-		if kind == "oauth" {
+		switch kind {
+		case "oauth":
 			entries[entry.Key] = authEntry{kind: "oauth"}
-		} else if kind == "api" {
+		case "api":
 			if key, ok := row["key"].(string); ok && key != "" {
 				entries[entry.Key] = authEntry{kind: "api-key", key: key}
 			}
@@ -268,10 +269,6 @@ func SnapshotOf(paths Paths, lookupEnv func(string) (string, bool)) (*Snapshot, 
 	}
 	authStatus, authOrder, authEntries := loadAuthOrdered(paths.Auth)
 	env := map[string]string{}
-	if lookupEnv != nil {
-		// only the keys referenced by api-key env refs are ever inspected;
-		// callers can pass the core env snapshot getter below.
-	}
 	disabled, enabled := providerVisibility(set)
 	found := map[string]*foundConnection{}
 	order := []string{}
@@ -480,7 +477,7 @@ func dtoURL(native map[string]any) (*string, bool) {
 	if !ok {
 		return nil, false
 	}
-	unsafe := ValidateBaseURL(raw) == false
+	unsafe := !ValidateBaseURL(raw)
 	value := raw
 	return &value, unsafe
 }

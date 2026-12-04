@@ -50,15 +50,6 @@ func unavailable(reason string) Capability {
 	return Capability{Available: false, Reason: &reason}
 }
 
-func capReason(value any) string {
-	obj, ok := value.(map[string]any)
-	if !ok {
-		return ""
-	}
-	text, _ := obj["reason"].(string)
-	return text
-}
-
 // ItemOperation is the reload-recovery binding on an item.
 type ItemOperation struct {
 	OperationID string  `json:"operationId"`

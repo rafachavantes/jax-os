@@ -27,7 +27,7 @@ func TestClaimLockRejectsSymlinkAndContention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.Close()
+	defer func() { _ = first.Close() }()
 	if _, err := ClaimLock(lock); err == nil {
 		t.Fatal("expected contention refusal")
 	} else if code, _ := CodeOf(err); code != "agent-settings-permissions" {

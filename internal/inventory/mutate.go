@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -563,7 +562,7 @@ func claudeSkillText(rootText *string, doc map[string]any, item Item, change Cha
 }
 
 func disableRestorationFrom(value map[string]any, name string) any {
-	permission, ok := value["permission"]
+	permission, _ := value["permission"]
 	if text, ok := permission.(string); ok {
 		return map[string]any{"container": "root-scalar", "prior": text}
 	}
@@ -571,7 +570,7 @@ func disableRestorationFrom(value map[string]any, name string) any {
 	if !ok {
 		return map[string]any{"selector": name, "prior": nil, "priorPresent": false}
 	}
-	policy, ok := permissionMap["skill"]
+	policy, _ := permissionMap["skill"]
 	if text, ok := policy.(string); ok {
 		return map[string]any{"container": "skill-scalar", "prior": text}
 	}
@@ -606,7 +605,7 @@ func orderedPermissionMap(value map[string]any) []string {
 }
 
 func opencodeDenyEdits(value map[string]any, name string) ([]configedit.JSONEdit, error) {
-	permission, ok := value["permission"]
+	permission, _ := value["permission"]
 	if text, ok := permission.(string); ok {
 		return []configedit.JSONEdit{{Path: []string{"permission"}, Value: configedit.Object{
 			{Key: "*", Value: text}, {Key: "skill", Value: configedit.Object{{Key: name, Value: "deny"}}},
@@ -990,11 +989,6 @@ func removeRegistrationLink(roots Roots, item Item, expectedRevision string) (ma
 	}
 	_ = unix.Fsync(parentFD)
 	return map[string]any{"effect": "applied", "recovery": nil, "requiresNewSession": false}, nil
-}
-
-func isHex(value string) bool {
-	decoded, err := hex.DecodeString(value)
-	return err == nil && len(decoded) == 32
 }
 
 // Revision reads the current revision without eligibility checks.
