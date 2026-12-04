@@ -91,7 +91,7 @@ func pendingQuestionFor(ctx context.Context, reader *DbReader, ref PaneRef, proj
 	}
 	parsed := map[string]any{}
 	if payload.Valid {
-		parsed = parseStoredPayload(payload.String)
+		parsed = core.ProjectPayload("question", parseStoredPayload(payload.String))
 	}
 	return &PendingQuestion{EventID: eventID, Pane: ref.Pane, TmuxIncarnation: ref.TmuxIncarnation, Payload: parsed}, nil
 }

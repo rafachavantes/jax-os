@@ -240,3 +240,44 @@ func TestSessionSplitCrossProjectBinding(t *testing.T) {
 		t.Fatalf("bound foreign run must not create an unlinked split in the destination")
 	}
 }
+
+func TestPendingQuestionProjectsLocalOnlyFields(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	session := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	insertRawEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), &session, map[string]any{
+		"tool_use_id": "tu-secret",
+		"tmux_target": "$1:@1.%1",
+		"questions":   []any{map[string]any{"question": "Ship?"}},
+		"delivery":    "pending",
+	})
+	data, err := GetHubData(testCtx(), h.Reader(), testLive("%1", "10:20"), nil, nil, now.UnixMilli(), true, nil, nil, false, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := data.ByProject["p1"]
+	if proj.PendingQuestion == nil {
+		t.Fatalf("expected project-level pendingQuestion")
+	}
+	if len(proj.Panes) != 1 || proj.Panes[0].PendingQuestion == nil {
+		t.Fatalf("expected pane-level pendingQuestion, got %+v", proj.Panes)
+	}
+	for label, pq := range map[string]*PendingQuestion{
+		"project": proj.PendingQuestion,
+		"pane":    proj.Panes[0].PendingQuestion,
+	} {
+		if _, leaked := pq.Payload["tool_use_id"]; leaked {
+			t.Fatalf("%s pendingQuestion leaked tool_use_id: %+v", label, pq.Payload)
+		}
+		if _, leaked := pq.Payload["tmux_target"]; leaked {
+			t.Fatalf("%s pendingQuestion leaked tmux_target: %+v", label, pq.Payload)
+		}
+		if _, ok := pq.Payload["questions"]; !ok {
+			t.Fatalf("%s pendingQuestion dropped questions field: %+v", label, pq.Payload)
+		}
+	}
+}
