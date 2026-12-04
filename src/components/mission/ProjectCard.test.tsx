@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const harness = vi.hoisted(() => ({
   githubEnabled: true,
+  ttydEnabled: true,
   settingsMode: "loaded" as "loaded" | "loading" | "error",
 }));
 
@@ -29,7 +30,7 @@ vi.mock("@tanstack/react-query", () => ({
         ? { data: undefined }
         : harness.settingsMode === "error"
           ? { data: { ok: false, error: "x" } }
-          : { data: { ok: true, data: { integrations: { github: harness.githubEnabled } } } }
+          : { data: { ok: true, data: { integrations: { github: harness.githubEnabled, ttyd: harness.ttydEnabled } } } }
       : { data: undefined },
 }));
 
@@ -42,6 +43,7 @@ import { LIMITS } from "@/lib/workflow";
 
 beforeEach(() => {
   harness.githubEnabled = true;
+  harness.ttydEnabled = true;
   harness.settingsMode = "loaded";
 });
 
@@ -129,6 +131,32 @@ describe("ProjectCard — transport-aware session rows", () => {
     const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: PANE_ROW }));
     expect(html).toContain('href="/tmux?kind=card');
     expect(html).toContain("expanded.openInTmux");
+  });
+
+  it("hides the expanded tmux action and the unavailable slot when ttyd is disabled", () => {
+    harness.ttydEnabled = false;
+    try {
+      const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: PANE_ROW }));
+      expect(html).not.toContain("expanded.openInTmux");
+      expect(html).not.toContain("expanded.openUnavailable");
+      expect(html).not.toContain('href="/tmux');
+    } finally {
+      harness.ttydEnabled = true;
+    }
+  });
+
+  it("shows the bare-capsule openUnavailable slot only while ttyd is enabled", () => {
+    const card = { ...base, headline: "needs-you" as const, sessions: [{ transport: "tmux" as const, session: "s", panes: [tmuxApprovePane({ capsuleStatus: "blocked" as const })] }] };
+    const enabled = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card }));
+    expect(enabled).toContain("expanded.openUnavailable");
+    harness.ttydEnabled = false;
+    try {
+      const disabled = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card }));
+      expect(disabled).not.toContain("expanded.openUnavailable");
+      expect(disabled).not.toContain("expanded.openInTmux");
+    } finally {
+      harness.ttydEnabled = true;
+    }
   });
 
   it("a pane-less Codex row is visible and has no tmux action", () => {

@@ -10,7 +10,12 @@ import { SourceWarning } from "./SourceWarning";
 import { actionEventId, bareCapsuleStatus, CancelDialog, pendingUiAction, PendingActionButtons } from "./ProjectCard";
 import { useState } from "react";
 
-type Props = { mission: Mission; onExpand: (dir: string) => void };
+type Props = {
+  mission: Mission;
+  onExpand: (dir: string) => void;
+  // Fail-open default: only an explicit integrations.ttyd === false removes tmux links.
+  ttydEnabled?: boolean;
+};
 
 // M3b: the row's own live tmux pane AND the event it names, with its proven harness identity, is
 // the ONLY terminal target — never a display session string, never a superseded/foreign event on a
@@ -149,7 +154,7 @@ function StuckRowActions({ card }: { card: MissionCard }) {
   );
 }
 
-function InboxLine({ row, card, onExpand }: { row: InboxRow; card: MissionCard | undefined; onExpand: (key: string) => void }) {
+function InboxLine({ row, card, onExpand, ttydEnabled }: { row: InboxRow; card: MissionCard | undefined; onExpand: (key: string) => void; ttydEnabled: boolean }) {
   const t = useTranslations("mission.inbox");
   const tMission = useTranslations("mission");
   const accessHref = inboxAccessHref(card, row);
@@ -174,7 +179,7 @@ function InboxLine({ row, card, onExpand }: { row: InboxRow; card: MissionCard |
         <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
           <RowIcon kind="question" /><span className="truncate font-semibold text-ink">{row.name}</span>
           <span className="text-body-ink">{t(status === "blocked" ? "blocked" : "needsInput")}</span>
-          {accessHref ? (
+          {!ttydEnabled ? null : accessHref ? (
             <Link href={accessHref} className="ml-auto flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">{t("openTmux")}</Link>
           ) : (
             // No proven exact owner: plain navigation to the sessions page, never a target claim.
@@ -190,7 +195,7 @@ function InboxLine({ row, card, onExpand }: { row: InboxRow; card: MissionCard |
         <span className="truncate text-body-ink">&ldquo;{row.question}&rdquo;</span>
         {card ? <QuestionRowActions card={card} eventId={row.eventId} onExpand={onExpand} /> : null}
         <span className="ml-auto flex-none font-mono text-[11px] text-muted">{row.pane}</span>
-        {accessHref ? (
+        {!ttydEnabled ? null : accessHref ? (
           <Link href={accessHref} className="flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">
             {t("openTmux")}
           </Link>
@@ -223,7 +228,7 @@ function InboxLine({ row, card, onExpand }: { row: InboxRow; card: MissionCard |
           <span className="flex-none whitespace-nowrap text-body-ink">{t(row.status === "blocked" ? "blocked" : "needsInput")}</span>
           {respond}
           <span className="ml-auto flex-none font-mono text-[11px] text-muted">{row.pane}</span>
-          {accessHref ? (
+          {!ttydEnabled ? null : accessHref ? (
             <Link href={accessHref} className="flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">
               {t("openTmux")}
             </Link>
@@ -268,7 +273,7 @@ function inboxRowKey(row: InboxRow): string {
 
 const PREVIEW_CAP = 3;
 
-export function InboxStrip({ mission, onExpand }: Props) {
+export function InboxStrip({ mission, onExpand, ttydEnabled = true }: Props) {
   const t = useTranslations("mission.inbox");
   const tSource = useTranslations("mission.source");
   const { readiness, model } = mission;
@@ -333,7 +338,7 @@ export function InboxStrip({ mission, onExpand }: Props) {
             // comment sits before the map call rather than inside its returned JSX, since a JSX
             // comment can't be a bare sibling next to <InboxLine> inside a parenthesized (not
             // fragment-wrapped) arrow body (cold review Finding 4).
-            shownInbox.map((row) => <InboxLine key={inboxRowKey(row)} row={row} card={cardsByDir.get(row.dir)} onExpand={onExpand} />)
+            shownInbox.map((row) => <InboxLine key={inboxRowKey(row)} row={row} card={cardsByDir.get(row.dir)} onExpand={onExpand} ttydEnabled={ttydEnabled} />)
           }
           {model.inbox.length > PREVIEW_CAP ? (
             <button type="button" className="self-start text-[11px] font-semibold text-body-ink underline" onClick={() => setShowAll((s) => !s)}>

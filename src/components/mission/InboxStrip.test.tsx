@@ -79,6 +79,25 @@ describe("InboxStrip — transport-aware attention rows", () => {
     expect(html).toContain("openTmux");
   });
 
+  it("hides every tmux affordance when ttyd is disabled", () => {
+    const html = renderToStaticMarkup(createElement(InboxStrip, {
+      mission: missionOf([{ kind: "question", dir: "p1", name: "p1", pane: "%1", eventId: 1, question: "?" }]),
+      onExpand: () => {},
+      ttydEnabled: false,
+    }));
+    expect(html).not.toContain("openTmux");
+    expect(html).not.toContain('href="/tmux"');
+  });
+
+  it("keeps the generic sessions navigation when ttyd is enabled (default)", () => {
+    const html = renderToStaticMarkup(createElement(InboxStrip, {
+      mission: missionOf([{ kind: "question", dir: "p1", name: "p1", pane: "%1", eventId: 1, question: "?" }]),
+      onExpand: () => {},
+    }));
+    expect(html).toContain('href="/tmux"');
+    expect(html).toContain("openTmux");
+  });
+
   it("an attention row without a proven live owner keeps only the generic sessions navigation", () => {
     const html = renderToStaticMarkup(createElement(InboxStrip, {
       mission: missionOf([

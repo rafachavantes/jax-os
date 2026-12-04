@@ -19,7 +19,10 @@ export function NavList({
 }) {
   const pathname = usePathname();
   const { data: settings } = useGeneralSettings();
-  const linearEnabled = settings?.ok === true && settings.data.integrations.linear === true;
+  const linearEnabled = settings?.ok === true && settings.data?.integrations?.linear === true;
+  // Fail-open: only an explicit integrations.ttyd === false hides the terminal nav, so a
+  // partial mock or a transient settings error never makes /tmux flicker away.
+  const ttydEnabled = settings?.ok ? settings.data?.integrations?.ttyd !== false : true;
   const t = useTranslations("nav");
   const tShell = useTranslations("shell");
   const tFiles = useTranslations("files");
@@ -45,7 +48,7 @@ export function NavList({
   if (mode === "collapsed") {
     return (
       <nav className="flex flex-1 flex-col gap-[3px]">
-        {NAV_ITEMS.filter((item) => !item.hidden && (item.key !== "kanban" || linearEnabled)).map((item) => {
+        {NAV_ITEMS.filter((item) => !item.hidden && (item.key !== "kanban" || linearEnabled) && (item.key !== "sessions" || ttydEnabled)).map((item) => {
           const active = pathname === item.href;
           const Icon = item.icon;
           return (
@@ -74,7 +77,7 @@ export function NavList({
       <span className="px-2.5 pb-1.5 pt-3 text-[10px] font-bold uppercase tracking-[.14em] text-muted">
         {tShell("cockpit")}
       </span>
-      {NAV_ITEMS.filter((item) => !item.hidden && (item.key !== "kanban" || linearEnabled)).map((item) => {
+      {NAV_ITEMS.filter((item) => !item.hidden && (item.key !== "kanban" || linearEnabled) && (item.key !== "sessions" || ttydEnabled)).map((item) => {
         const active = pathname === item.href;
         const Icon = item.icon;
         return (
