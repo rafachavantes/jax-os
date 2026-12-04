@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,18 +17,25 @@ import (
 )
 
 type workflowHostRunner struct {
-	command  string
-	sendKeys [][]string
-	codex    [][]string
-	failKeys bool
+	command    string
+	sendKeys   [][]string
+	codex      [][]string
+	failKeys   bool
+	onSendKeys func(context.Context) error
+	onCodex    func(context.Context) error
 }
 
-func (r *workflowHostRunner) Run(_ context.Context, cmd host.Command) (host.CommandResult, error) {
+func (r *workflowHostRunner) Run(ctx context.Context, cmd host.Command) (host.CommandResult, error) {
 	if cmd.Name == "tmux" && len(cmd.Args) > 0 && cmd.Args[0] == "list-panes" {
 		return host.CommandResult{Stdout: fmt.Sprintf("%%1\t100\t200\t789\t0\t%s\tsess\ttitle\n", r.command)}, nil
 	}
 	if cmd.Name == "tmux" && len(cmd.Args) > 0 && cmd.Args[0] == "send-keys" {
 		r.sendKeys = append(r.sendKeys, cmd.Args)
+		if r.onSendKeys != nil {
+			if err := r.onSendKeys(ctx); err != nil {
+				return host.CommandResult{}, err
+			}
+		}
 		if r.failKeys {
 			return host.CommandResult{Stderr: "boom"}, errors.New("send failed")
 		}
@@ -35,6 +43,11 @@ func (r *workflowHostRunner) Run(_ context.Context, cmd host.Command) (host.Comm
 	}
 	if cmd.Name == "codex" {
 		r.codex = append(r.codex, cmd.Args)
+		if r.onCodex != nil {
+			if err := r.onCodex(ctx); err != nil {
+				return host.CommandResult{}, err
+			}
+		}
 		return host.CommandResult{}, nil
 	}
 	return host.CommandResult{}, nil
@@ -168,6 +181,84 @@ func TestWorkflowAnswerInjectionFailure(t *testing.T) {
 	if got := scanHTTP(t, env, "SELECT status FROM workflow_answer_claims WHERE source_event_id = ?", q.ID); got != "failed" {
 		t.Fatalf("claim status = %v", got)
 	}
+}
+
+func TestWorkflowAnswerCanceledContextFinalizesClaim(t *testing.T) {
+	t.Run("structured pane lock released on disconnect", func(t *testing.T) {
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		runner := &workflowHostRunner{command: "claude"}
+		runner.onSendKeys = func(ctx context.Context) error {
+			cancel()
+			return ctx.Err()
+		}
+		env := newTestEnv(t, func(opts *Options) { opts.Runner = runner })
+		q1 := insertHTTPQuestion(t, env, "tu-cancel-1")
+		req := request("POST", "/api/workflow/answer", fmt.Sprintf(`{"event_id":%d,"reply":"1: 1"}`, q1.ID)).WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		env.srv.Handler().ServeHTTP(rec, req)
+
+		if got := scanHTTP(t, env, "SELECT status FROM workflow_answer_claims WHERE source_event_id = ?", q1.ID); got != "failed" {
+			t.Fatalf("claim status = %v, want failed", got)
+		}
+		if got := scanHTTP(t, env,
+			"SELECT json_extract(m.payload, '$.outcome') FROM mutations m JOIN workflow_answer_claims c ON c.mutation_id = m.id WHERE c.source_event_id = ?",
+			q1.ID); got != "failed" {
+			t.Fatalf("mutation outcome = %v, want failed", got)
+		}
+
+		// Subsequent answer on the same pane must not be blocked by an injecting lock.
+		runner.onSendKeys = nil
+		q2 := insertHTTPQuestion(t, env, "tu-cancel-2")
+		data := dataOf(t, env.do(t, "POST", "/api/workflow/answer", fmt.Sprintf(`{"event_id":%d,"reply":"1: 2"}`, q2.ID), nil))
+		if data["kind"] != "structured" || data["tool_use_id"] != "tu-cancel-2" {
+			t.Fatalf("second answer data = %v", data)
+		}
+	})
+
+	t.Run("freeform session lock released on disconnect", func(t *testing.T) {
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		runner := &workflowHostRunner{}
+		runner.onCodex = func(context.Context) error {
+			cancel()
+			return nil
+		}
+		env := newTestEnv(t, func(opts *Options) { opts.Runner = runner })
+		sessionID := "0191f0aa-dddd-7000-8000-0000000000aa"
+		row1, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), core.IngressEvent{
+			Project: "proj", Role: "lead", Type: "turn-stopped", Source: "deterministic", Emitter: "codex-stop",
+			HarnessSession: strPtr(sessionID), Payload: map[string]any{"capsule_status": "done"},
+		}, true, true, env.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := request("POST", "/api/workflow/answer", fmt.Sprintf(`{"event_id":%d,"reply":"first"}`, row1.ID)).WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		env.srv.Handler().ServeHTTP(rec, req)
+
+		if got := scanHTTP(t, env, "SELECT status FROM workflow_answer_claims WHERE source_event_id = ?", row1.ID); got != "done" {
+			t.Fatalf("claim status = %v, want done", got)
+		}
+		if got := scanHTTP(t, env,
+			"SELECT json_extract(m.payload, '$.outcome') FROM mutations m JOIN workflow_answer_claims c ON c.mutation_id = m.id WHERE c.source_event_id = ?",
+			row1.ID); got != "done" {
+			t.Fatalf("mutation outcome = %v, want done", got)
+		}
+
+		runner.onCodex = nil
+		row2, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), core.IngressEvent{
+			Project: "proj", Role: "lead", Type: "turn-stopped", Source: "deterministic", Emitter: "codex-stop",
+			HarnessSession: strPtr(sessionID), Payload: map[string]any{"capsule_status": "done"},
+		}, true, true, env.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := dataOf(t, env.do(t, "POST", "/api/workflow/answer", fmt.Sprintf(`{"event_id":%d,"reply":"second"}`, row2.ID), nil))
+		if data["kind"] != "freeform" {
+			t.Fatalf("second answer data = %v", data)
+		}
+	})
 }
 
 func TestWorkflowCancel(t *testing.T) {

@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
@@ -93,8 +95,10 @@ func (s *Server) handleWorkflowAnswerPost(w http.ResponseWriter, r *http.Request
 		}
 		bounded = &message
 	}
-	if err := db.FinishAnswer(r.Context(), s.opts.DB.Writer(), claim, ok, bounded, s.opts.Now()); err != nil {
-		_, _ = db.FailAnswerFinalization(r.Context(), s.opts.DB.Writer(), claim, s.opts.Now())
+	finCtx, finCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer finCancel()
+	if err := db.FinishAnswer(finCtx, s.opts.DB.Writer(), claim, ok, bounded, s.opts.Now()); err != nil {
+		_, _ = db.FailAnswerFinalization(finCtx, s.opts.DB.Writer(), claim, s.opts.Now())
 		writeErr(w, http.StatusOK, db.AnswerFinalizationError)
 		return
 	}
