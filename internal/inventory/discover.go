@@ -96,6 +96,22 @@ func children(path string, keep func(string, os.FileInfo) bool) ([]string, error
 	return names, nil
 }
 
+func orderedKeys(ordered configedit.Object, key string) []string {
+	value, ok := configedit.ObjectGet(ordered, key)
+	if !ok {
+		return nil
+	}
+	obj, ok := value.(configedit.Object)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(obj))
+	for _, entry := range obj {
+		out = append(out, entry.Key)
+	}
+	return out
+}
+
 func newItem(executor Executor, kind Kind, registration, name string) Item {
 	return Item{
 		ID:           itemID(executor, kind, registration),
@@ -265,20 +281,30 @@ func boolMap(doc map[string]any, key string) (map[string]any, error) {
 
 func snapshotClaude(roots Roots) ([]Item, error) {
 	settingsPath := filepath.Join(roots.ClaudeDir, "settings.json")
-	doc, err := parseJSONFile(settingsPath)
+	settingsText, err := readText(settingsPath)
 	if err != nil {
 		return nil, err
+	}
+	doc, err := parseJSONText(settingsText)
+	if err != nil {
+		return nil, err
+	}
+	var ordered configedit.Object
+	if settingsText != nil {
+		ordered, _ = configedit.ParseJSONObjectOrdered(*settingsText, true)
 	}
 	items := []Item{}
 	enabled, err := boolMap(doc, "enabledPlugins")
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(enabled))
-	for key := range enabled {
-		keys = append(keys, key)
+	keys := orderedKeys(ordered, "enabledPlugins")
+	if keys == nil {
+		for key := range enabled {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
 	}
-	sort.Strings(keys)
 	for _, pluginID := range keys {
 		value, ok := enabled[pluginID].(bool)
 		if !ok {
@@ -302,11 +328,13 @@ func snapshotClaude(roots Roots) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	overrideNames := []string{}
-	for name := range overrides {
-		overrideNames = append(overrideNames, name)
+	overrideNames := orderedKeys(ordered, "skillOverrides")
+	if overrideNames == nil {
+		for name := range overrides {
+			overrideNames = append(overrideNames, name)
+		}
+		sort.Strings(overrideNames)
 	}
-	sort.Strings(overrideNames)
 	for _, name := range overrideNames {
 		value, ok := overrides[name].(string)
 		if !ok || !claudeOverride[value] {
@@ -514,9 +542,16 @@ func claudeCacheIndex(roots Roots) (map[string]cacheEntry, error) {
 
 func snapshotCodex(roots Roots) ([]Item, error) {
 	path := filepath.Join(roots.CodexDir, "config.toml")
-	doc, err := parseTOMLFile(path)
+	configText, err := readText(path)
 	if err != nil {
 		return nil, err
+	}
+	var doc map[string]any
+	if configText != nil {
+		doc, err = configedit.ParseCodexTOML(*configText)
+		if err != nil {
+			return nil, err
+		}
 	}
 	items := []Item{}
 	plugins, ok := doc["plugins"].(map[string]any)
@@ -524,10 +559,23 @@ func snapshotCodex(roots Roots) ([]Item, error) {
 		return nil, configedit.Refuse("inventory-format-unsupported")
 	}
 	pluginIDs := []string{}
-	for id := range plugins {
-		pluginIDs = append(pluginIDs, id)
+	seenPlugins := map[string]bool{}
+	if configText != nil {
+		for _, id := range configedit.CodexPluginIDs(*configText) {
+			if !seenPlugins[id] {
+				seenPlugins[id] = true
+				pluginIDs = append(pluginIDs, id)
+			}
+		}
 	}
-	sort.Strings(pluginIDs)
+	extraIDs := []string{}
+	for id := range plugins {
+		if !seenPlugins[id] {
+			extraIDs = append(extraIDs, id)
+		}
+	}
+	sort.Strings(extraIDs)
+	pluginIDs = append(pluginIDs, extraIDs...)
 	for _, id := range pluginIDs {
 		value, ok := plugins[id].(map[string]any)
 		if !ok {
@@ -690,20 +738,27 @@ func snapshotOpenCode(roots Roots) ([]Item, []string, error) {
 		return nil, nil, err
 	}
 	var doc map[string]any
+	var chosen *string
 	sourcePath := basePath
 	present := []string{}
 	if overlayText != nil {
 		doc, err = parseJSONText(overlayText)
+		chosen = overlayText
 		sourcePath = overlayPath
 		present = []string{"opencode.jsonc"}
 	} else if baseText != nil {
 		doc, err = parseJSONText(baseText)
+		chosen = baseText
 		present = []string{"opencode.json"}
 	} else {
 		doc = map[string]any{}
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	var ordered configedit.Object
+	if chosen != nil {
+		ordered, _ = configedit.ParseJSONObjectOrdered(*chosen, true)
 	}
 	items := []Item{}
 	if plugins, ok := doc["plugin"]; ok && plugins != nil {
@@ -740,10 +795,23 @@ func snapshotOpenCode(roots Roots) ([]Item, []string, error) {
 	if permission, ok := doc["permission"].(map[string]any); ok {
 		if policy, ok := permission["skill"].(map[string]any); ok {
 			names := []string{}
-			for name := range policy {
-				names = append(names, name)
+			if permissionOrdered, ok := configedit.ObjectGet(ordered, "permission"); ok {
+				if permissionObj, ok := permissionOrdered.(configedit.Object); ok {
+					if skillOrdered, ok := configedit.ObjectGet(permissionObj, "skill"); ok {
+						if skillObj, ok := skillOrdered.(configedit.Object); ok {
+							for _, entry := range skillObj {
+								names = append(names, entry.Key)
+							}
+						}
+					}
+				}
 			}
-			sort.Strings(names)
+			if names == nil {
+				for name := range policy {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+			}
 			for _, name := range names {
 				if name == "*" {
 					continue

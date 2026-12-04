@@ -572,3 +572,14 @@ func removeEmptySkillsTable(source string) string {
 	}
 	return source
 }
+
+// CodexPluginIDs returns plugin ids in source table order.
+func CodexPluginIDs(source string) []string {
+	ids := []string{}
+	for _, block := range tomlBlocks(source) {
+		if !block.array && len(block.segments) == 2 && block.segments[0] == "plugins" {
+			ids = append(ids, block.segments[1])
+		}
+	}
+	return ids
+}
