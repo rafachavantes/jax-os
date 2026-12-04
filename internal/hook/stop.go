@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
@@ -11,12 +12,20 @@ import (
 const messageTailMax = 2000
 
 var (
-	capsuleRe       = regexp.MustCompile(`^\[JAXFLOW: (done|needs_input|blocked|waiting ~?\d{1,3}[mh])\]`)
-	durationRe      = regexp.MustCompile(`waiting ~?(\d{1,3})([mh])`)
-	mergeQuestionRe = regexp.MustCompile(
-		"(?i:posso mergear|may i merge) `([A-Za-z0-9._/-]{1,200})`" +
-			"(?: \\(`([0-9a-f]{7,40})`\\))? (?:em|into) `([A-Za-z0-9._/-]{1,200})`[^\\n?]*\\?")
-	gitSHARe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	capsuleRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^\[JAXFLOW: (done|needs_input|blocked|waiting ~?\d{1,3}[mh])\]`)
+	})
+	durationRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`waiting ~?(\d{1,3})([mh])`)
+	})
+	mergeQuestionRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(
+			"(?i:posso mergear|may i merge) `([A-Za-z0-9._/-]{1,200})`" +
+				"(?: \\(`([0-9a-f]{7,40})`\\))? (?:em|into) `([A-Za-z0-9._/-]{1,200})`[^\\n?]*\\?")
+	})
+	gitSHARe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^[0-9a-f]{40}$`)
+	})
 )
 
 // classifyTurnStopped decides only the capsule rung; every other rung is the
@@ -31,14 +40,14 @@ func classifyTurnStopped(message any) (map[string]any, string) {
 		return map[string]any{}, "behavioral"
 	}
 	prefix := truncateRunes(stripped, 64)
-	match := capsuleRe.FindStringSubmatch(prefix)
+	match := capsuleRe().FindStringSubmatch(prefix)
 	if match == nil {
 		return map[string]any{"message_tail": tailRunes(stripped, messageTailMax)}, "behavioral"
 	}
 	tag := match[1]
 	var payload map[string]any
 	if strings.HasPrefix(tag, "waiting") {
-		duration := durationRe.FindStringSubmatch(tag)
+		duration := durationRe().FindStringSubmatch(tag)
 		if duration == nil {
 			return map[string]any{"message_tail": tailRunes(stripped, messageTailMax)}, "behavioral"
 		}
@@ -78,7 +87,7 @@ func stripLeadingSpaceAfter(text, tag string) string {
 }
 
 func findMergeQuestion(text string) (string, string, bool) {
-	matches := mergeQuestionRe.FindAllStringSubmatch(text, -1)
+	matches := mergeQuestionRe().FindAllStringSubmatch(text, -1)
 	if len(matches) == 0 {
 		return "", "", false
 	}
@@ -128,7 +137,7 @@ func mergeHeadSHA(branch, cwd string, run Runner) string {
 		return ""
 	}
 	sha := strings.TrimSpace(result.Stdout)
-	if !gitSHARe.MatchString(sha) {
+	if !gitSHARe().MatchString(sha) {
 		return ""
 	}
 	return sha

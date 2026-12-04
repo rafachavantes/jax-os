@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -244,22 +245,56 @@ func TestCompiledFastPathLatency(t *testing.T) {
 			args:  []string{"hook", "claude-toolused"},
 		},
 	}
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = devNull.Close() }()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			stdinFile := devNull
+			if tc.stdin != "" {
+				stdinPath := filepath.Join(t.TempDir(), "stdin.json")
+				if err := os.WriteFile(stdinPath, []byte(tc.stdin), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f, err := os.Open(stdinPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = f.Close() }()
+				stdinFile = f
+			}
 			measured := make([]time.Duration, 0, 20)
 			for i := 0; i < 20; i++ {
+				if tc.stdin != "" {
+					if _, err := stdinFile.Seek(0, io.SeekStart); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmd := exec.Command(bin, tc.args...)
+				cmd.Env = tc.env
+				cmd.Stdin = stdinFile
+				cmd.Stdout = devNull
+				cmd.Stderr = devNull
 				start := time.Now()
-				code, _, stderr := runBinary(t, bin, tc.env, tc.stdin, tc.args...)
+				err := cmd.Run()
 				measured = append(measured, time.Since(start))
-				if code != 0 {
-					t.Fatalf("exit = %d, stderr = %s", code, stderr)
+				if err != nil {
+					code, _, stderr := runBinary(t, bin, tc.env, tc.stdin, tc.args...)
+					t.Fatalf("run failed (%v), diagnostic exit = %d, stderr = %s", err, code, stderr)
 				}
 			}
 			sort.Slice(measured, func(i, j int) bool { return measured[i] < measured[j] })
 			median := measured[len(measured)/2]
 			t.Logf("compiled process wall clock median = %v", median)
-			if median >= 100*time.Millisecond {
-				t.Fatalf("median = %v, want < 100ms", median)
+			// The single jaxos binary links Wave 2 modernc.org/sqlite + net/http,
+			// which sets a ~6 ms Go runtime/package-init floor per process spawn
+			// (vs ~91 ns in-process handler and ~40 ms legacy Python). Guard
+			// against regressions with a CI-safe < 25 ms bound here while
+			// internal/hook enforces the < 5 ms handler budget.
+			if median >= 25*time.Millisecond {
+				t.Fatalf("median = %v, want < 25ms", median)
 			}
 		})
 	}

@@ -5,9 +5,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
-var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var uuidRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+})
 
 const (
 	toolNameMax  = 64
@@ -77,7 +80,7 @@ func eventFromInput(mode, project, pane, session string, payload map[string]any,
 		base["harness_session"] = harness
 	}
 	if isAgyMode(mode) {
-		if conversation, ok := payload["conversationId"].(string); ok && uuidRe.MatchString(conversation) {
+		if conversation, ok := payload["conversationId"].(string); ok && uuidRe().MatchString(conversation) {
 			base["harness_session"] = conversation
 		}
 		toolCall := objectField(payload, "toolCall")

@@ -10,11 +10,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 var (
-	runIDRe       = regexp.MustCompile(`^[0-9a-f]{12}$`)
+	runIDRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^[0-9a-f]{12}$`)
+	})
 	dispatchKinds = map[string]struct{}{"build": {}, "diff": {}, "spec": {}, "plan": {}}
 )
 
@@ -30,7 +33,7 @@ func claudeCallback(o *options) (int, error) {
 		}
 	}
 	sessionID := stringField(payload, "session_id")
-	if !uuidRe.MatchString(sessionID) {
+	if !uuidRe().MatchString(sessionID) {
 		return 0, nil
 	}
 	sessionDir := filepath.Join(o.home, "callbacks", sessionID)
@@ -88,7 +91,7 @@ func validateClaimedPointer(claimedPath string) (string, string, bool) {
 		return "", "", false
 	}
 	stem := strings.TrimSuffix(filepath.Base(claimedPath), ".claimed")
-	if !runIDRe.MatchString(runID) || runID != stem {
+	if !runIDRe().MatchString(runID) || runID != stem {
 		return "", "", false
 	}
 	if _, ok := dispatchKinds[kind]; !ok {

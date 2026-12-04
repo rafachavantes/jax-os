@@ -175,7 +175,7 @@ func codexEvent(mode string, payload map[string]any, o *options) (int, error) {
 		return 0, nil
 	}
 	sessionID := stringField(payload, "session_id")
-	if !uuidRe.MatchString(sessionID) {
+	if !uuidRe().MatchString(sessionID) {
 		_, _ = fmt.Fprintln(o.stderr, "jaxflow-hook: codex session_id missing or not a canonical uuid")
 		return 0, nil
 	}
@@ -213,7 +213,7 @@ func agyEvent(mode string, payload map[string]any, o *options) (int, error) {
 	if pane == "" {
 		return 0, nil
 	}
-	if !uuidRe.MatchString(stringField(payload, "conversationId")) {
+	if !uuidRe().MatchString(stringField(payload, "conversationId")) {
 		return 0, nil
 	}
 	if mode == "agy-userprompt" {
@@ -311,7 +311,7 @@ func claudeEvent(mode string, payload map[string]any, o *options) (int, error) {
 	harness, _ := event["harness_session"].(string)
 	eventPayload, _ := event["payload"].(map[string]any)
 	eventID, hasID := responseEventID(response)
-	if !uuidRe.MatchString(harness) || !hasID || !shouldArmAnswerWatcher(eventPayload) {
+	if !uuidRe().MatchString(harness) || !hasID || !shouldArmAnswerWatcher(eventPayload) {
 		return 0, nil
 	}
 	sessionDir := filepath.Join(o.home, "callbacks", harness)
