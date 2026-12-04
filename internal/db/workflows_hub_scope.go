@@ -63,14 +63,16 @@ func currentProjectByPaneKey(ctx context.Context, reader *DbReader, live LiveSna
 	return result, nil
 }
 
-func hubMembership(ctx context.Context, reader *DbReader, live LiveSnapshot, nowMs int64) ([]string, bool, error) {
-	byKey, err := currentProjectByPaneKey(ctx, reader, live)
-	if err != nil {
-		return nil, false, err
+func hubMembership(ctx context.Context, reader *DbReader, byKey map[string]string, nowMs int64) ([]string, bool, error) {
+	keys := make([]string, 0, len(byKey))
+	for key := range byKey {
+		keys = append(keys, key)
 	}
+	sort.Strings(keys)
 	liveProjects := make(map[string]struct{})
 	liveOrder := make([]string, 0)
-	for _, project := range byKey {
+	for _, key := range keys {
+		project := byKey[key]
 		if _, seen := liveProjects[project]; seen {
 			continue
 		}
@@ -80,7 +82,7 @@ func hubMembership(ctx context.Context, reader *DbReader, live LiveSnapshot, now
 	windowStart := core.FormatTS(time.UnixMilli(nowMs - HubWindowMs))
 	type historicalRow struct{ project, newest string }
 	historicalAll := make([]historicalRow, 0)
-	err = queryRows(ctx, reader,
+	err := queryRows(ctx, reader,
 		`SELECT project, MAX(ts) AS newest FROM workflow_events
 		 WHERE emitter != 'jaxos' AND ts > ? GROUP BY project ORDER BY newest DESC`,
 		[]any{windowStart}, func(rows *sql.Rows) error {

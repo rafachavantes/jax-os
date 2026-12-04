@@ -86,8 +86,9 @@ func (w *DbWriter) probeRead(ctx context.Context, fn func(*sql.Conn) error) erro
 // DbReader is opaque: a readonly WAL pool for file-backed DBs, or the
 // writer's single connection for OpenInMemory.
 type DbReader struct {
-	pool   *sql.DB
-	writer *DbWriter
+	pool    *sql.DB
+	writer  *DbWriter
+	onQuery func(string)
 }
 
 func (r *DbReader) query(ctx context.Context, fn func(*sql.Conn) error) error {

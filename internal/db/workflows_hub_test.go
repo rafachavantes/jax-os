@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,5 +280,46 @@ func TestPendingQuestionProjectsLocalOnlyFields(t *testing.T) {
 		if _, ok := pq.Payload["questions"]; !ok {
 			t.Fatalf("%s pendingQuestion dropped questions field: %+v", label, pq.Payload)
 		}
+	}
+}
+
+func TestHubDataComputesPaneOwnershipOncePerPass(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	inc := "10:20"
+	insertRawEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr(inc), nil, map[string]any{})
+	insertRawEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%2"), strPtr(inc), nil, map[string]any{})
+	insertRawEvent(t, h, "p2", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%3"), strPtr(inc), nil, map[string]any{})
+
+	live := LiveSnapshot{
+		PaneIDs:      map[string]struct{}{"%1": {}, "%2": {}, "%3": {}},
+		Incarnation:  &inc,
+		PaneCommands: map[string]string{"%1": "claude", "%2": "claude", "%3": "claude"},
+		PaneDead:     map[string]bool{},
+	}
+	var sessionOwnerQueries, eventOwnerQueries int
+	h.Reader().onQuery = func(q string) {
+		if q == "SELECT project, registered_at FROM workflow_sessions WHERE pane_key = ?" {
+			sessionOwnerQueries++
+		}
+		if strings.HasPrefix(q, "SELECT project, ts FROM workflow_events WHERE pane_key = ?") {
+			eventOwnerQueries++
+		}
+	}
+	defer func() { h.Reader().onQuery = nil }()
+
+	data, err := GetHubData(testCtx(), h.Reader(), live, nil, nil, now.UnixMilli(), true, nil, nil, false, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.ByProject) != 2 {
+		t.Fatalf("expected 2 projects, got %d", len(data.ByProject))
+	}
+	if sessionOwnerQueries != 3 || eventOwnerQueries != 3 {
+		t.Fatalf("expected 3 ownership queries each (1 per live pane), got sessions=%d events=%d", sessionOwnerQueries, eventOwnerQueries)
 	}
 }

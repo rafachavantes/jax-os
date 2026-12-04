@@ -13,6 +13,9 @@ import (
 )
 
 func queryRows(ctx context.Context, reader *DbReader, query string, args []any, scan func(*sql.Rows) error) error {
+	if reader.onQuery != nil {
+		reader.onQuery(query)
+	}
 	return reader.query(ctx, func(conn *sql.Conn) error {
 		rows, err := conn.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -27,6 +30,9 @@ func queryRows(ctx context.Context, reader *DbReader, query string, args []any, 
 }
 
 func queryRowScan(ctx context.Context, reader *DbReader, query string, args []any, dest ...any) error {
+	if reader.onQuery != nil {
+		reader.onQuery(query)
+	}
 	return reader.query(ctx, func(conn *sql.Conn) error {
 		return conn.QueryRowContext(ctx, query, args...).Scan(dest...)
 	})
@@ -181,7 +187,11 @@ func GetHubData(
 	terminals map[string]core.CodexTerminalBinding,
 	isAlive func(session string, eventID int64) bool,
 ) (HubEnvelopeData, error) {
-	projects, historicalTruncated, err := hubMembership(ctx, reader, live, nowMs)
+	currentByPaneKey, err := currentProjectByPaneKey(ctx, reader, live)
+	if err != nil {
+		return HubEnvelopeData{}, err
+	}
+	projects, historicalTruncated, err := hubMembership(ctx, reader, currentByPaneKey, nowMs)
 	if err != nil {
 		return HubEnvelopeData{}, err
 	}
@@ -206,10 +216,6 @@ func GetHubData(
 	panesByProject := make(map[string][]HubPane, len(projects))
 	codexByProject := make(map[string]CodexSessionsResult, len(projects))
 	seatsByProject := make(map[string][]HubSessionSeat)
-	currentByPaneKey, err := currentProjectByPaneKey(ctx, reader, live)
-	if err != nil {
-		return HubEnvelopeData{}, err
-	}
 	for _, project := range projects {
 		panes, err := GetProjectPanes(ctx, reader, project, live, nowMs, isAlive, currentByPaneKey)
 		if err != nil {
