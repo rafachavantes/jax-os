@@ -585,6 +585,16 @@ func TestReadSessionNames(t *testing.T) {
 	}
 }
 
+func TestSanitizeSessionNameStripsLineBreaks(t *testing.T) {
+	got, ok := SanitizeSessionName("First\nSecond\r\nThird")
+	if !ok || got != "FirstSecondThird" {
+		t.Fatalf("SanitizeSessionName = %q, %v; want FirstSecondThird, true", got, ok)
+	}
+	if got, ok := SanitizeSessionName(" \r\n\t\x00\x7f "); ok || got != "" {
+		t.Fatalf("control-only SanitizeSessionName = %q, %v; want \"\", false", got, ok)
+	}
+}
+
 func mkdirAndWrite(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

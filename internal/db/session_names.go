@@ -10,16 +10,14 @@ import (
 
 const sessionNameMax = 80
 
-var sessionControlChars = []string{"\x00", "\x01", "\x02", "\x03", "\x04", "\x05", "\x06", "\x07",
-	"\x08", "\x09", "\x0b", "\x0c", "\x0e", "\x0f", "\x10", "\x11", "\x12", "\x13", "\x14",
-	"\x15", "\x16", "\x17", "\x18", "\x19", "\x1a", "\x1b", "\x1c", "\x1d", "\x1e", "\x1f", "\x7f"}
-
 // SanitizeSessionName strips control characters, trims, and caps at 80 code points.
 func SanitizeSessionName(raw string) (string, bool) {
-	clean := raw
-	for _, ch := range sessionControlChars {
-		clean = strings.ReplaceAll(clean, ch, "")
-	}
+	clean := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, raw)
 	clean = strings.TrimSpace(clean)
 	if clean == "" {
 		return "", false
