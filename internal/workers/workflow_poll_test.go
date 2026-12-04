@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -316,6 +317,27 @@ func TestWorkflowPollReapLiveRunSkipped(t *testing.T) {
 	ph.tick()
 	if ph.finishedPayload(runID) != nil {
 		t.Fatal("live run was reaped")
+	}
+}
+
+func TestWorkflowPollReapHonorsLiveChildPID(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	dir := ph.runDir(runID)
+	ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+	ph.runStarted(runID, nil)
+	ph.writeFile(filepath.Join(dir, "child.pid"), strconv.Itoa(os.Getpid())+"\n")
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(runID) != nil {
+		t.Fatal("run with a live child.pid was reaped")
+	}
+	if err := os.Remove(filepath.Join(dir, "child.pid")); err != nil {
+		t.Fatal(err)
+	}
+	ph.tick()
+	if ph.finishedPayload(runID) == nil {
+		t.Fatal("run was not reaped after child.pid disappeared")
 	}
 }
 
