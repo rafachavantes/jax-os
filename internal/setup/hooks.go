@@ -220,8 +220,8 @@ func migrateEntries(entries []any, prefix string) {
 		if !ok {
 			continue
 		}
-		if command, ok := object["command"].(string); ok && strings.Contains(command, "scripts/jaxflow_hook.py") {
-			if mode := lastField(command); mode != "" {
+		if command, ok := object["command"].(string); ok {
+			if mode, legacy := legacyHookMode(command); legacy {
 				object["command"] = prefix + " " + mode
 			}
 		}
@@ -247,8 +247,8 @@ func entryModes(entries ...any) []string {
 		if !ok {
 			continue
 		}
-		if command, ok := object["command"].(string); ok && strings.Contains(command, "jaxflow") {
-			if mode := lastField(command); mode != "" {
+		if command, ok := object["command"].(string); ok {
+			if mode, matched := jaxflowHookMode(command); matched {
 				modes = append(modes, mode)
 			}
 		}
@@ -257,6 +257,32 @@ func entryModes(entries ...any) []string {
 		}
 	}
 	return modes
+}
+
+func legacyHookMode(command string) (string, bool) {
+	fields := strings.Fields(command)
+	if len(fields) < 2 {
+		return "", false
+	}
+	script := filepath.ToSlash(fields[len(fields)-2])
+	if script == "scripts/jaxflow_hook.py" || strings.HasSuffix(script, "/scripts/jaxflow_hook.py") {
+		return fields[len(fields)-1], true
+	}
+	return "", false
+}
+
+// jaxflowHookMode extracts the hook mode for all supported Jax OS hook
+// commands: `jaxflow-hook <mode>`, `[<path>/]jaxos hook <mode>`, and legacy
+// `scripts/jaxflow_hook.py <mode>`.
+func jaxflowHookMode(command string) (string, bool) {
+	fields := strings.Fields(command)
+	if len(fields) == 2 && filepath.Base(fields[0]) == "jaxflow-hook" {
+		return fields[1], true
+	}
+	if len(fields) == 3 && filepath.Base(fields[0]) == "jaxos" && fields[1] == "hook" {
+		return fields[2], true
+	}
+	return legacyHookMode(command)
 }
 
 func lastField(command string) string {

@@ -348,3 +348,81 @@ func TestHookCommandsRejectShellMetacharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestJaxflowHookModeMatching(t *testing.T) {
+	cases := []struct {
+		command string
+		want    string
+		ok      bool
+	}{
+		{"jaxflow-hook claude-stop", "claude-stop", true},
+		{"/home/rafa/.local/bin/jaxflow-hook codex-stop", "codex-stop", true},
+		{"jaxos hook agy-stop", "agy-stop", true},
+		{"/usr/local/bin/jaxos hook claude-pretool", "claude-pretool", true},
+		{"python3 /old/scripts/jaxflow_hook.py claude-pretool", "claude-pretool", true},
+		{"scripts/jaxflow_hook.py agy-pretool", "agy-pretool", true},
+		{"my-own-hook stop", "", false},
+		{"echo jaxflow", "", false},
+		{"/usr/bin/other hook claude-stop", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := jaxflowHookMode(tc.command)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("jaxflowHookMode(%q) = (%q, %v), want (%q, %v)", tc.command, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestInstallHooksSecondRunWithoutShimsIsIdempotent(t *testing.T) {
+	opts := testOptions(t)
+	opts.PathEnv = filepath.Join(opts.UserHome, "empty-bin")
+	jaxosBin := filepath.Join(opts.UserHome, "jaxos")
+	makeExecutable(t, jaxosBin)
+	cfg := DefaultConfig(opts.UserHome)
+	cfg.InstallHooks = true
+	cfg.InstallShims = false
+
+	if err := InstallHooks(&Plan{}, opts, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	targets := hookFiles(opts)
+	beforeBytes := map[string][]byte{}
+	beforeBackups := map[string]int{}
+	for _, target := range targets {
+		raw, err := os.ReadFile(target.path)
+		if err != nil {
+			t.Fatalf("missing hook file %s after first run: %v", target.path, err)
+		}
+		if !strings.Contains(string(raw), jaxosBin+" hook ") {
+			t.Fatalf("%s did not use native jaxos hook command:\n%s", target.path, raw)
+		}
+		beforeBytes[target.path] = raw
+		matches, _ := filepath.Glob(target.path + ".bak-*")
+		beforeBackups[target.path] = len(matches)
+	}
+
+	second := &Plan{}
+	if err := InstallHooks(second, opts, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range targets {
+		after, err := os.ReadFile(target.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(beforeBytes[target.path]) {
+			t.Fatalf("second run without shims modified %s:\nbefore:\n%s\nafter:\n%s", target.path, beforeBytes[target.path], after)
+		}
+		matches, _ := filepath.Glob(target.path + ".bak-*")
+		if len(matches) != beforeBackups[target.path] {
+			t.Fatalf("second run created extra backups for %s: %v", target.path, matches)
+		}
+	}
+	for _, action := range second.Actions {
+		if action.Kind == "hooks" && !strings.Contains(action.Detail, "keep") {
+			t.Fatalf("second run expected keep, got %+v", action)
+		}
+	}
+}
