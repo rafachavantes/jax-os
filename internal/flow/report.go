@@ -213,7 +213,7 @@ func stageTwoValidate(text, role string) ReportValidation {
 	if fallback != "" {
 		resolved = bound(fallback, reportSummaryMax)
 	}
-	return ReportValidation{Status: status, Summary: resolved, Outcome: outcome}
+	return ReportValidation{Status: "invalid", Summary: resolved, Outcome: outcome}
 }
 
 // ValidateReport runs the strict frontmatter parse then the loose whole-text scan.

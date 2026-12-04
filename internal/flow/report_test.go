@@ -49,10 +49,25 @@ func TestValidateReportStrictAndLoose(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 	})
-	t.Run("missing summary uses first body line", func(t *testing.T) {
-		text := "## Report\n\nThis is the body line.\n\nresult: success\n"
-		got := ValidateReport(text, "x", "demo", "builder", "p1")
-		if got.Status != "ok" || got.Summary != "This is the body line." {
+	t.Run("missing summary is invalid and keeps diagnostic fallback", func(t *testing.T) {
+		builderText := "## Report\n\nThis is the body line.\n\nresult: success\n"
+		got := ValidateReport(builderText, "x", "demo", "builder", "p1")
+		if got.Status != "invalid" || got.Summary != "This is the body line." || got.Outcome != "success" {
+			t.Fatalf("builder missing summary = %+v", got)
+		}
+		reviewerText := "## Review\n\nLooks clean.\n\nverdict: approve\n"
+		gotRev := ValidateReport(reviewerText, "x", "demo", "reviewer", "p1")
+		if gotRev.Status != "invalid" || gotRev.Summary != "Looks clean." || gotRev.Outcome != "approve" {
+			t.Fatalf("reviewer missing summary = %+v", gotRev)
+		}
+		bare := ValidateReport("verdict: approve\n", "x", "demo", "reviewer", "p1")
+		if bare.Status != "invalid" || bare.Summary != "no summary in report" || bare.Outcome != "approve" {
+			t.Fatalf("bare reviewer = %+v", bare)
+		}
+	})
+	t.Run("loose outcome and valid summary is ok", func(t *testing.T) {
+		got := ValidateReport("verdict: approve\nsummary: no findings\n", "x", "demo", "reviewer", "p1")
+		if got.Status != "ok" || got.Outcome != "approve" || got.Summary != "no findings" {
 			t.Fatalf("got %+v", got)
 		}
 	})
