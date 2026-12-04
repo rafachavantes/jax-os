@@ -5,6 +5,8 @@ package configedit
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -784,4 +786,10 @@ func ObjectGet(obj Object, key string) (any, bool) {
 		}
 	}
 	return nil, false
+}
+
+// SHA256Hex returns the lowercase hex SHA-256 digest of data.
+func SHA256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
