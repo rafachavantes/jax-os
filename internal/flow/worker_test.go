@@ -379,3 +379,93 @@ func TestRunWorkerDocReviewerEndToEnd(t *testing.T) {
 		t.Fatalf("finished = %+v", finished)
 	}
 }
+
+func TestRunBuilderWorkerManagedReachesChildLaunch(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.e.RepoRoot, _ = filepath.Abs("../..")
+	h.runIDs = []string{"aaaaaaaaaaaa"}
+
+	specPath := h.writeFile("spec.md", "## Goal\n\nShip feature.\n", 0o600)
+	planPath := h.writeFile("plan.md", "# Plan\n\nSpec: "+specPath+"\n\nImplement it.\n", 0o600)
+
+	// Persist run-started into SQLite (with NO run-finished) as the hub does at dispatch.
+	h.e.Post = func(url string, payload any) (int, map[string]any, error) {
+		if event, ok := payload.(map[string]any); ok {
+			h.posts = append(h.posts, event)
+			if strValue(event, "type") == "run-started" {
+				if p, ok := event["payload"].(map[string]any); ok {
+					h.insertEvent(strValue(event, "run_id"), strValue(event, "project"), strValue(event, "role"), "run-started", p)
+				}
+			}
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+
+	runID, err := DispatchBuild(h.e, BuildArgs{
+		Plan: planPath, Phase: "p1", Branch: "feat/p1", Whitelist: "work.txt", Verify: "true", NoCallback: true,
+	})
+	if err != nil {
+		t.Fatalf("dispatch build: %v", err)
+	}
+
+	worktree := filepath.Join(h.root, "control-feat-p1")
+	launchedMarker := filepath.Join(t.TempDir(), "launched")
+	bin := t.TempDir()
+	fakeOpencode := filepath.Join(bin, "opencode")
+	script := `#!/bin/sh
+if [ "$1" = "debug" ] && [ "$2" = "config" ]; then
+  printf '{"provider":{"xai":{"models":{"jaxflow-builder-default":{"id":"grok-4"}}}}}
+'
+  exit 0
+fi
+if [ "$1" = "run" ]; then
+  printf 'launched\n' > "$TEST_LAUNCHED_MARKER"
+  printf 'hello\n' > "$TEST_WORKTREE/work.txt"
+  git -C "$TEST_WORKTREE" add work.txt
+  git -C "$TEST_WORKTREE" -c user.name=test -c user.email=test@example.invalid commit -q -m "feat: work"
+  mkdir -p "$TEST_WORKTREE/.local/reports"
+  cat > "$TEST_WORKTREE/.local/reports/$TEST_RUN_ID.md" <<EOF
+---
+run_id: $TEST_RUN_ID
+project: control
+role: builder
+phase: p1
+result: success
+summary: implemented work
+---
+
+Done.
+EOF
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(fakeOpencode, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_LAUNCHED_MARKER", launchedMarker)
+	t.Setenv("TEST_WORKTREE", worktree)
+	t.Setenv("TEST_RUN_ID", runID)
+
+	manifestPath := filepath.Join(h.repo, ".local", "runs", runID, "manifest.json")
+	code := RunWorker(h.e, manifestPath)
+	if code != 0 {
+		t.Fatalf("worker exit = %d, stdout=%s stderr=%s", code, h.out.String(), h.errb.String())
+	}
+	if _, err := os.Stat(launchedMarker); err != nil {
+		t.Fatalf("child was never launched: %v (stderr=%s)", err, h.errb.String())
+	}
+	launched := h.lastPost("builder-launched")
+	if launched == nil {
+		t.Fatal("builder-launched event missing")
+	}
+	finished := h.lastPost("run-finished")
+	if finished == nil {
+		t.Fatal("run-finished event missing")
+	}
+	payload, _ := finished["payload"].(map[string]any)
+	if strValue(payload, "contract_status") != "ok" || strValue(payload, "result") != "success" {
+		t.Fatalf("finished payload = %+v", payload)
+	}
+}

@@ -162,7 +162,7 @@ func builderStartedPayload(e *Env, runID string) map[string]any {
 		return nil
 	}
 	defer func() { _ = l.Close() }()
-	_, payload, _, err := l.BuilderRunRows(runID)
+	payload, _, _, err := l.BuilderRunRows(runID)
 	if err != nil {
 		return nil
 	}
