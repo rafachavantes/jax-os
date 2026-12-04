@@ -211,6 +211,58 @@ func TestOwnershipProofFailsClosedOnUnreadableScanDir(t *testing.T) {
 	}
 }
 
+func TestQuarantineFailsClosedOnUnreadableSymlinkTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can traverse mode-000 directories")
+	}
+	roots := fixtureRoots(t)
+	target := filepath.Join(roots.CodexDir, "skills", "install")
+	write(t, filepath.Join(target, "SKILL.md"), "---\ndescription: Install\n---\n")
+
+	secretDir := filepath.Join(t.TempDir(), "sealed")
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hiddenLink := filepath.Join(secretDir, "ref")
+	if err := os.Symlink(target, hiddenLink); err != nil {
+		t.Fatal(err)
+	}
+	scanLink := filepath.Join(roots.OpenCodeDir, "skills", "opaque-link")
+	if err := os.MkdirAll(filepath.Dir(scanLink), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hiddenLink, scanLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(secretDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(secretDir, 0o700) }()
+
+	item := findItemByName(t, roots, "codex", "install")
+	revision := itemRevision(t, roots, item)
+	if _, err := Apply(roots, item.ID, ChangeRemoveInstallation, revision, "56565656-5656-4565-8565-565656565656", nil); err == nil {
+		t.Fatal("expected quarantine to fail closed on unreadable symlink intermediate dir")
+	} else if code, _ := configedit.CodeOf(err); code != "inventory-permissions" {
+		t.Fatalf("unexpected code: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("target should remain untouched on refusal: %v", err)
+	}
+
+	// Replace with a genuinely dangling symlink: EvalSymlinks returns ErrNotExist,
+	// so it cannot reference the existing target and quarantine succeeds.
+	if err := os.Remove(scanLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "does-not-exist"), scanLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := ownershipProof(roots, target); err != nil {
+		t.Fatalf("dangling symlink should be ignored: %v", err)
+	}
+}
+
 func TestRecoveryAlwaysSerializesAsArray(t *testing.T) {
 	roots := fixtureRoots(t)
 	data := Snapshot(roots)

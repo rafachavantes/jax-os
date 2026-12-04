@@ -79,7 +79,10 @@ func checkNoKnownReference(roots Roots, target string) error {
 			if info.Mode()&os.ModeSymlink != 0 {
 				resolved, err := filepath.EvalSymlinks(child)
 				if err != nil {
-					continue
+					if errors.Is(err, os.ErrNotExist) {
+						continue
+					}
+					return configedit.Refuse("inventory-permissions")
 				}
 				if resolved == real || strings.HasPrefix(resolved, real+string(filepath.Separator)) {
 					return configedit.Refuse("inventory-shared-origin")
