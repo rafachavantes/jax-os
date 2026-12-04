@@ -496,3 +496,60 @@ func TestRunWaitRejectsSymlinksAndFIFO(t *testing.T) {
 		t.Fatal("wait hung on FIFO")
 	}
 }
+
+func TestWaitAndCancelRejectOutsideParentSymlinkSpool(t *testing.T) {
+	e, _, _ := testEnv(t)
+	e.DBPath = makeLedger(t)
+	repo := filepath.Join(e.AllowlistRoot, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideRuns := filepath.Join(t.TempDir(), "outside-runs")
+	runID := "dddddddddddd"
+	outsideRunDir := filepath.Join(outsideRuns, runID)
+	if err := os.MkdirAll(outsideRunDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideSpool := filepath.Join(outsideRunDir, "finished.json")
+	spoolBody := `{"type":"run-finished","payload":{"contract_status":"ok","result":"success","diagnostic":"leaked-outside","report_path":"/outside/secret.md"}}`
+	if err := os.WriteFile(outsideSpool, []byte(spoolBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideRuns, filepath.Join(repo, ".local", "runs")); err != nil {
+		t.Fatal(err)
+	}
+
+	session := "00000000-0000-4000-8000-000000000003"
+	insertEvent(t, e.DBPath, runID, "p", "builder", "run-started", map[string]any{
+		"kind": "build", "repo": repo, "caller_session": session, "caller": "claude", "session": "s", "target": "feat/x",
+	})
+
+	// wait must never read outside finished.json; it must expire instead.
+	got, err := RunWait(e, runID, 15*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RunWait err = %v", err)
+	}
+	if !strings.Contains(got, "wait expired") || strings.Contains(got, "leaked-outside") || strings.Contains(got, "/outside/secret.md") {
+		t.Fatalf("RunWait escaped allowlist via .local/runs symlink: %q", got)
+	}
+
+	// cancel must never read or delete outside finished.json; it must post synthetic cancelled.
+	var posted []map[string]any
+	e.Post = func(url string, payload any) (int, map[string]any, error) {
+		posted = append(posted, payload.(map[string]any))
+		return 200, map[string]any{"ok": true}, nil
+	}
+	got, err = RunCancel(e, runID)
+	if err != nil || got != "cancelled" {
+		t.Fatalf("RunCancel = %q %v, want cancelled", got, err)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("posted = %d, want 1", len(posted))
+	}
+	if payload, _ := posted[0]["payload"].(map[string]any); payload["contract_status"] != "cancelled" {
+		t.Fatalf("RunCancel posted spooled payload from outside allowlist: %#v", posted[0])
+	}
+	if data, err := os.ReadFile(outsideSpool); err != nil || string(data) != spoolBody {
+		t.Fatalf("outside spool altered or removed: err=%v data=%q", err, data)
+	}
+}

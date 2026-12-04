@@ -270,28 +270,25 @@ func RunCancel(e *Env, runID string) (string, error) {
 	}
 
 	if repo := strValue(payload, "repo"); repo != "" {
-		if spoolPath, ok := SafeRunSubpath(repo, "runs", runID, ""); ok {
-			spoolPath = filepath.Join(spoolPath, "finished.json")
-			if info, err := os.Lstat(spoolPath); err == nil && info.Mode()&os.ModeSymlink == 0 && Contained(spoolPath, e.AllowlistRoot) {
-				if raw, ok := ReadCappedNoFollow(spoolPath, 64*1024); ok {
-					var event map[string]any
-					if json.Unmarshal(raw, &event) == nil {
-						status, decoded, err := e.post(e.EventsURL, event)
-						if err != nil {
-							return "", Refuse("hub-unreachable")
-						}
-						delivered := status == 409 || (status >= 200 && status < 300 && decoded != nil && decoded["ok"] == true)
-						if !delivered {
-							return "", Refuse(hubRejectedCode(status, decoded))
-						}
-						_ = os.Remove(spoolPath)
-						spooled, _ := event["payload"].(map[string]any)
-						outcome := "no verdict"
-						if started.Role == "builder" {
-							outcome = strValue(spooled, "result")
-						}
-						return fmt.Sprintf("finalized from spool — %s · %s — %s", outcome, dash(spooled["stage"]), dash(spooled["diagnostic"])), nil
+		if spoolPath, ok := safeSpoolPath(repo, runID, e.AllowlistRoot); ok {
+			if raw, ok := ReadCappedNoFollow(spoolPath, 64*1024); ok {
+				var event map[string]any
+				if json.Unmarshal(raw, &event) == nil {
+					status, decoded, err := e.post(e.EventsURL, event)
+					if err != nil {
+						return "", Refuse("hub-unreachable")
 					}
+					delivered := status == 409 || (status >= 200 && status < 300 && decoded != nil && decoded["ok"] == true)
+					if !delivered {
+						return "", Refuse(hubRejectedCode(status, decoded))
+					}
+					_ = os.Remove(spoolPath)
+					spooled, _ := event["payload"].(map[string]any)
+					outcome := "no verdict"
+					if started.Role == "builder" {
+						outcome = strValue(spooled, "result")
+					}
+					return fmt.Sprintf("finalized from spool — %s · %s — %s", outcome, dash(spooled["stage"]), dash(spooled["diagnostic"])), nil
 				}
 			}
 		}

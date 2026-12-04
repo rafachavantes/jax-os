@@ -52,7 +52,7 @@ func RunWait(e *Env, runID string, timeout time.Duration) (string, error) {
 				return finishedLine(kind, runID, started.Role, finished, false, fallback), nil
 			}
 		}
-		if spooled, ok := spooledFinishedPayload(repo, runID); ok {
+		if spooled, ok := spooledFinishedPayload(repo, runID, e.AllowlistRoot); ok {
 			return finishedLine(kind, runID, started.Role, spooled, true, fallback), nil
 		}
 		if !time.Now().Before(deadline) {
@@ -87,16 +87,72 @@ func callbackLineFile(e *Env, callerSession, runID string) (string, bool) {
 	return line, true
 }
 
-func spooledFinishedPayload(repo, runID string) (map[string]any, bool) {
-	if repo == "" {
-		return nil, false
+func safeSpoolPath(repo, runID, allowlistRoot string) (string, bool) {
+	if repo == "" || allowlistRoot == "" || !core.RunIDRe.MatchString(runID) {
+		return "", false
 	}
-	runDir, ok := SafeRunSubpath(repo, "runs", runID, "")
+	canonAllow, err := filepath.EvalSymlinks(allowlistRoot)
+	if err != nil {
+		return "", false
+	}
+	canonAllow, err = filepath.Abs(canonAllow)
+	if err != nil {
+		return "", false
+	}
+	canonRepo, ok := canonicalWithin(repo, canonAllow)
 	if !ok {
-		return nil, false
+		return "", false
 	}
-	spool := filepath.Join(runDir, "finished.json")
-	if info, err := os.Lstat(spool); err != nil || info.Mode()&os.ModeSymlink != 0 {
+	canonLocal, ok := canonicalWithin(filepath.Join(canonRepo, ".local"), canonAllow)
+	if !ok {
+		return "", false
+	}
+	canonRuns, ok := canonicalWithin(filepath.Join(canonLocal, "runs"), canonAllow)
+	if !ok {
+		return "", false
+	}
+	canonRunDir, ok := canonicalWithin(filepath.Join(canonRuns, runID), canonAllow)
+	if !ok || !isWithinCanonical(canonRunDir, canonRuns) {
+		return "", false
+	}
+	spool := filepath.Join(canonRunDir, "finished.json")
+	info, err := os.Lstat(spool)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", false
+	}
+	canonSpool, ok := canonicalWithin(spool, canonAllow)
+	if !ok || !isWithinCanonical(canonSpool, canonRunDir) {
+		return "", false
+	}
+	return canonSpool, true
+}
+
+func canonicalWithin(path, canonRoot string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false
+	}
+	resolved, err = filepath.Abs(resolved)
+	if err != nil {
+		return "", false
+	}
+	if !isWithinCanonical(resolved, canonRoot) {
+		return "", false
+	}
+	return resolved, true
+}
+
+func isWithinCanonical(canonPath, canonRoot string) bool {
+	rel, err := filepath.Rel(canonRoot, canonPath)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func spooledFinishedPayload(repo, runID, allowlistRoot string) (map[string]any, bool) {
+	spool, ok := safeSpoolPath(repo, runID, allowlistRoot)
+	if !ok {
 		return nil, false
 	}
 	raw, ok := ReadCappedNoFollow(spool, 64*1024)
