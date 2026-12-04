@@ -391,3 +391,65 @@ func UpsertWorkflowSession(ctx context.Context, writer *DbWriter, sess core.Work
 		return err
 	})
 }
+
+// RunStartedCandidate is one run-started row with no matching run-finished.
+type RunStartedCandidate struct {
+	RunID   string
+	Project string
+	Role    string
+	Ts      string
+	Payload map[string]any
+}
+
+// ListUnfinishedRunStarted returns the reaper's candidate set.
+func ListUnfinishedRunStarted(ctx context.Context, reader *DbReader) ([]RunStartedCandidate, error) {
+	out := make([]RunStartedCandidate, 0)
+	err := reader.query(ctx, func(conn *sql.Conn) error {
+		rows, err := conn.QueryContext(ctx,
+			`SELECT s.run_id, s.project, s.role, s.ts, s.payload FROM workflow_events s
+			 WHERE s.type = 'run-started' AND s.run_id IS NOT NULL AND NOT EXISTS (
+			   SELECT 1 FROM workflow_events f WHERE f.run_id = s.run_id AND f.type = 'run-finished'
+			 )
+			 ORDER BY s.id`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var item RunStartedCandidate
+			var payload string
+			if err := rows.Scan(&item.RunID, &item.Project, &item.Role, &item.Ts, &payload); err != nil {
+				return err
+			}
+			item.Payload = parseStoredPayload(payload)
+			out = append(out, item)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// ListBuilderRunRepos returns the distinct repo values of builder run-started rows.
+func ListBuilderRunRepos(ctx context.Context, reader *DbReader) ([]string, error) {
+	out := make([]string, 0)
+	err := reader.query(ctx, func(conn *sql.Conn) error {
+		rows, err := conn.QueryContext(ctx,
+			`SELECT DISTINCT json_extract(payload, '$.repo') AS repo FROM workflow_events
+			 WHERE type = 'run-started' AND role = 'builder'`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var repo sql.NullString
+			if err := rows.Scan(&repo); err != nil {
+				return err
+			}
+			if repo.Valid && repo.String != "" {
+				out = append(out, repo.String)
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
+}

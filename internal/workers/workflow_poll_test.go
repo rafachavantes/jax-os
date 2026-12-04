@@ -1,0 +1,872 @@
+package workers
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/host"
+	"github.com/rafachavantes/jax-os/internal/workflow"
+)
+
+const testCallbackSession = "11111111-1111-4111-8111-111111111111"
+
+type pollRunner struct {
+	aliveSessions map[string]bool
+	codexCalls    []string
+	codexErr      error
+}
+
+func (r *pollRunner) Run(ctx context.Context, cmd host.Command) (host.CommandResult, error) {
+	switch cmd.Name {
+	case "tmux":
+		session := ""
+		for i, arg := range cmd.Args {
+			if arg == "-t" && i+1 < len(cmd.Args) {
+				session = cmd.Args[i+1]
+			}
+		}
+		if r.aliveSessions[session] {
+			return host.CommandResult{ExitCode: 0}, nil
+		}
+		return host.CommandResult{ExitCode: 1}, nil
+	case "codex":
+		r.codexCalls = append(r.codexCalls, strings.Join(cmd.Args, " "))
+		return host.CommandResult{}, r.codexErr
+	default:
+		return host.ExecRunner{}.Run(ctx, cmd)
+	}
+}
+
+type pollHarness struct {
+	t          *testing.T
+	h          *db.DbHandle
+	reposRoot  string
+	repo       string
+	jaxosHome  string
+	userHome   string
+	runner     *pollRunner
+	now        time.Time
+	settings   core.GeneralSettings
+	env        map[string]string
+	jevURL     string
+	fallback   string
+	httpClient *http.Client
+}
+
+func newPollHarness(t *testing.T) *pollHarness {
+	t.Helper()
+	h, err := db.OpenInMemory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	reposRoot := t.TempDir()
+	repo := filepath.Join(reposRoot, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	settings := core.DefaultSettings(t.TempDir())
+	settings.ReposRoot = reposRoot
+	return &pollHarness{
+		t: t, h: h, reposRoot: reposRoot, repo: repo,
+		jaxosHome: home, userHome: t.TempDir(),
+		runner:   &pollRunner{aliveSessions: map[string]bool{}},
+		now:      time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC),
+		settings: settings,
+		env:      map[string]string{},
+	}
+}
+
+func (ph *pollHarness) opts() WorkflowPollOptions {
+	return WorkflowPollOptions{
+		DB: ph.h, JaxosHome: ph.jaxosHome, UserHome: ph.userHome,
+		CodexHome:     filepath.Join(ph.jaxosHome, "codex"),
+		Settings:      func() (core.GeneralSettings, error) { return ph.settings, nil },
+		Runner:        ph.runner,
+		Now:           func() time.Time { return ph.now },
+		LookupEnv:     func(key string) (string, bool) { value, ok := ph.env[key]; return value, ok },
+		HTTPClient:    ph.httpClient,
+		Logger:        discardLogger(),
+		JevURL:        ph.jevURL,
+		ClassifierURL: ph.fallback,
+	}
+}
+
+func (ph *pollHarness) tick() {
+	ph.t.Helper()
+	if err := WorkflowPollWorker(ph.opts()).Run(context.Background()); err != nil {
+		ph.t.Fatalf("poll tick: %v", err)
+	}
+}
+
+func (ph *pollHarness) insertAt(raw map[string]any, at time.Time, webhook, classifier bool) core.WorkflowEventRow {
+	ph.t.Helper()
+	event, err := workflow.ParseIngress(raw)
+	if err != nil {
+		ph.t.Fatalf("parse ingress: %v", err)
+	}
+	row, err := db.InsertWorkflowEvent(context.Background(), ph.h.Writer(), event, webhook, classifier, at)
+	if err != nil {
+		ph.t.Fatalf("insert event: %v", err)
+	}
+	return row
+}
+
+func (ph *pollHarness) runStarted(runID string, mutate func(map[string]any)) core.WorkflowEventRow {
+	ph.t.Helper()
+	payload := map[string]any{
+		"phase": "p1", "runtime": "codex", "kind": "spec", "target": "x",
+		"caller": "claude", "caller_session": testCallbackSession,
+		"model": "m", "effort": "high", "session": "sess-" + runID, "repo": ph.repo,
+	}
+	if mutate != nil {
+		mutate(payload)
+	}
+	return ph.insertAt(map[string]any{
+		"project": "proj", "run_id": runID, "role": "builder", "type": "run-started",
+		"source": "deterministic", "emitter": "wrapper", "payload": payload,
+	}, ph.now, false, false)
+}
+
+func (ph *pollHarness) queryString(query string, args ...any) (string, error) {
+	var value string
+	err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		return tx.QueryRowContext(context.Background(), query, args...).Scan(&value)
+	})
+	return value, err
+}
+
+func (ph *pollHarness) queryInt(query string, args ...any) int {
+	ph.t.Helper()
+	var value int
+	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		return tx.QueryRowContext(context.Background(), query, args...).Scan(&value)
+	}); err != nil {
+		ph.t.Fatalf("query %q: %v", query, err)
+	}
+	return value
+}
+
+func (ph *pollHarness) finishedPayload(runID string) map[string]any {
+	ph.t.Helper()
+	raw, err := ph.queryString("SELECT payload FROM workflow_events WHERE run_id = ? AND type = 'run-finished' LIMIT 1", runID)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		ph.t.Fatalf("finished payload: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		ph.t.Fatalf("finished payload decode: %v", err)
+	}
+	return payload
+}
+
+func (ph *pollHarness) runDir(runID string) string {
+	ph.t.Helper()
+	dir := filepath.Join(ph.repo, ".local", "runs", runID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		ph.t.Fatal(err)
+	}
+	return dir
+}
+
+func (ph *pollHarness) callbackPath(runID string) string {
+	return filepath.Join(ph.jaxosHome, "callbacks", testCallbackSession, runID+".line")
+}
+
+func (ph *pollHarness) writeFile(path, content string) {
+	ph.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		ph.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		ph.t.Fatal(err)
+	}
+}
+
+func TestWorkflowPollForwardSignsAndAcks(t *testing.T) {
+	ph := newPollHarness(t)
+	var gotBody []byte
+	var gotSignature string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSignature = r.Header.Get("X-Hub-Signature-256")
+		gotBody, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	ph.settings.Integrations.Webhook = true
+	ph.env["NOTIFICATION_WEBHOOK_URL"] = server.URL
+	ph.env["NOTIFICATION_WEBHOOK_SECRET"] = "s3cret"
+	if err := db.SetAfk(context.Background(), ph.h.Writer(), true, ph.now); err != nil {
+		t.Fatal(err)
+	}
+	row := ph.insertAt(map[string]any{
+		"project": "proj", "role": "lead", "type": "attention-needed",
+		"source": "behavioral", "emitter": "claude-notification",
+		"pane": "%1", "tmux_incarnation": "100:200",
+		"payload": map[string]any{"reason": "needs input"},
+	}, ph.now, true, false)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+
+	if len(gotBody) == 0 {
+		t.Fatal("webhook received no body")
+	}
+	if gotSignature != workflow.SignBody(gotBody, "s3cret") {
+		t.Fatalf("signature = %q", gotSignature)
+	}
+	delivery, err := ph.queryString("SELECT delivery FROM workflow_events WHERE id = ?", row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivery != "delivered" {
+		t.Fatalf("delivery = %q", delivery)
+	}
+}
+
+func TestWorkflowPollReapIsolatesPerItemErrors(t *testing.T) {
+	ph := newPollHarness(t)
+	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery)
+			 VALUES (?, 'aaabbbcccddd', 'proj', 'builder', 'run-started', 'deterministic', 'wrapper', '{"repo":123}', 'local')`,
+			db.FormatTS(ph.now))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	goodRun := "aaaaaaaaaaaa"
+	ph.runStarted(goodRun, nil)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(goodRun) == nil {
+		t.Fatal("later valid candidate was starved by the malformed first item")
+	}
+}
+
+func TestWorkflowPollReapDeadRunWorkerDiagnosticAndCallback(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	ph.runDir(runID)
+	ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
+	ph.runStarted(runID, nil)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+
+	payload := ph.finishedPayload(runID)
+	if payload == nil {
+		t.Fatal("run was not reaped")
+	}
+	if payload["contract_status"] != "interrupted" || payload["stage"] != "worker" ||
+		payload["diagnostic"] != "worker interrupted — no cause emitted" {
+		t.Fatalf("payload = %+v", payload)
+	}
+	raw, err := os.ReadFile(ph.callbackPath(runID))
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	line := string(raw)
+	if !strings.Contains(line, "[JAXFLOW] spec "+runID+" finished — failure") ||
+		!strings.Contains(line, " · worker — worker interrupted — no cause emitted — no report") {
+		t.Fatalf("callback line = %q", line)
+	}
+}
+
+func TestWorkflowPollReapRuntimeDiagnostic(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	dir := ph.runDir(runID)
+	ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+	ph.writeFile(filepath.Join(dir, "child.log"),
+		"{\"type\":\"text\",\"part\":{\"text\":\"working\"}}\n"+
+			"{\"type\":\"error\",\"error\":{\"name\":\"APIError\",\"data\":{\"statusCode\":402,\"message\":\"insufficient credits\"}}}\n")
+	ph.runStarted(runID, nil)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	payload := ph.finishedPayload(runID)
+	if payload["stage"] != "runtime" || payload["diagnostic"] != "APIError 402 insufficient credits" {
+		t.Fatalf("payload = %+v", payload)
+	}
+}
+
+func TestWorkflowPollReapLiveRunSkipped(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	ph.runStarted(runID, nil)
+	ph.runner.aliveSessions["sess-"+runID] = true
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(runID) != nil {
+		t.Fatal("live run was reaped")
+	}
+}
+
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v (%s)", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func makeGitRepo(t *testing.T, root string) (string, string, string) {
+	t.Helper()
+	repo := filepath.Join(root, "git-repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "init", "-q")
+	plan := filepath.Join(repo, "plan.md")
+	if err := os.WriteFile(plan, []byte("plan v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-q", "-m", "base")
+	base := gitRun(t, repo, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "commit", "-q", "-am", "second")
+	head := gitRun(t, repo, "rev-parse", "HEAD")
+	return repo, base, head
+}
+
+func TestWorkflowPollReapBuilderHeadAndCheckpoint(t *testing.T) {
+	ph := newPollHarness(t)
+	repo, base, head := makeGitRepo(t, ph.reposRoot)
+	planPath := filepath.Join(repo, "plan.md")
+	runID := "aaaaaaaaaaaa"
+	dir := filepath.Join(repo, ".local", "runs", runID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest, _ := json.Marshal(map[string]any{
+		"worktree": repo, "base_sha": base, "requested_profile": "default",
+		"plan_path": planPath, "target": "feat/x", "root_build_run_id": runID,
+	})
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{
+		"phase": "p1", "runtime": "codex", "kind": "spec", "target": "feat/x",
+		"caller": "claude", "caller_session": testCallbackSession,
+		"model": "m", "effort": "high", "session": "sess-" + runID, "repo": repo,
+	}
+	ph.insertAt(map[string]any{
+		"project": "proj", "run_id": runID, "role": "builder", "type": "run-started",
+		"source": "deterministic", "emitter": "wrapper", "payload": payload,
+	}, ph.now, false, false)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+
+	finished := ph.finishedPayload(runID)
+	if finished["result"] != "failure" || finished["head_sha"] != head {
+		t.Fatalf("finished payload = %+v", finished)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "resume-checkpoint.json"))
+	if err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "resume-checkpoint.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("checkpoint mode = %v, %v", info, err)
+	}
+	var checkpoint map[string]any
+	if err := json.Unmarshal(raw, &checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := checkpoint["work_state"].(map[string]any)
+	expectedPlan := sha256Hex([]byte("plan v1\n"))
+	if checkpoint["version"] != float64(1) || checkpoint["outcome"] != "failure" ||
+		checkpoint["plan_revision"] != expectedPlan || state["head"] != head ||
+		checkpoint["base"] != base || checkpoint["branch"] != "feat/x" {
+		t.Fatalf("checkpoint = %+v", checkpoint)
+	}
+	if fingerprint, _ := state["fingerprint"].(string); len(fingerprint) != 64 {
+		t.Fatalf("fingerprint = %q", fingerprint)
+	}
+}
+
+func TestWorkflowPollReapDuplicateAndNoCallback(t *testing.T) {
+	ph := newPollHarness(t)
+	duplicateRun := "aaaaaaaaaaaa"
+	ph.runStarted(duplicateRun, nil)
+	finished := map[string]any{
+		"project": "proj", "run_id": duplicateRun, "role": "builder", "type": "run-finished",
+		"source": "deterministic", "emitter": "wrapper",
+		"payload": map[string]any{
+			"phase": "p1", "exit_code": 0, "contract_status": "ok", "report_path": "/r",
+			"summary": "ok", "head_sha": nil, "result": "success",
+		},
+	}
+	ph.insertAt(finished, ph.now, false, false)
+	ph.runDir(duplicateRun)
+	ph.now = ph.now.Add(time.Minute)
+	worker := &workflowPoll{opts: ph.opts()}
+	root, _ := canonicalizeWithin(ph.settings.ReposRoot, ph.settings.ReposRoot)
+	candidate := db.RunStartedCandidate{
+		RunID: duplicateRun, Project: "proj", Role: "builder",
+		Ts: db.FormatTS(ph.now.Add(-time.Hour)), Payload: map[string]any{"repo": ph.repo, "phase": "p1"},
+	}
+	if err := worker.reapRun(context.Background(), ph.settings, root, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ph.callbackPath(duplicateRun)); !os.IsNotExist(err) {
+		t.Fatal("duplicate claim still delivered a callback")
+	}
+	if _, err := os.Stat(filepath.Join(ph.runDir(duplicateRun), "finished.json")); !os.IsNotExist(err) {
+		t.Fatal("duplicate claim kept the finished spool")
+	}
+
+	noCallbackRun := "bbbbbbbbbbbb"
+	dir := ph.runDir(noCallbackRun)
+	ph.writeFile(filepath.Join(dir, "manifest.json"), `{"no_callback":true}`)
+	ph.runStarted(noCallbackRun, nil)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(noCallbackRun) == nil {
+		t.Fatal("no_callback run was not reaped")
+	}
+	if _, err := os.Stat(ph.callbackPath(noCallbackRun)); !os.IsNotExist(err) {
+		t.Fatal("no_callback run delivered a callback")
+	}
+}
+
+func TestWorkflowPollReapPendingSpoolWins(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	dir := ph.runDir(runID)
+	spool := map[string]any{
+		"project": "proj", "run_id": runID, "role": "builder", "type": "run-finished",
+		"source": "deterministic", "emitter": "wrapper",
+		"payload": map[string]any{
+			"phase": "p1", "exit_code": nil, "contract_status": "interrupted",
+			"report_path": nil, "summary": "spooled", "head_sha": nil, "result": "failure",
+			"stage": "worker", "diagnostic": "worker interrupted — no cause emitted",
+		},
+	}
+	raw, _ := json.Marshal(spool)
+	ph.writeFile(filepath.Join(dir, "finished.json"), string(raw))
+	ph.runStarted(runID, nil)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(runID) == nil {
+		t.Fatal("pending spool was not ingested")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "finished.json")); !os.IsNotExist(err) {
+		t.Fatal("ingested spool was not deleted")
+	}
+	if _, err := os.Stat(ph.callbackPath(runID)); !os.IsNotExist(err) {
+		t.Fatal("pending spool path delivered a callback")
+	}
+	if got := ph.queryInt("SELECT count(*) FROM workflow_events WHERE run_id = ? AND type = 'run-finished'", runID); got != 1 {
+		t.Fatalf("finished rows = %d", got)
+	}
+}
+
+func TestWorkflowPollRejectsSymlinkedRunDirectory(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	runsDir := filepath.Join(ph.repo, ".local", "runs")
+	if err := os.MkdirAll(runsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(runsDir, runID)); err != nil {
+		t.Fatal(err)
+	}
+	ph.runStarted(runID, nil)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(runID) != nil {
+		t.Fatal("symlinked run directory was reaped")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "finished.json")); !os.IsNotExist(err) {
+		t.Fatal("reaper wrote outside the repo through the symlink")
+	}
+}
+
+func TestWorkflowPollLaunchSpoolContainment(t *testing.T) {
+	spoolRunID := "bbbbbbbbbbbb"
+	launch := map[string]any{
+		"project": "proj", "run_id": spoolRunID, "role": "builder", "type": "builder-launched",
+		"source": "deterministic", "emitter": "wrapper",
+		"payload": map[string]any{
+			"launched_at": "2026-12-03T10:00:00Z", "worktree": "/w",
+			"runtime_model": "opencode-builder", "model": "m", "profile": "default",
+		},
+	}
+	raw, _ := json.Marshal(launch)
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, ph *pollHarness, outside string) string
+	}{
+		{"symlinked runs dir", func(t *testing.T, ph *pollHarness, outside string) string {
+			if err := os.MkdirAll(filepath.Join(outside, "ccdddddddddd"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(outside, "ccdddddddddd", "launch-01.json")
+			if err := os.WriteFile(target, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(ph.repo, ".local"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(ph.repo, ".local", "runs")); err != nil {
+				t.Fatal(err)
+			}
+			return target
+		}},
+		{"symlinked run id", func(t *testing.T, ph *pollHarness, outside string) string {
+			target := filepath.Join(outside, "launch-01.json")
+			if err := os.WriteFile(target, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runsDir := filepath.Join(ph.repo, ".local", "runs")
+			if err := os.MkdirAll(runsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(runsDir, "ccdddddddddd")); err != nil {
+				t.Fatal(err)
+			}
+			return target
+		}},
+		{"symlinked leaf", func(t *testing.T, ph *pollHarness, outside string) string {
+			target := filepath.Join(outside, "launch-01.json")
+			if err := os.WriteFile(target, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runDir := ph.runDir("ccdddddddddd")
+			if err := os.Symlink(target, filepath.Join(runDir, "launch-01.json")); err != nil {
+				t.Fatal(err)
+			}
+			return target
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ph := newPollHarness(t)
+			ph.runStarted("aaaaaaaaaaaa", nil)
+			outside := t.TempDir()
+			target := tc.setup(t, ph, outside)
+			ph.now = ph.now.Add(time.Minute)
+			ph.tick()
+			if got := ph.queryInt("SELECT count(*) FROM workflow_events WHERE type = 'builder-launched'"); got != 0 {
+				t.Fatalf("symlinked spool was ingested: %d", got)
+			}
+			if _, err := os.Stat(target); err != nil {
+				t.Fatalf("spool outside the repo was touched: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkflowPollReplayLaunchSpool(t *testing.T) {
+	ph := newPollHarness(t)
+	ph.runStarted("aaaaaaaaaaaa", nil)
+	runDir := ph.runDir("bbbbbbbbbbbb")
+	launch := map[string]any{
+		"project": "proj", "run_id": "bbbbbbbbbbbb", "role": "builder", "type": "builder-launched",
+		"source": "deterministic", "emitter": "wrapper",
+		"payload": map[string]any{
+			"launched_at": "2026-12-03T10:00:00Z", "worktree": "/w",
+			"runtime_model": "opencode-builder", "model": "m", "profile": "default",
+		},
+	}
+	raw, _ := json.Marshal(launch)
+	spool := filepath.Join(runDir, "launch-01.json")
+	ph.writeFile(spool, string(raw))
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if got := ph.queryInt("SELECT count(*) FROM workflow_events WHERE type = 'builder-launched'"); got != 1 {
+		t.Fatalf("builder-launched rows = %d", got)
+	}
+	if _, err := os.Stat(spool); !os.IsNotExist(err) {
+		t.Fatal("replayed spool was not deleted")
+	}
+}
+
+func (ph *pollHarness) insertDeferred() int64 {
+	ph.t.Helper()
+	row := ph.insertAt(map[string]any{
+		"project": "proj", "role": "lead", "type": "turn-stopped",
+		"source": "behavioral", "emitter": "claude-stop",
+		"pane": "%9", "tmux_incarnation": "900:900",
+		"payload": map[string]any{"message_tail": "background work still running"},
+	}, ph.now, false, true)
+	return row.ID
+}
+
+func (ph *pollHarness) deferredState(id int64) (string, string) {
+	ph.t.Helper()
+	var raw string
+	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		return tx.QueryRowContext(context.Background(),
+			"SELECT payload FROM workflow_events WHERE id = ?", id).Scan(&raw)
+	}); err != nil {
+		ph.t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		ph.t.Fatal(err)
+	}
+	status, _ := payload["capsule_status"].(string)
+	rule, _ := payload["capsule_rule"].(string)
+	return status, rule
+}
+
+func TestWorkflowPollClassifierDisabledSettlesIndeterminate(t *testing.T) {
+	ph := newPollHarness(t)
+	id := ph.insertDeferred()
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	status, rule := ph.deferredState(id)
+	if status != "unknown" || rule != "abandoned" {
+		t.Fatalf("state = %s/%s", status, rule)
+	}
+	if _, err := os.Stat(filepath.Join(ph.jaxosHome, "jev-shadow.jsonl")); !os.IsNotExist(err) {
+		t.Fatal("classifier-off path wrote a shadow line")
+	}
+}
+
+func TestWorkflowPollDeferredJevPrimary(t *testing.T) {
+	ph := newPollHarness(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"answers":{"status":{"choice":"done","confidence":0.91,"probabilities":{"done":0.91}}},"model":"jev-test","usage":{"input_tokens":12}}`))
+	}))
+	defer server.Close()
+	ph.settings.Integrations.Classifier = true
+	ph.jevURL = server.URL
+	ph.env["TYPESAFE_API"] = "key"
+	id := ph.insertDeferred()
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	status, rule := ph.deferredState(id)
+	if status != "done" || rule != "classified" {
+		t.Fatalf("state = %s/%s", status, rule)
+	}
+	raw, err := os.ReadFile(filepath.Join(ph.jaxosHome, "jev-shadow.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["source"] != "jev" || record["classifier"] != "done" {
+		t.Fatalf("shadow = %+v", record)
+	}
+	jev, _ := record["jev"].(map[string]any)
+	if jev["choice"] != "done" {
+		t.Fatalf("shadow jev = %+v", jev)
+	}
+}
+
+func TestWorkflowPollDeferredFallbackOnJevError(t *testing.T) {
+	ph := newPollHarness(t)
+	jev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer jev.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"status\":\"waiting\",\"reason\":\"subagent\"}"}}]}`))
+	}))
+	defer fallback.Close()
+	ph.settings.Integrations.Classifier = true
+	ph.jevURL = jev.URL
+	ph.env["TYPESAFE_API"] = "key"
+	ph.env["OPENROUTER_API_KEY_BUILDER"] = "key"
+	ph.env["CLASSIFIER_FALLBACK_URL"] = fallback.URL
+	id := ph.insertDeferred()
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	status, rule := ph.deferredState(id)
+	if status != "waiting" || rule != "classified" {
+		t.Fatalf("state = %s/%s", status, rule)
+	}
+	raw, err := os.ReadFile(filepath.Join(ph.jaxosHome, "jev-shadow.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["source"] != "deepseek" || record["error"] == nil || record["error"] == "" {
+		t.Fatalf("shadow = %+v", record)
+	}
+}
+
+func TestWorkflowPollDrainIsolatesPerItemErrors(t *testing.T) {
+	ph := newPollHarness(t)
+	first := ph.insertDeferred()
+	second := ph.insertDeferred()
+	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			fmt.Sprintf(`CREATE TRIGGER fail_first BEFORE UPDATE ON workflow_events
+			 WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'boom'); END`, first))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if status, rule := ph.deferredState(first); rule != "deferred" {
+		t.Fatalf("first row unexpectedly settled: %s/%s", status, rule)
+	}
+	if status, rule := ph.deferredState(second); status != "unknown" || rule != "abandoned" {
+		t.Fatalf("second row starved: %s/%s", status, rule)
+	}
+}
+
+func TestWorkflowPollForwardErrorDoesNotStopLaterPhases(t *testing.T) {
+	ph := newPollHarness(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	ph.settings.Integrations.Webhook = true
+	ph.env["NOTIFICATION_WEBHOOK_URL"] = server.URL
+	ph.env["NOTIFICATION_WEBHOOK_SECRET"] = "s3cret"
+	if err := db.SetAfk(context.Background(), ph.h.Writer(), true, ph.now); err != nil {
+		t.Fatal(err)
+	}
+	ph.insertAt(map[string]any{
+		"project": "proj", "role": "lead", "type": "attention-needed",
+		"source": "behavioral", "emitter": "claude-notification",
+		"pane": "%1", "tmux_incarnation": "100:200",
+		"payload": map[string]any{"reason": "needs input"},
+	}, ph.now, true, false)
+	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`CREATE TRIGGER fail_delivery BEFORE UPDATE ON workflow_events
+			 WHEN NEW.delivery = 'delivered' BEGIN SELECT RAISE(ABORT, 'boom'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runID := "aaaaaaaaaaaa"
+	ph.runStarted(runID, nil)
+	deferred := ph.insertDeferred()
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(runID) == nil {
+		t.Fatal("reap phase did not run after the forward phase failed")
+	}
+	if _, rule := ph.deferredState(deferred); rule != "abandoned" {
+		t.Fatalf("drain phase did not run after the forward phase failed: %s", rule)
+	}
+}
+
+func TestClassifierURLValidation(t *testing.T) {
+	rejected := []string{
+		"http://localhost@attacker.example/",
+		"http://localhost.attacker.example/",
+		"ftp://example.com/",
+	}
+	for _, raw := range rejected {
+		if err := validateClassifierURL(raw); err == nil {
+			t.Fatalf("%q must be rejected", raw)
+		}
+	}
+	allowed := []string{
+		"https://openrouter.ai/api/v1/chat/completions",
+		"http://localhost:9000/classify",
+		"http://127.0.0.1:9000/classify",
+		"http://[::1]:9000/classify",
+	}
+	for _, raw := range allowed {
+		if err := validateClassifierURL(raw); err != nil {
+			t.Fatalf("%q must be allowed: %v", raw, err)
+		}
+	}
+}
+
+func TestClassifierClientRejectsDisallowedRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://localhost.attacker.example/x", http.StatusFound)
+	}))
+	defer server.Close()
+	ph := newPollHarness(t)
+	client := (&workflowPoll{opts: ph.opts()}).classifierClient()
+	resp, err := client.Get(server.URL)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("redirect to a non-loopback http host must be rejected")
+	}
+}
+
+func TestWorkflowPollRejectsSymlinkedRunsDirectory(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	outside := t.TempDir()
+	outsideRun := filepath.Join(outside, runID)
+	if err := os.MkdirAll(outsideRun, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideRun, "manifest.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ph.repo, ".local"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(ph.repo, ".local", "runs")); err != nil {
+		t.Fatal(err)
+	}
+	ph.runStarted(runID, nil)
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(runID) != nil {
+		t.Fatal("run behind a symlinked .local/runs was reaped")
+	}
+	if _, err := os.Stat(filepath.Join(outsideRun, "finished.json")); !os.IsNotExist(err) {
+		t.Fatal("reaper wrote outside the repo through .local/runs")
+	}
+}
+
+func TestWorkflowPollReapCodexCallback(t *testing.T) {
+	ph := newPollHarness(t)
+	runID := "aaaaaaaaaaaa"
+	ph.runDir(runID)
+	ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
+	ph.runStarted(runID, func(payload map[string]any) { payload["caller"] = "codex" })
+	ph.now = ph.now.Add(time.Minute)
+	ph.tick()
+	if ph.finishedPayload(runID) == nil {
+		t.Fatal("run was not reaped")
+	}
+	if len(ph.runner.codexCalls) != 1 {
+		t.Fatalf("codex calls = %v", ph.runner.codexCalls)
+	}
+	call := ph.runner.codexCalls[0]
+	if !strings.Contains(call, "queue --thread "+testCallbackSession+" --message [JAXFLOW] spec "+runID+" finished — failure") {
+		t.Fatalf("codex call = %q", call)
+	}
+}
