@@ -80,11 +80,17 @@ func isolateCliEnv(t *testing.T, root string) {
 
 func startServe(t *testing.T, home, userHome string) (net.Addr, context.CancelFunc, <-chan error) {
 	t.Helper()
+	return startServeWithArgs(t, home, userHome)
+}
+
+func startServeWithArgs(t *testing.T, home, userHome string, extra ...string) (net.Addr, context.CancelFunc, <-chan error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	addrs := make(chan net.Addr, 1)
 	errCh := make(chan error, 1)
+	args := append([]string{"--home", home, "--port", "0"}, extra...)
 	go func() {
-		errCh <- runServeArgs(ctx, []string{"--home", home, "--port", "0"}, fakeLookup(map[string]string{"PATH": ""}), userHome,
+		errCh <- runServeArgs(ctx, args, fakeLookup(map[string]string{"PATH": ""}), userHome,
 			func(addr net.Addr) { addrs <- addr })
 	}()
 	select {
@@ -212,5 +218,75 @@ func TestServeCoexistence(t *testing.T) {
 	}
 	if status != "injecting" {
 		t.Fatalf("claim status = %q", status)
+	}
+}
+
+func TestParseServeConfigWorkersFlags(t *testing.T) {
+	cfg, err := parseServeConfig(nil, fakeLookup(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workers || cfg.WorkersImmediate {
+		t.Fatalf("workers must default off: %+v", cfg)
+	}
+	cfg, err = parseServeConfig([]string{"--workers", "--workers-immediate"}, fakeLookup(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Workers || !cfg.WorkersImmediate {
+		t.Fatalf("workers flags not parsed: %+v", cfg)
+	}
+}
+
+func TestServeDefaultDoesNotStartWorkers(t *testing.T) {
+	root := t.TempDir()
+	isolateCliEnv(t, root)
+	userHome := filepath.Join(root, "home")
+	home := filepath.Join(root, "jaxos")
+	_, cancel, errCh := startServe(t, home, userHome)
+	stopServe(t, cancel, errCh)
+
+	handle, err := db.OpenFile(context.Background(), filepath.Join(home, "jaxos.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = handle.Close() }()
+	var count int
+	if err := handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		return tx.QueryRowContext(context.Background(), "SELECT count(*) FROM metrics").Scan(&count)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("workers ran without --workers: metrics=%d", count)
+	}
+}
+
+func TestServeWorkersLifecycle(t *testing.T) {
+	root := t.TempDir()
+	isolateCliEnv(t, root)
+	userHome := filepath.Join(root, "home")
+	home := filepath.Join(root, "jaxos")
+	addr, cancel, errCh := startServeWithArgs(t, home, userHome, "--workers", "--workers-immediate")
+	base := "http://" + addr.String()
+	if body := getEnvelope(t, base+"/api/health"); body["ok"] != true {
+		t.Fatalf("health = %v", body)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	stopServe(t, cancel, errCh)
+
+	handle, err := db.OpenFile(context.Background(), filepath.Join(home, "jaxos.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = handle.Close() }()
+	var count int
+	if err := handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		return tx.QueryRowContext(context.Background(), "SELECT count(*) FROM metrics").Scan(&count)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if count < 1 {
+		t.Fatalf("metrics worker did not run: metrics=%d", count)
 	}
 }

@@ -11,22 +11,28 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/httpapi"
+	usagepkg "github.com/rafachavantes/jax-os/internal/usage"
+	"github.com/rafachavantes/jax-os/internal/workers"
 )
 
 const defaultPort = 3101
 
 type serveConfig struct {
-	Host         string
-	Port         int
-	Home         string
-	TemplatesDir string
+	Host             string
+	Port             int
+	Home             string
+	TemplatesDir     string
+	Workers          bool
+	WorkersImmediate bool
 }
 
 // parseServeConfig validates the loopback bind and resolves port precedence
@@ -38,6 +44,8 @@ func parseServeConfig(args []string, lookupEnv func(string) (string, bool)) (ser
 	port := fs.Int("port", -1, "TCP port")
 	home := fs.String("home", "", "Jax OS state directory")
 	templatesDir := fs.String("templates-dir", "", "override for bundled global-rules starter templates")
+	workersFlag := fs.Bool("workers", false, "run the in-process background workers")
+	workersImmediate := fs.Bool("workers-immediate", false, "skip the 2m worker boot delay")
 	if err := fs.Parse(args); err != nil {
 		return serveConfig{}, err
 	}
@@ -55,7 +63,10 @@ func parseServeConfig(args []string, lookupEnv func(string) (string, bool)) (ser
 		}
 		resolvedPort = parsed
 	}
-	return serveConfig{Host: addr.String(), Port: resolvedPort, Home: *home, TemplatesDir: *templatesDir}, nil
+	return serveConfig{
+		Host: addr.String(), Port: resolvedPort, Home: *home, TemplatesDir: *templatesDir,
+		Workers: *workersFlag, WorkersImmediate: *workersImmediate,
+	}, nil
 }
 
 func envValue(lookupEnv func(string) (string, bool), key string) string {
@@ -103,6 +114,13 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	if err != nil {
 		return err
 	}
+	collector := usagepkg.NewCollector(usagepkg.CollectorOptions{
+		DB:          handle,
+		JaxosHome:   jaxosHome,
+		UserHome:    userHome,
+		XDGDataHome: envValue(lookupEnv, "XDG_DATA_HOME"),
+		Now:         time.Now,
+	})
 	server := &http.Server{
 		Handler: httpapi.New(httpapi.Options{
 			DB:              handle,
@@ -115,9 +133,41 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 			Hostname:        os.Hostname,
 			ClaudeConfigDir: envValue(lookupEnv, "CLAUDE_CONFIG_DIR"),
 			CodexHome:       envValue(lookupEnv, "CODEX_HOME"),
+			UsageCollector:  collector,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	var supervisor *workers.Supervisor
+	if cfg.Workers {
+		supervisor = workers.NewSupervisor(slog.Default(), cfg.WorkersImmediate,
+			workers.MetricsWorker(workers.MetricsWorkerOptions{
+				DB:        handle,
+				DBPath:    filepath.Join(jaxosHome, "jaxos.db"),
+				JaxosHome: jaxosHome,
+				UserHome:  userHome,
+				Probes:    workers.DefaultMetricsProbes(host.ExecRunner{}),
+				Now:       time.Now,
+			}),
+			workers.WorkflowPollWorker(workers.WorkflowPollOptions{
+				DB:        handle,
+				JaxosHome: jaxosHome,
+				UserHome:  userHome,
+				CodexHome: envValue(lookupEnv, "CODEX_HOME"),
+				Runner:    host.ExecRunner{},
+				Now:       time.Now,
+				LookupEnv: lookupEnv,
+			}),
+			workers.UsageWorker(collector),
+		)
+		supervisor.Start(workerCtx)
+	}
+	defer func() {
+		cancelWorkers()
+		if supervisor != nil {
+			supervisor.Wait()
+		}
+	}()
 	slog.Info("jaxos serve ready",
 		"addr", ln.Addr().String(),
 		"home", jaxosHome,
@@ -131,6 +181,7 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	go func() { serveErr <- server.Serve(ln) }()
 	select {
 	case <-ctx.Done():
+		cancelWorkers()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
@@ -141,6 +192,7 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 		}
 		return nil
 	case err := <-serveErr:
+		cancelWorkers()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
