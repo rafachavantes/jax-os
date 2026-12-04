@@ -8,7 +8,9 @@ vi.mock("use-intl", () => ({
 }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({}),
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
+  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
   useQuery: () => ({ data: { ok: true, data: { integrations: { github: true } } } }),
 }));
 const postSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true, data: {} })));
@@ -252,7 +254,7 @@ describe("Respond opens only the card holding the event (spec §8.4)", () => {
 import { ProjectsColumn } from "./ProjectsColumn";
 import { footerSegments } from "./GroupFrame";
 import { missionOf, mkActivity, mkHubProject, mkPane, mkProject, mkSeat, mkSplit, runSummary, U as FU } from "@/lib/multiSessionFixtures";
-import type { HubActiveRun, HubSessionSplit } from "@/server/db/workflows";
+import type { HubActiveRun, HubSessionSplit } from "@/types/workflow";
 import { AnswerDraftsProvider } from "./AnswerDrafts";
 
 const A = FU("a");

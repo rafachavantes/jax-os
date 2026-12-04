@@ -1,5 +1,6 @@
-import type { DirListing, SearchHit, SearchScope } from "../server/collectors/files";
-import type { ContentHit } from "../server/collectors/fileContentSearch";
+import { apiFetch } from "@/api/client";
+import type { DirListing, SearchHit, SearchScope } from "@/types/files";
+import type { ContentHit } from "@/types/files";
 import { serializeScope } from "./filesWorkspace";
 
 export type FileSearchResponse = { ok: true; data: SearchHit[]; truncated: boolean } | { ok: false; error: string };
@@ -9,7 +10,7 @@ export async function fetchFileSearch(q: string, scope: SearchScope, signal: Abo
   // a name with `#`, `&`, `?`, or `%` would truncate or corrupt the query string unencoded. The
   // server side needs no matching decode: `new URL(req.url).searchParams.get("scope")` already
   // decodes it, same as it always has for `q`.
-  const response = await fetch(`/api/files/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(serializeScope(scope))}`, { signal });
+  const response = await apiFetch(`/api/files/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(serializeScope(scope))}`, { signal });
   if (!response.ok) throw new Error("file search unavailable");
   return response.json();
 }
@@ -18,7 +19,7 @@ export type ContentSearchResponse = { ok: true; data: ContentHit[]; truncated: b
 
 export async function fetchContentSearch(q: string, scope: SearchScope, signal: AbortSignal): Promise<ContentSearchResponse> {
   // Round-2 (d4876572f596) F4: same reason as fetchFileSearch above.
-  const response = await fetch(`/api/files/content-search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(serializeScope(scope))}`, { signal });
+  const response = await apiFetch(`/api/files/content-search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(serializeScope(scope))}`, { signal });
   if (!response.ok) throw new Error("content search unavailable");
   return response.json();
 }
@@ -26,7 +27,7 @@ export async function fetchContentSearch(q: string, scope: SearchScope, signal: 
 // §9 round-4 F1: reuses the EXISTING tree listing route, no new endpoint.
 export type RepoNamesResponse = { ok: true; data: DirListing } | { ok: false; error: string };
 export async function fetchRepoNames(fetchImpl: typeof fetch = fetch): Promise<RepoNamesResponse> {
-  const response = await fetchImpl("/api/files/tree?root=repos&rel=");
+  const response = await apiFetch("/api/files/tree?root=repos&rel=", undefined, fetchImpl);
   return response.json();
 }
 export function repoNamesFromListing(listing: DirListing): string[] {

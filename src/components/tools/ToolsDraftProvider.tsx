@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import {
@@ -78,7 +79,7 @@ export function useToolsDraft(): ToolsDraftApi {
 
 export async function postJson(url: string, body: unknown): Promise<unknown> {
   try {
-    return await fetch(url, {
+    return await apiFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

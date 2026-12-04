@@ -1,4 +1,4 @@
-import type { MutationPage, MutationRow } from "@/server/db/mutations";
+import type { MutationPage, MutationRow } from "@/types/audit";
 
 export type AuditViewState = {
   identity: string;

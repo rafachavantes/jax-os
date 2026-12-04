@@ -2,12 +2,10 @@
 // vitest's `--dir src` collects `*.test.ts(x)` only, so this module ships with the suite.
 import type { Envelope } from "./api";
 import { buildMission, type Mission } from "./mission";
-import type { Project } from "../server/collectors/projects";
-import type { PrResult } from "../server/collectors/github";
-import type { WorktreeResult } from "../server/collectors/worktrees";
-import type {
-  HubActiveRunSummary, HubEnvelopeData, HubPane, HubProject, HubScopedActivity, HubSessionSeat, HubSessionSplit,
-} from "../server/db/workflows";
+import type { Project } from "@/types/mission";
+import type { PrResult } from "@/types/mission";
+import type { WorktreeResult } from "@/types/mission";
+import type { HubActiveRunSummary, HubEnvelopeData, HubPane, HubProject, HubScopedActivity, HubSessionSeat, HubSessionSplit } from "@/types/workflow";
 
 export const NOW = Date.parse("2026-11-12T12:00:00-03:00");
 

@@ -13,8 +13,8 @@ import {
 import { searchHref } from "@/lib/cockpitUrl";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { ExecutionRows } from "@/components/executions/ExecutionRows";
-import type { ExecutionPage } from "@/server/db/workflows";
-import type { InspectionRow } from "@/server/collectors/execution-inspection";
+import type { ExecutionPage } from "@/types/workflow";
+import type { InspectionRow } from "@/types/workflow";
 
 function apiHref(filters: ExecutionFilters, cursor: string | null): string {
   const params = serializeExecutionSearch(new URLSearchParams(), filters);

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Envelope } from "@/lib/api";
-import type { KanbanIssue } from "@/server/collectors/linear";
+import type { KanbanIssue } from "@/types/kanban";
 import {
   nextLabelSet, parseCreateResponse, postCreateIssue, PropertiesSidebar, reconcileWrite, releaseLabelLock, reserveAndWrite, reserveField, runWriteField, sameLabelSet, write, writeGuidance,
 } from "./PropertiesSidebar";

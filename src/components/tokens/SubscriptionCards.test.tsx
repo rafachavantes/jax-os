@@ -42,7 +42,7 @@ vi.mock("@tanstack/react-query", () => ({
       : { data: undefined },
 }));
 
-import { SubscriptionCards } from "./SubscriptionCards";
+import { mergeHeld, SubscriptionCards } from "./SubscriptionCards";
 
 describe("SubscriptionCards", () => {
   it("shows last provider usage under a section error", () => {
@@ -203,5 +203,27 @@ describe("SubscriptionCards", () => {
       harness[flag] = true;
       harness.agyEnabled = false;
     }
+  });
+});
+
+describe("mergeHeld (React 19: no ref reads/writes during render)", () => {
+  it("retains the second identical poll's timestamp through a later provider failure", () => {
+    const usage = { provider: "anthropic" as const, plan: null, fiveHour: null, weekly: null, models: [] };
+    const poll = {
+      anthropic: { ok: true as const, data: usage },
+      codex: { ok: false as const, error: "down" },
+      opencode: { ok: false as const, error: "down" },
+      gemini: { ok: false as const, error: "down" },
+    };
+    const first = mergeHeld({}, poll, 100);
+    expect(first.anthropic?.updatedAt).toBe(100);
+    const second = mergeHeld(first, poll, 200);
+    expect(second.anthropic?.updatedAt).toBe(200);
+    const failure = mergeHeld(second, {
+      ...poll,
+      anthropic: { ok: false, error: "expired" },
+    }, 300);
+    expect(failure.anthropic?.updatedAt).toBe(200);
+    expect(failure.anthropic?.data).toEqual(usage);
   });
 });

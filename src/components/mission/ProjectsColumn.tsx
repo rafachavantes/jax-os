@@ -2,11 +2,11 @@
 
 import { useTranslations } from "use-intl";
 import { useState } from "react";
-import { applySavedOrder, layoutMap, type PrScope } from "@/lib/cockpitLayout";
+import { applySavedOrder, layoutMap, type CockpitSnapshot, type PrScope } from "@/lib/cockpitLayout";
 import {
   beginSave, cancelOrganize, draftDrop, draftMove, draftWidth, enterOrganize,
   initialOrganizeState, reloadOrganize, saveConflicted, saveFailed, saveSucceeded,
-  useCockpitSnapshot, useCockpitWrites, type OrganizeState,
+  useCockpitPrefsMutation, useCockpitSnapshot, useCockpitWrites, type CockpitWriteData, type OrganizeState,
 } from "@/lib/cockpitPrefsQuery";
 import { boardEntries, cardKey, hiddenBoardCards, sessionDisplay, type Mission, type MissionBucket, type MissionBucketSummary, type MissionCard } from "@/lib/mission";
 import { PrefsButtons, ProjectCard } from "./ProjectCard";
@@ -138,6 +138,7 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
   // urgency/time/dir order and third widths in force, with Save/Reset disabled (plan F2).
   const snapshotQuery = useCockpitSnapshot();
   const writes = useCockpitWrites();
+  const cockpitMutation = useCockpitPrefsMutation();
   const snapshot = snapshotQuery.data?.data ?? null;
   const preferencesUnavailable = snapshotQuery.isError && snapshot === null;
   const [organize, setOrganize] = useState(initialOrganizeState);
@@ -179,7 +180,7 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     const started = beginSave(organize);
     setOrganize(started);
     try {
-      const result = await writes.saveLayout(started.baseRevision!, started.draft!);
+      const result = (await cockpitMutation.mutateAsync({ action: "layout-save", expectedRevision: started.baseRevision!, projects: started.draft! })) as CockpitWriteData;
       writes.apply(result.snapshot);
       setOrganize(result.conflict ? saveConflicted(started, result.snapshot) : saveSucceeded(result.snapshot));
     } catch (e) {
@@ -198,7 +199,7 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     const started: typeof organize = organize.draft !== null ? beginSave(organize) : { ...organize, status: "saving" };
     setOrganize(started);
     try {
-      const result = await writes.resetLayout(revision);
+      const result = (await cockpitMutation.mutateAsync({ action: "layout-reset", expectedRevision: revision })) as CockpitWriteData;
       writes.apply(result.snapshot);
       setOrganize(result.conflict ? saveConflicted(started, result.snapshot) : saveSucceeded(result.snapshot));
     } catch (e) {
@@ -223,7 +224,7 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     setScopeBusy(true);
     setScopeError(null);
     try {
-      const next = await writes.savePrScope(scope);
+      const next = (await cockpitMutation.mutateAsync({ action: "pr-scope", scope })) as CockpitSnapshot;
       writes.apply(next);
     } catch (e) {
       setScopeError(e instanceof Error ? e.message : String(e));

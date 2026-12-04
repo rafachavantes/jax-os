@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useTranslations } from "use-intl";
-import type { InventoryItem, InventoryPreview } from "@/server/collectors/inventory"; // type-only
+import type { InventoryItem, InventoryPreview } from "@/types/tools"; // type-only
 import { ModalDialog } from "../ModalDialog";
 import css from "./tools.module.css";
 

@@ -1,4 +1,4 @@
-import type { KanbanBoard, KanbanIssue } from "@/server/collectors/linear";
+import type { KanbanBoard, KanbanIssue } from "@/types/kanban";
 
 export type SortKey = "priority" | "updated" | "created" | "number" | "status";
 export type Filters = { query: string; project: string | null; priority: number | null; label: string | null; assignee: string | null };

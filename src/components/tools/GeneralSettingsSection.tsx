@@ -1,9 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
-import { postGeneralSettings, SETTINGS_QUERY_KEY, useGeneralSettings, type GeneralSettings } from "../../lib/settingsQuery";
+import { useGeneralSettings, useUpdateGeneralSettingsMutation, type GeneralSettings } from "../../lib/settingsQuery";
 import { Switch } from "../Switch";
 import { SourceWarning } from "../mission/SourceWarning";
 import css from "./tools.module.css";
@@ -49,8 +48,8 @@ const INTEGRATION_ROWS: {
 
 export function GeneralSettingsSection() {
   const t = useTranslations("tools");
-  const qc = useQueryClient();
   const query = useGeneralSettings();
+  const update = useUpdateGeneralSettingsMutation();
   const [draft, setDraft] = useState<GeneralSettings | null>(null);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -67,18 +66,15 @@ export function GeneralSettingsSection() {
   const envFileState = query.data?.ok ? query.data.envFileState : "missing";
   const credentialsConfigured = query.data?.ok ? query.data.credentialsConfigured : undefined;
 
-  async function save() {
+  function save() {
     if (!current || pending) return;
     setPending(true);
     setFailed(false);
-    const res = await postGeneralSettings(current);
-    setPending(false);
-    if (res.ok) {
-      qc.setQueryData(SETTINGS_QUERY_KEY, res);
-      setDraft(null);
-    } else {
-      setFailed(true);
-    }
+    update.mutate(current, {
+      onSuccess: (res) => { if (res.ok) setDraft(null); else setFailed(true); },
+      onError: () => setFailed(true),
+      onSettled: () => setPending(false),
+    });
   }
 
   if (unreadable) return <SourceWarning label={t("general.settingsUnreadable")} />;

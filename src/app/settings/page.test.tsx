@@ -8,11 +8,13 @@ vi.mock("use-intl", () => ({
 }));
 const harness = vi.hoisted(() => ({ settings: undefined as unknown }));
 vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
   useQuery: (opts?: { queryKey?: unknown[] }) => ({
     data: opts?.queryKey?.[0] === "settings" ? harness.settings : undefined,
     isError: false, dataUpdatedAt: 0, error: undefined,
   }),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
 }));
 vi.mock("@/components/rules/RulesSection", () => ({ RulesSection: () => createElement("div", null, "rules") }));
 vi.mock("@/components/tools/InventorySection", () => ({ InventorySection: () => createElement("div", null, "inventory") }));

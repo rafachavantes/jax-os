@@ -1,9 +1,10 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "use-intl";
 import { ChevronLeft, ChevronRight, Folder } from "lucide-react";
-import type { DirListing, RepoRef } from "@/server/collectors/files";
+import type { DirListing, RepoRef } from "@/types/files";
 import { breadcrumbSegments } from "@/lib/breadcrumb";
 import { fetchRepoNames, repoNamesFromListing } from "@/lib/fileSearch";
 import { displayedTarget, relativeToScope, scopedRel } from "@/lib/filesWorkspace";
@@ -38,7 +39,7 @@ export function MobileFileNav({ onOpenFile }: { onOpenFile?: () => void } = {}) 
 
   const query = useQuery<{ ok: true; data: DirListing } | { ok: false; error: string }>({
     queryKey: ["files", "tree", target.root, target.rel],
-    queryFn: async () => (await fetch(`/api/files/tree?root=${target.root}&rel=${encodeURIComponent(target.rel)}`)).json(),
+    queryFn: async () => (await apiFetch(`/api/files/tree?root=${target.root}&rel=${encodeURIComponent(target.rel)}`)).json(),
   });
   const listing = query.data?.ok ? query.data.data : null;
   const failed = query.isError || (query.data != null && !query.data.ok);

@@ -1,20 +1,10 @@
-export type Envelope<T> = { ok: true; data: T } | { ok: false; error: string };
+import type { Envelope } from "@/types/api";
+import { apiGetEnvelope } from "@/api/client";
+
+export type { Envelope, TtydConfig } from "@/types/api";
 
 export async function fetchEnvelope<T>(url: string, signal?: AbortSignal): Promise<Extract<Envelope<T>, { ok: true }>> {
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error("unavailable");
-  let json: unknown;
-  try {
-    json = await res.json();
-  } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") throw e;
-    if (e instanceof Error && e.name === "AbortError") throw e;
-    throw new Error("unavailable");
-  }
-  if (!json || typeof json !== "object" || !("ok" in json)) throw new Error("unavailable");
-  const env = json as Envelope<T>;
-  if (!env.ok) throw new Error(env.error || "unavailable");
-  return env;
+  return apiGetEnvelope<T>(url, signal);
 }
 
 export function retainOkMeta<T>(
@@ -26,9 +16,4 @@ export function retainOkMeta<T>(
   return { data: previous?.data, error: incoming.error, updatedAt: previous?.updatedAt };
 }
 
-export type TtydConfig = {
-  configured: boolean;
-  reachable: boolean;
-  roUrl?: string;
-  rwUrl?: string;
-};
+

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { SETTINGS_QUERY_KEY } from "@/lib/settingsQuery";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import { fetchEnvelope } from "@/lib/api";
 import { isValidCredentialEnvName, type CredentialRef, type EditorRevision } from "@/lib/agent-settings";
@@ -73,6 +74,10 @@ export function ProviderCredentialDialog({
     return isValidCredentialEnvName(env) ? { kind: "env", env } : null;
   }
 
+  const writeMutation = useMutation({
+    mutationFn: (body: Record<string, unknown>) => postJson("/api/opencode-providers", body),
+  });
+
   async function submit() {
     const target = request.expected ?? expected;
     if (pending || !target || attempted.current) return;
@@ -84,7 +89,7 @@ export function ProviderCredentialDialog({
     attempted.current = true;
     setPending(true);
     try {
-      const res = await postJson("/api/opencode-providers", {
+      const res = await writeMutation.mutateAsync({
         action: "bind-credential",
         expected: target,
         connection: request.providerId,
@@ -95,6 +100,7 @@ export function ProviderCredentialDialog({
       if (classified.kind === "ok") {
         void qc.invalidateQueries({ queryKey: ["opencode-providers"] });
         void qc.invalidateQueries({ queryKey: ["agent-settings"] });
+        void qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
         onClose();
         return;
       }

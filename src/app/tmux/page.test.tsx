@@ -311,8 +311,8 @@ describe("bounded target validation results (M3b corrections)", () => {
   });
 
   it("keeps the fixed polling, timeout and freshness bounds and never shares a cache entry across lifetimes", () => {
-    expect(targetQueryKey("card|a", "", 1)).not.toEqual(targetQueryKey("card|a", "", 2));
-    expect(targetQueryKey("card|a", "", 1)).toEqual(targetQueryKey("card|a", "", 1));
+    expect(targetQueryKey("card|a", 1)).not.toEqual(targetQueryKey("card|a", 2));
+    expect(targetQueryKey("card|a", 1)).toEqual(targetQueryKey("card|a", 1));
     expect(TARGET_POLL_MS).toBe(5_000);
     expect(REQUEST_TIMEOUT_MS).toBe(5_000);
     expect(FRESHNESS_MS).toBe(10_000);

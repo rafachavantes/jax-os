@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Envelope } from "@/lib/api";
-import type { MutationPage, MutationRow } from "@/server/db/mutations";
+import type { MutationPage, MutationRow } from "@/types/audit";
 
 const harness = vi.hoisted(() => ({
   query: {

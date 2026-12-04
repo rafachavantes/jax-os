@@ -5,9 +5,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Cpu, HardDrive, MemoryStick } from "lucide-react";
 import { fetchEnvelope } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";
-import type { HealthPayload, HealthLatest } from "@/server/db/metrics";
-import type { Alert, PackageRow, ZombieRow } from "@/server/collectors/alerts";
-import type { ResourcesSection } from "@/server/collectors/environment";
+import type { HealthPayload, HealthLatest } from "@/types/health";
+import type { Alert, PackageRow, ZombieRow } from "@/types/health";
+import type { ResourcesSection } from "@/types/health";
 import { SourceWarning } from "./SourceWarning";
 
 const VISIBLE_PACKAGES = 3;

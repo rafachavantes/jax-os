@@ -2,40 +2,9 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realp
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { reposRoot } from "../reposRoot";
 
-export type ProjectStage = "spec" | "build" | "review" | "test" | "ship";
-// Spec B §2.6: `state` is retired. `gate` is a commitment, not an activity — null is the normal
-// case, and it is optional on disk (absence means nothing waits on a human).
-export type ProjectGate = "awaiting-approval" | "blocked";
+import type { Project, ProjectGate, ProjectScan, ProjectStage } from "@/types/mission";
 
-export type Project = {
-  dir: string;
-  // Repos-root-relative POSIX location of a nested project (`parent/child`), from actual
-  // directory names. Direct children omit it. Filesystem consumers use `path ?? dir`; every
-  // identity/response key stays `dir`.
-  path?: string;
-  name: string;
-  stage: ProjectStage;
-  gate: ProjectGate | null;
-  // true only when `gate` was read from the deprecated `state:` alias (§2.6) — lets the UI
-  // show a muted "legacy field" hint so the migration off `state:` is visible and finite.
-  legacyGateField: boolean;
-  builder: string;
-  branch: string;
-  tmux?: string;
-  flag?: string;
-  updated: string;
-  now: string;
-  // Parsed from `## Residuals`, one entry per bullet line — accepted risks to revisit (§4.3).
-  residuals: string[];
-  // status.md's own mtime, ISO string — matches workflow_events.ts's own `ts` column format so
-  // Task 4's freshness count can compare them directly in SQL (§4.4).
-  statusMtime: string;
-  // Phase 3 §10: `archived: true` marks a project as archived; any other/absent value is false,
-  // the same one-line hand-parsed pattern as flag/gate.
-  archived: boolean;
-};
-
-export type ProjectScan = { projects: Project[]; skipped: number; reposRoot: string };
+export type { Project, ProjectGate, ProjectScan, ProjectStage };
 
 const STAGES = ["spec", "build", "review", "test", "ship"] as const;
 const GATES = ["awaiting-approval", "blocked"] as const;

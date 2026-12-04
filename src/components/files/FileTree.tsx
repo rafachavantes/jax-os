@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch, apiUrl } from "@/api/client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -10,8 +11,8 @@ import {
 } from "lucide-react";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
-import type { DirListing, RepoRef, Root } from "@/server/collectors/files";
-import type { FileGitStatus } from "@/server/collectors/gitStatus";
+import type { DirListing, RepoRef, Root } from "@/types/files";
+import type { FileGitStatus } from "@/types/files";
 import type { InlineEdit, OpNote } from "@/lib/filesWorkspace";
 import { affectedPath, relativeToScope, scopedRel, serializeScope } from "../../lib/filesWorkspace";
 import { breadcrumbSegments } from "../../lib/breadcrumb";
@@ -187,7 +188,7 @@ export type DirFetchOutcome = { ok: true; children: { id: string; data: TreeNode
 // without mounting a tree.
 export async function fetchDirChildren(root: Root, rel: string, fetchImpl: typeof fetch = fetch): Promise<DirFetchOutcome> {
   try {
-    const envelope: Envelope<DirListing> = await (await fetchImpl(`/api/files/tree?root=${root}&rel=${encodeURIComponent(rel)}`)).json();
+    const envelope: Envelope<DirListing> = await (await apiFetch(`/api/files/tree?root=${root}&rel=${encodeURIComponent(rel)}`, undefined, fetchImpl)).json();
     if (!envelope.ok) return { ok: false };
     return { ok: true, children: buildTreeChildren(envelope.data, root, rel) };
   } catch {
@@ -509,7 +510,7 @@ export function FileTree({ expanded, onToggle, onOpenFile, onOpenFilePinned, act
                 uploadRef.current?.click();
               })
             : [
-                { id: "download", label: t("download"), onSelect: () => { window.location.href = `/api/files/download?root=${d.root}&rel=${encodeURIComponent(d.rel)}`; } },
+                { id: "download", label: t("download"), onSelect: () => { window.location.href = apiUrl(`/api/files/download?root=${d.root}&rel=${encodeURIComponent(d.rel)}`); } },
                 ...commonItems(t, ws, d.root, d.rel, d.parentRel, d.name),
               ];
           menuRows.push({ id: item.getId(), items });

@@ -1,13 +1,13 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, useLayoutEffect } from "react";
 import { useTranslations } from "use-intl";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { fetchEnvelope } from "@/lib/api";
 import type { Routing } from "@/lib/agent-settings";
 import { comparisonUrl, evaluateEndpoint, singlePercentileKey, type Match } from "@/lib/openrouter-comparison";
-import type { EndpointComparison, EndpointRow } from "@/server/collectors/openrouter";
+import type { EndpointComparison, EndpointRow } from "@/types/tools";
 import css from "./tools.module.css";
 
 export type EndpointComparisonHandle = { open: (refresh: boolean) => void };
@@ -120,7 +120,7 @@ export const EndpointComparisonDialog = forwardRef<
   const t = useTranslations("tools");
   const dialogRef = useRef<HTMLDialogElement>(null);
   const contextRef = useRef({ connection, model });
-  contextRef.current = { connection, model };
+  useLayoutEffect(() => { contextRef.current = { connection, model }; }, [connection, model]);
   const controllerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const [state, setState] = useState<RequestState>({ status: "idle", data: null, error: null, stale: false });

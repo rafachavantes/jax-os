@@ -1,7 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { focusManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import type { IssueDetail } from "@/server/collectors/linear";
+import type { IssueDetail } from "@/types/kanban";
 
 const harness = vi.hoisted(() => {
   const detail: { data: unknown; isLoading: boolean; isError: boolean; dataUpdatedAt?: number } = {
@@ -9,25 +10,95 @@ const harness = vi.hoisted(() => {
     isLoading: false,
     isError: false,
   };
-  return { detail, queryKeys: [] as string[][] };
+  return { detail, queryKeys: [] as string[][], queryOptions: [] as Record<string, unknown>[] };
 });
 
 vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));
-vi.mock("@tanstack/react-query", () => ({
-  useQuery: (opts: { queryKey: string[] }) => {
-    harness.queryKeys.push(opts.queryKey);
-    if (opts.queryKey.includes("issue")) return harness.detail;
-    if (opts.queryKey.includes("labels")) return { data: { ok: true, data: detail.issue.labels } };
-    if (opts.queryKey.includes("members")) return { data: { ok: true, data: [{ id: "u9", displayName: "Ana" }] } };
-    return { data: { ok: true, data: [] } };
-  },
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-}));
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
+  return {
+    ...actual,
+    useQuery: (opts: { queryKey: string[]; refetchOnWindowFocus?: boolean }) => {
+      harness.queryKeys.push(opts.queryKey);
+      harness.queryOptions.push(opts);
+      if (opts.queryKey.includes("issue")) return harness.detail;
+      if (opts.queryKey.includes("labels")) return { data: { ok: true, data: detail.issue.labels } };
+      if (opts.queryKey.includes("members")) return { data: { ok: true, data: [{ id: "u9", displayName: "Ana" }] } };
+      return { data: { ok: true, data: [] } };
+    },
+    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  };
+});
 
-import { IssueDetailOverlay, applyCommentOptimistic, reconcileCommentCache, shouldConfirmDiscard } from "./IssueDetailOverlay";
+import {
+  IssueDetailOverlay,
+  applyCommentOptimistic,
+  issueDetailQueryOptions,
+  reconcileCommentCache,
+  shouldConfirmDiscard,
+} from "./IssueDetailOverlay";
+
+describe("IssueDetailOverlay focus freshness", () => {
+  it("keeps refetchOnWindowFocus on for the open issue query", () => {
+    harness.detail = { data: { ok: true, data: detail }, isLoading: false, isError: false };
+    renderToStaticMarkup(createElement(IssueDetailOverlay, { issueId: "i9", onClose: () => {} } as never));
+    const issue = harness.queryOptions.find((o) => (o.queryKey as string[]).includes("issue"));
+    expect(issue?.refetchOnWindowFocus).toBe(true);
+  });
+
+  it("refetches a stale open issue on window focus return even when global defaults disable focus refetch (F11)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, data: detail }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: {
+          staleTime: 5_000,
+          retry: false,
+          refetchOnWindowFocus: false,
+          refetchOnReconnect: true,
+        },
+      },
+    });
+    client.mount();
+    const observer = new QueryObserver(client, issueDetailQueryOptions("i9"));
+    const unsub = observer.subscribe(() => {});
+    try {
+      await vi.waitFor(() => {
+        const res = observer.getCurrentResult();
+        expect(res.status).toBe("success");
+        expect(res.fetchStatus).toBe("idle");
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe("/api/kanban/issue?id=i9");
+
+      // Mark cached issue stale, then simulate losing and regaining window focus
+      client.setQueryData(
+        ["kanban", "issue", "i9"],
+        { ok: true, data: detail },
+        { updatedAt: Date.now() - 10_000 },
+      );
+      expect(observer.getCurrentResult().isStale).toBe(true);
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      expect(fetchMock.mock.calls[1][0]).toBe("/api/kanban/issue?id=i9");
+    } finally {
+      unsub();
+      client.unmount();
+      focusManager.setFocused(undefined);
+      client.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 // fully populated off-board issue: different team, normally excluded current
 // state (canceled), its own assignee/labels/states

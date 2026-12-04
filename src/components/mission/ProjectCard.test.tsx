@@ -20,7 +20,9 @@ vi.mock("@/components/RelativeTime", () => ({ RelativeTime: ({ epochMs }: { epoc
 // useQuery answers the settings key (`useGeneralSettings`, Task 5's github gate) and nothing
 // else; the harness flag lets the github-off test flip it for one render.
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({}),
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
+  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined) }),
   useQuery: (opts: { queryKey: unknown[] }) =>
     opts.queryKey[0] === "settings"
       ? harness.settingsMode === "loading"

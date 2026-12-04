@@ -7,7 +7,9 @@ import { INCARNATION_RE } from "../../lib/sessionAccess";
 import { isCodexCommand } from "./workflow-tmux";
 import type { CodexSnapshot } from "./workflow-codex";
 
-export type CodexTerminal = { pane: string; tmuxIncarnation: string; session: string };
+import type { CodexTerminal } from "@/types/mission";
+
+export type { CodexTerminal };
 export type CodexTerminalObservation = CodexTerminal & {
   command: string; dead: boolean; eligible: boolean; title: string;
 };

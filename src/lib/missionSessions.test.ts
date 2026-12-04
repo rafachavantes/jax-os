@@ -6,8 +6,8 @@ import {
   missionOf, mkActivity, mkHubProject, mkPane, mkProject, mkSeat, mkSplit, runSummary, NOW, U,
 } from "./multiSessionFixtures";
 import { buildMission, type Mission } from "./mission";
-import type { HubActiveRun, HubPane, HubSessionSeat, HubSessionSplit } from "../server/db/workflows";
-import type { WorktreeResult } from "../server/collectors/worktrees";
+import type { HubActiveRun, HubPane, HubSessionSeat, HubSessionSplit } from "@/types/workflow";
+import type { WorktreeResult } from "@/types/mission";
 
 const A = U("a");
 const B = U("b");

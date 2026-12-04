@@ -17,7 +17,7 @@ import SettingsPage from "@/app/settings/page";
 import { readLocalePref, readSidebarPref, readThemePref, resolveEffectiveLocale } from "@/lib/preferences";
 import { bannerLabelKey } from "@/lib/settingsBanner";
 import { useGeneralSettings, type GeneralSettingsResult } from "@/lib/settingsQuery";
-import type { Locale } from "@/server/settings";
+import type { Locale } from "@/types/settings";
 import en from "../../messages/en-US.json";
 import pt from "../../messages/pt-BR.json";
 import { SpaLocaleContext } from "./SpaLocaleContext";

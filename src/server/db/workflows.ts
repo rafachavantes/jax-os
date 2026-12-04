@@ -111,7 +111,6 @@ export function setForwardTypes(db: Database.Database, types: EventType[], now =
 
 // ---- Phase 3: hide/pin preferences + auto-hide threshold (spec §10, Decisions 15/16/20) ----------
 
-export type ProjectPrefs = { pinned: boolean; hiddenAt: string | null };
 
 // EVERY row, no membership window (spec round 3 F1): a status-only project keeps its pin/hide even
 // with no live pane and no event in 30 days. Keyed by project so buildModel joins it per card.
@@ -899,13 +898,17 @@ export type LiveSnapshot = {
   codexTerminals?: CodexTerminalObservation[];
 };
 
-export type Capsule = { status: string; minutes: number | null; declaredAt: string; eventId: number; mergeAsk: number | null; question: string | null; answerable?: boolean; mergeBranch?: string; mergeTarget?: string };
-
-export type PendingQuestion = {
-  eventId: number;
-  pane: string;
-  tmuxIncarnation: string;
-  payload: Record<string, unknown>;
+import type {
+  Capsule, ExecutionPage, HubActiveRun, HubActiveRunSummary, HubCodexSession, HubCodexSource,
+  HubEnvelopeData, HubLastRun, HubPane, HubProject, HubScopedActivity, HubSessionSeat,
+  HubSessionSplit, HubSessionStatus, HubTimelineEvent, HubTmuxSource, LoopSummary, PaneRuntime,
+  PendingQuestion, ProjectPrefs,
+} from "@/types/workflow";
+export type {
+  Capsule, ExecutionPage, HubActiveRun, HubActiveRunSummary, HubCodexSession, HubCodexSource,
+  HubEnvelopeData, HubLastRun, HubPane, HubProject, HubScopedActivity, HubSessionSeat,
+  HubSessionSplit, HubSessionStatus, HubTimelineEvent, HubTmuxSource, LoopSummary, PaneRuntime,
+  PendingQuestion, ProjectPrefs,
 };
 
 // Session-runtime-label fix: the pane's own harness, for display — never the project-level
@@ -915,7 +918,6 @@ export type PendingQuestion = {
 // paneAgentFilter already restricts pane-carrying rows to claude-* emitters (spec §3), so this
 // self-corrects if that invariant ever changes, and reads "unknown" for a session-registration-
 // only pane with no event row at all (getProjectPanes' own sessionRows fallback).
-export type PaneRuntime = "claude" | "codex" | "agy" | "unknown";
 
 export function runtimeFromEmitter(emitter: string | undefined): PaneRuntime {
   if (emitter?.startsWith("claude-")) return "claude";
@@ -924,211 +926,32 @@ export function runtimeFromEmitter(emitter: string | undefined): PaneRuntime {
   return "unknown";
 }
 
-export type HubPane = {
-  pane: string;
-  tmuxIncarnation: string;
-  session: string | null;
-  role: "lead" | "adhoc" | null;
-  live: boolean;
-  working: boolean;
-  capsule: Capsule | null;
-  pendingQuestion: PendingQuestion | null;
-  lastEventTs: string;
-  subagentCount: number;
-  runtime: PaneRuntime;
-  // Session cards: the agent session (Claude `session_id`, stored as harness_session) this pane
-  // currently hosts for THIS project — the newest agent row on the pane_key that recorded one. null
-  // when nothing on the pane has recorded a session yet (a registration-only pane). The tmux
-  // session/pane above is only WHERE the agent runs; this is WHO it is. Optional so fixtures that
-  // predate session cards need no change.
-  harnessSession?: string | null;
-  // The recorded agent session of the rows behind `capsule` and `pendingQuestion` (null when the
-  // row recorded none). A session card keeps a capsule/question only when it was raised by the
-  // session the card is for — never one left behind on the pane by a previous session.
-  capsuleSession?: string | null;
-  questionSession?: string | null;
-  // Whether `pendingQuestion` can still be answered: false once another conversation owns this
-  // exact pane (any project). Computed with the answer route's own check (questionOwnsPane).
-  // Absent when there is no pending question (and on fixtures predating it).
-  questionAnswerable?: boolean;
-};
-
 // A native Codex session row — NEVER a fabricated pane or incarnation. Membership is
 // derived from validated Codex agent events plus the live runtime snapshot; the runtime is the
 // liveness source. `working`/`attention` are live-runtime facts; `pendingAttention`/`runInFlight`
 // are the current-session correlation used when the runtime is idle. `sourceOk` records whether
 // the runtime snapshot was available at all — a missing source is a warning, never an empty
 // healthy hub.
-export type HubCodexSession = {
-  threadId: string;
-  status: string;
-  activeFlags: string[];
-  sourceOk: boolean;
-  working: boolean;
-  attention: boolean;
-  pendingAttention: boolean;
-  runInFlight: boolean;
-  capsule: Capsule | null;
-  lastEventTs: string | null;
-  subagentCount: number;
-  // A PROVEN existing physical terminal (M3b correction). Absent means no terminal action; this is
-  // a view of an observed pane, never a fabricated seat or a transport reclassification.
-  terminal?: CodexTerminal;
-};
-
-export type HubCodexSource = "ok" | "failed" | "truncated" | "absent";
 // tmux is a separate liveness source from Codex: a genuine listLivePanes failure is a visible
 // source warning, never a quiet healthy zero-agents hub (C4).
-export type HubTmuxSource = "ok" | "failed";
-
-export type HubTimelineEvent = {
-  id: number;
-  ts: string;
-  type: string;
-  pane: string | null;
-  role: string | null;
-  emitter: string;
-  payload: unknown;
-};
-
-export type HubActiveRun = {
-  runId: string;
-  startedAt: string | null;
-  kind: (typeof RUN_KINDS)[number] | null;
-  runtime: (typeof RUNTIMES)[number] | null;
-  target: string | null;
-  count: number;
-  lastStep: string | null;
-  // Provenance only for a run a session owns in ANOTHER project: the project the child
-  // actually targets. Absent for a local run, so old fixtures/envelopes parse unchanged.
-  destinationProject?: string;
-  // The run's unlinked ownership could not be proven because the transport that could hold its
-  // caller seat failed or the match is ambiguous (M1 review F2/F6). Derived per poll, never stored.
-  ownershipUnknown?: boolean;
-};
 
 // A light per-run summary for the Sessions card — every in-flight run as its own line, unlike
 // HubActiveRun (the single newest one, with `count`/`lastStep` for that one summary line only).
-export type HubActiveRunSummary = {
-  runId: string;
-  role: Role;
-  kind: (typeof RUN_KINDS)[number] | null;
-  runtime: (typeof RUNTIMES)[number] | null;
-  target: string | null;
-  startedAt: string | null;
-  destinationProject?: string;
-  ownershipUnknown?: boolean;
-};
-
-export type HubLastRun = {
-  runId: string;
-  role: Role;
-  kind: (typeof RUN_KINDS)[number] | null;
-  runtime: (typeof RUNTIMES)[number] | null;
-  target: string | null;
-  finishedAt: string | null;
-  outcome: string | null;
-  contractStatus: ContractStatus;
-  stage: Stage | null;
-  diagnostic: string | null;
-  headSha: string | null;
-  // Round-3 F1: re-validated defensively (own inline 0..999 bound) since a stored row
-  // can predate this feature or bypass ingress (raw insertEvent in tests) -- same
-  // defensive posture contractStatus/stage already use.
-  findings: { high: number; medium: number; low: number } | null;
-  runtimeModel: string | null;
-  profileName: string | null; // builder-only (Decision 17)
-  reportRel: string | null;
-  targetRel: string | null;
-  // Phase 2 (spec Decision 9, round-3 F3): the build's own --verify/--build, read straight off
-  // its run-started payload (already ingress-validated, LIMITS.verify/build), builder + kind
-  // build only — the merge form's --checks prefill. Never a guess.
-  verifyCommand: string | null;
-  buildCommand: string | null;
-  // Present only when the finished run belongs to a session in ANOTHER project: the project the
-  // child actually targeted. The report/target rel fields were resolved against that destination.
-  destinationProject?: string;
-  // The result's unlinked ownership could not be proven (failed script/Codex source or ambiguous
-  // match); rendered as an ownership-source warning, never as a confident ownerless result.
-  ownershipUnknown?: boolean;
-};
-
 // The session card's stage/branch/Now inputs (spec §7.5): the newest owned run drives the first
 // two, the newest FINISHED owned run's summary is Now — whatever its outcome (a cancelled run's
 // summary says what happened). Not a status.md read: a session's own runs, never the last writer.
-export type HubSessionStatus = {
-  latestKind: (typeof RUN_KINDS)[number] | null;
-  latestTarget: string | null;
-  lastSummary: string | null;
-};
-
 // Session cards (one card per open agent session). Everything a card shows about its own work —
 // activity, runs, last result — is selected by the recorded agent session id, never by recency or
 // by the pane that happens to be live: hook rows carry it as harness_session, and a jaxflow run
 // carries it as caller_session (normalized into the same column by insertEvent); a run-finished
 // row reaches its session through run_id.
-export type HubScopedActivity = {
-  timeline: HubTimelineEvent[];
-  activeRun: HubActiveRun | null;
-  activeRuns: HubActiveRunSummary[];
-  lastRun: HubLastRun | null;
-  heartbeat: number[];
-  lastAction: { tool: string; ts: string } | null;
-  newestEventTs: string | null;
-  // Session scopes only (null for unlinked, an unidentified seat, or a session owning no runs).
-  status: HubSessionStatus | null;
-};
-
 // One open agent session of a project. `sessionId` is the agent session; null only for a live
 // Claude pane that has not recorded one yet (it still is an open session, but owns no runs).
 // `panes` are the live tmux panes hosting it (empty for a native Codex thread) — location only.
-export type HubSessionSeat = {
-  sessionId: string | null;
-  transport: "tmux" | "codex";
-  panes: PaneRef[];
-  // Display name from the runtime registry (spec §9); null when the source has none.
-  name: string | null;
-  activity: HubScopedActivity;
-};
-
 // Present whenever a project has an open session (or unlinked work still in flight). `unlinked`
 // holds every run whose session is not one of the open seats (dashboard dispatches, runs from a
 // session that has since closed, legacy runs with no caller session); it is never folded into a
 // session card.
-export type HubSessionSplit = {
-  seats: HubSessionSeat[];
-  unlinked: HubScopedActivity;
-  // The project's last finished run when its owner is not an open seat (spec §6, group footer):
-  // project-wide today's hide rule, never the scoped one.
-  unownedLastRun: HubLastRun | null;
-  // True when an agent source that could hold a run's caller seat failed or was ambiguous, so the
-  // unlinked presentation must say "ownership unknown" instead of a confident no-session finding.
-  unlinkedOwnershipUnknown?: boolean;
-};
-
-export type HubProject = {
-  panes: HubPane[];
-  codexSessions: HubCodexSession[];
-  codexUntracked: boolean;
-  pendingQuestion: PendingQuestion | null;
-  freshnessCount: number;
-  newestEventTs: string | null;
-  timeline: HubTimelineEvent[];
-  activeRun?: HubActiveRun | null;
-  activeRuns: HubActiveRunSummary[];
-  lastRun?: HubLastRun | null;
-  loopSummary?: LoopSummary | null;
-  heartbeat: number[];
-  lastAction: { tool: string; ts: string } | null;
-  split?: HubSessionSplit;
-};
-
-export type HubEnvelopeData = {
-  byProject: Record<string, HubProject>; historicalTruncated: boolean; codexSource: HubCodexSource; tmuxSource: HubTmuxSource;
-  prefs: Record<string, ProjectPrefs>;
-  settings: { archiveAfterDays: number };
-};
-
 const HUB_WINDOW_MS = 30 * 24 * 60 * 60 * 1000; // 30 days, §7.1b
 const HISTORICAL_CAP = 50; // §7.1b
 
@@ -2008,11 +1831,6 @@ function loopRunFinished(db: Database.Database, runId: string): { contractStatus
   return { contractStatus: String(p.contract_status ?? ""), verdict: typeof p.verdict === "string" ? p.verdict : null };
 }
 
-export type LoopSummary = {
-  specCount: number; planCount: number; buildCount: number; diffCount: number;
-  rounds: number; approved: boolean; wallDays: number | null;
-};
-
 // Auto-derived from the latest run-started row's ANCHOR BUILD (L1/L6, round 3 F4) --
 // never the latest row's own raw phase (a diff's longer suffix is never a useful anchor).
 // F4 (round 4): formerly the CLI's `jaxflow loop`; this is now the only implementation --
@@ -2866,7 +2684,6 @@ const EXECUTION_GROUPED = `s AS (
   FROM q
 )`;
 
-export type ExecutionPage = { rows: ExecutionRow[]; nextCursor: string | null };
 
 type ExecutionQueryRow = {
   destination: string;

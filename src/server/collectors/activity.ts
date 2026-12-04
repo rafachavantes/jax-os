@@ -3,13 +3,9 @@ import { join } from "node:path";
 import { getProjects, REPOS_ROOT } from "./projects";
 import { LOCAL_OPTS } from "../inputLimits";
 
-export type Commit = {
-  repo: string;
-  hash: string;
-  author: string;
-  message: string;
-  epoch: number;
-};
+import type { Commit } from "@/types/mission";
+
+export type { Commit };
 
 export function parseGitLog(repo: string, out: string): Commit[] {
   return out

@@ -1,5 +1,5 @@
 import type { WriteGuidance, WriteOutcome } from "@/components/kanban/PropertiesSidebar";
-import type { IssueComment } from "@/server/collectors/linear";
+import type { IssueComment } from "@/types/kanban";
 
 // Identity of the exact comment text the user asked to send. A later draft
 // (newer text, same issue) must never be cleared by the older request's

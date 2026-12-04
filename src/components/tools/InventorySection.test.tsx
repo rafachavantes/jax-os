@@ -10,11 +10,13 @@ vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => harness.query }));
+vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+ useQuery: () => harness.query }));
 vi.mock("./InventoryActionDialog", () => ({ InventoryActionDialog: () => null }));
 
 import { InventorySection } from "./InventorySection";
-import type { InventoryData, InventoryItem } from "@/server/collectors/inventory";
+import type { InventoryData, InventoryItem } from "@/types/tools";
 
 function item(overrides: Partial<InventoryItem> = {}): InventoryItem {
   return {

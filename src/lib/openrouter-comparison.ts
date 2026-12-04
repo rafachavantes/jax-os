@@ -1,6 +1,6 @@
 import type { ConnectionChoice, Percentile, PercentileKey, Routing } from "@/lib/agent-settings";
 import { configuredModels } from "@/lib/agent-settings";
-import type { EndpointRow, EndpointWindow } from "@/server/collectors/openrouter";
+import type { EndpointRow, EndpointWindow } from "@/types/tools";
 
 export type Match = "yes" | "no" | "unknown";
 export type EndpointEvaluation = { eligible: Match; goals: Match | "none" };

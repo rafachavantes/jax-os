@@ -1,10 +1,11 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Pencil, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
-import type { IssueComment, IssueDetail } from "@/server/collectors/linear";
+import type { IssueComment, IssueDetail } from "@/types/kanban";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { Markdown } from "./Markdown";
@@ -69,6 +70,17 @@ export function reconcileCommentCache(
   }
 }
 
+export function issueDetailQueryOptions(issueId: string) {
+  return {
+    queryKey: ["kanban", "issue", issueId] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<DetailEnvelope> =>
+      (await apiFetch(`/api/kanban/issue?id=${encodeURIComponent(issueId)}`, { signal })).json(),
+    // An open issue is live data: returning focus refreshes it even when the
+    // global default disables focus refetching.
+    refetchOnWindowFocus: true as const,
+  };
+}
+
 export function IssueDetailOverlay({
   issueId, onClose, boardIssueIds, onOpenParent,
 }: {
@@ -87,7 +99,7 @@ export function IssueDetailOverlay({
   // increments on every keystroke so a success can only clear the exact text
   // that was sent — a newer draft typed during submission always survives.
   const revisionRef = useRef(0);
-  const sender = useRef(createCommentSender((issueId, body) => write("/api/kanban/comment", { issueId, body }))).current;
+  const [sender] = useState(() => createCommentSender((issueId, body) => write("/api/kanban/comment", { issueId, body })));
 
   const [editing, setEditing] = useState<"title" | "description" | null>(null);
   const [draft, setDraft] = useState("");
@@ -95,13 +107,9 @@ export function IssueDetailOverlay({
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [descDirty, setDescDirty] = useState(false);
   const [pendingDiscard, setPendingDiscard] = useState<"close" | "description" | null>(null);
-  const fieldInflight = useRef(new Set<string>()).current;
+  const [fieldInflight] = useState(() => new Set<string>());
 
-  const detail = useQuery<DetailEnvelope>({
-    queryKey: ["kanban", "issue", issueId],
-    queryFn: async ({ signal }) =>
-      (await fetch(`/api/kanban/issue?id=${encodeURIComponent(issueId)}`, { signal })).json(),
-  });
+  const detail = useQuery<DetailEnvelope>(issueDetailQueryOptions(issueId));
   const d = detail.data?.ok ? detail.data.data : null;
   // the overlay must mount even when the board lacks the issue or is
   // unavailable; every editable/property source of truth lives in the detail

@@ -7,7 +7,7 @@ vi.mock("@/components/RelativeTime", () => ({ RelativeTime: ({ epochMs }: { epoc
 
 import { ExecutionRows, executionRunHref, formatExecutionDuration } from "./ExecutionRows";
 import type { ExecutionRow } from "@/lib/executions";
-import type { InspectionRow } from "@/server/collectors/execution-inspection";
+import type { InspectionRow } from "@/types/workflow";
 
 const RUN = "0123456789ab";
 

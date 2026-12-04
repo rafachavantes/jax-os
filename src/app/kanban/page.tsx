@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "use-intl";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { fetchEnvelope } from "@/lib/api";
 import { filterIssues, sortIssues } from "@/lib/boardView";
 import {
@@ -12,7 +12,7 @@ import {
   type KanbanUrlState,
 } from "@/lib/cockpitUrl";
 import { moveTo, resolveTeamId } from "@/lib/kanbanMove";
-import type { KanbanBoard, LinearTeam } from "@/server/collectors/linear";
+import type { KanbanBoard, LinearTeam } from "@/types/kanban";
 import { KanbanColumn } from "@/components/kanban/KanbanColumn";
 import { ListView } from "@/components/kanban/ListView";
 import { FilterBar } from "@/components/kanban/FilterBar";
@@ -41,7 +41,7 @@ function KanbanPageInner() {
   // both compose onto this ref instead of the second overwriting the
   // first's fields against a stale `url` closure.
   const pendingUrl = useRef(url);
-  pendingUrl.current = url;
+  useLayoutEffect(() => { pendingUrl.current = url; }, [url]);
 
   function replaceUrl(patch: Partial<KanbanUrlState>) {
     const next = mergeKanbanPatch(pendingUrl.current, patch);

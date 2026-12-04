@@ -1,10 +1,11 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useTranslations } from "use-intl";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Root, RepoRef, SearchScope } from "@/server/collectors/files";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
+import type { Root, RepoRef, SearchScope } from "@/types/files";
 import {
   normalizeState,
   parseRecentRepos,
@@ -125,13 +126,13 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
   const [revealRequest, setRevealRequest] = useState<RevealRequest | null>(null);
   const [lineRevealRequest, setLineRevealRequest] = useState<LineRevealRequest | null>(null);
   const depsRef = useRef({ t, qc });
-  depsRef.current = { t, qc };
-  const ctl = useRef(createFilesController({
+  useLayoutEffect(() => { depsRef.current = { t, qc }; }, [t, qc]);
+  const [ctl] = useState(() => createFilesController({
     getDeps: () => ({
       t: depsRef.current.t,
       confirm: (message) => window.confirm(message),
-      fetchJson: (url, init) => fetch(url, init).then((r) => r.json()).catch((e) => ({ ok: false, error: String(e) })),
-      fetchRaw: (url) => fetch(url),
+      fetchJson: (url, init) => apiFetch(url, init).then((r) => r.json()).catch((e) => ({ ok: false, error: String(e) })),
+      fetchRaw: (url) => apiFetch(url),
       saveBlob: (blob, filename) => {
         const objectUrl = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -171,8 +172,8 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
         }
       },
     }),
-  })).current;
-  ctl.setEmit(() => bump((n) => n + 1));
+  }));
+  useLayoutEffect(() => { ctl.setEmit(() => bump((n) => n + 1)); }, [ctl]);
   const treeSnap = ctl.treeSnapshot();
   const editSnap = ctl.editSnapshot();
 

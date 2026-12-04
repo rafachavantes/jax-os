@@ -8,7 +8,10 @@ import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
-vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
+vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+}));
 
 import { ProviderCredentialDialog } from "./ProviderCredentialDialog";
 

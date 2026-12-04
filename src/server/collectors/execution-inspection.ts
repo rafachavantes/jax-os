@@ -13,39 +13,8 @@ import type { GitProbe } from "./projects";
 // current wrapper observation under ONE inspection budget. Every source settles independently:
 // a hung filesystem/manifest/process source never erases another row's known facts.
 
-export type InspectionSelector = {
-  destination: string;
-  runId: string;
-  startEventId: number | null;
-};
-
-export type InspectionCurrent = {
-  outcome: ExecutionOutcome;
-  terminal: boolean;
-  finishEventId: number | null;
-  finishedAt: string | null;
-  contractStatus: ContractStatus | null;
-  durationMs: number | null;
-  // Bounded existing warning codes only, so a fresh finish's contract/conflict warning reaches
-  // the client without exposing raw payload or a new public field.
-  warnings: ExecutionWarning[];
-};
-
-export type InspectionRow = {
-  destination: string;
-  runId: string;
-  branch: string | null;
-  branchSource: "manifest" | null;
-  report: ArtifactLink | null;
-  tests: ArtifactLink | null;
-  observation: WorkerObservation;
-  refreshNeeded: boolean;
-  current: InspectionCurrent | null;
-  warnings: string[];
-  // False means this response did not attempt artifact inspection (database-only path), so a
-  // missing link is "not checked", not "unavailable". A failed/timed-out attempt is true.
-  artifactsChecked?: boolean;
-};
+import type { InspectionCurrent, InspectionRow, InspectionSelector } from "@/types/workflow";
+export type { InspectionCurrent, InspectionRow, InspectionSelector };
 
 export type InspectionDeps = {
   now?: () => number;

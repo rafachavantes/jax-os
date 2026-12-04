@@ -4,7 +4,7 @@ import { useLocale } from "use-intl";
 import { useRouter } from "next/navigation";
 import { writeLocalePref } from "@/lib/preferences";
 import { useSpaLocale } from "@/spa/SpaLocaleContext";
-import type { Locale } from "@/server/settings";
+import type { Locale } from "@/types/settings";
 
 const LOCALES = [
   { value: "pt-BR", label: "PT" },

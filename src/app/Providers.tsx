@@ -8,7 +8,12 @@ import { ToolsCredentialHost } from "@/components/tools/ProviderCredentialDialog
 import { ToolsDraftProvider } from "@/components/tools/ToolsDraftProvider";
 
 export function Providers({ children }: { children: React.ReactNode }) {
-  const [client] = useState(() => new QueryClient());
+  const [client] = useState(() => new QueryClient({
+    defaultOptions: {
+      queries: { staleTime: 5_000, retry: 1, refetchOnWindowFocus: false, refetchOnReconnect: true },
+      mutations: { retry: 0 },
+    },
+  }));
   return (
     <QueryClientProvider client={client}>
       <FilesWorkspaceProvider>

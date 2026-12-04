@@ -2,7 +2,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { jaxosHome } from "./env";
 
-export type EnvFileState = "ok" | "missing" | "not-regular" | "wrong-owner" | "bad-mode";
+import type { EnvFileState } from "@/types/settings";
+export type { EnvFileState };
 
 function envPath(): string {
   return join(jaxosHome(), ".env");

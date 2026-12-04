@@ -8,7 +8,9 @@ vi.mock("use-intl", () => ({
 }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({}),
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
+  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
   useQuery: () => ({ data: { ok: true, data: { integrations: { github: true } } } }),
 }));
 vi.mock("@/lib/mission", async (importOriginal) => {
@@ -22,7 +24,7 @@ import {
 import { ProjectsColumn } from "./ProjectsColumn";
 import { AnswerDraftsProvider, createAnswerDraftStore, draftKeys, draftUpdater } from "./AnswerDrafts";
 import { missionOf, mkActivity, mkHubProject, mkPane, mkSeat, mkSplit, runSummary, U } from "@/lib/multiSessionFixtures";
-import type { HubActiveRun, HubSessionSplit } from "@/server/db/workflows";
+import type { HubActiveRun, HubSessionSplit } from "@/types/workflow";
 
 const A = U("a");
 const B = U("b");

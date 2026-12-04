@@ -12,7 +12,9 @@ vi.mock("use-intl", () => ({
 // behavior can be rendered (the default is "no snapshot yet").
 const cockpitHarness = vi.hoisted(() => ({ data: undefined as unknown, isError: false }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({}),
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
+  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined) }),
   useQuery: (opts: { queryKey: unknown[] }) => opts.queryKey[1] === "cockpit-prefs"
     ? { data: cockpitHarness.data, isError: cockpitHarness.isError }
     : { data: undefined },

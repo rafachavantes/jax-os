@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentsOf } from "@/lib/settingsQuery";
 import type { WriteOutcome } from "@/components/kanban/PropertiesSidebar";
-import type { RulesData } from "@/server/collectors/rules";
+import type { RulesData } from "@/types/tools";
 
 const harness = vi.hoisted(() => ({
   query: { data: undefined as unknown, isError: false, dataUpdatedAt: 0, error: undefined as unknown },
@@ -15,6 +15,8 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
   useQuery: (opts?: { queryKey?: unknown[] }) => (opts?.queryKey?.[0] === "settings" ? harness.settings : harness.query),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));

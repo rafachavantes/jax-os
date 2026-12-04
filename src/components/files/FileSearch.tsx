@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import { useEffect, useState } from "react";
 import { File as FileIcon, Search as SearchIcon } from "lucide-react";
-import type { Root, SearchScope } from "../../server/collectors/files";
+import type { Root, SearchScope } from "@/types/files";
 import { SourceWarning } from "../mission/SourceWarning";
 import { fetchContentSearch, fetchFileSearch, groupContentHits } from "../../lib/fileSearch";
 import { resolveCurrentRepo, repoOf, serializeScope } from "../../lib/filesWorkspace";

@@ -2,8 +2,8 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { IntlProvider } from "use-intl";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ZombieRow } from "@/server/collectors/alerts";
-import type { HealthLatest } from "@/server/db/metrics";
+import type { ZombieRow } from "@/types/health";
+import type { HealthLatest } from "@/types/health";
 import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
 

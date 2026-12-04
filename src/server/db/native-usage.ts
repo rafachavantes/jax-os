@@ -10,49 +10,14 @@ import {
 } from "../collectors/native-usage";
 
 export type UsagePeriod = 7 | 30 | 90;
-export type UsageSlice = {
-  name: string;
-  allInput: number;
-  allOutput: number;
-  tokens: number;
-  cost: number | null;
-  currency: string | null;
-  items: number;
-};
-export type ProjectTotal = { name: string; tokens: number; allInput: number; allOutput: number };
+import type { NativeUsageSnapshot, ProjectTotal, UsageSlice } from "@/types/tokens";
+export type { NativeUsageSnapshot, ProjectTotal, UsageSlice };
 export type NativeContextRow = {
   fileIdentity: string;
   turnId: string;
   rootTurnId: string;
   model: string;
   cwd?: string | null;
-};
-export type NativeUsageSnapshot = {
-  period: number;
-  startDay: string;
-  endDay: string;
-  totalInput: number;
-  totalOutput: number;
-  totalTokens: number;
-  totalCacheRead: number | null;
-  totalCacheWrite: number | null;
-  totalReasoning: number | null;
-  totalCost: number | null;
-  costCurrency: string | null;
-  costCoverage: { measured: number; total: number; unknownUnit: number };
-  daily: { date: string; input: number; output: number; tokens: number }[];
-  byModel: UsageSlice[];
-  byAgent: UsageSlice[];
-  byProject: UsageSlice[];
-  projectTotals: ProjectTotal[];
-  projectTotalsSince: string | null;
-  sessions: { lead: number; child: number };
-  sources: SourceCoverage[];
-  filters: { agents: string[]; models: string[]; projects: string[] };
-  mixedProjectionSessions: number;
-  excludedV1Items: number;
-  history: { cutoffDay: string; indexing: boolean; includesCurrentPartialDay: true };
-  warnings: string[];
 };
 export type FileCheckpoint = {
   source: Harness;

@@ -1,6 +1,6 @@
 "use client";
 
-import type { KanbanIssue } from "@/server/collectors/linear";
+import type { KanbanIssue } from "@/types/kanban";
 import { RelativeTime } from "@/components/RelativeTime";
 
 // Linear priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low

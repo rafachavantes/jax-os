@@ -28,12 +28,8 @@ export function parseWorktreePorcelain(output: string): WorktreeEntry[] {
 
 export type LedgerRow = { id: number; runId: string; kind: "spec" | "plan" | "diff" | "build" | "merge"; branch: string; startedAt: string; status: "running" | "finished"; finishedAt: string | null };
 
-// Session cards: how many of the retained worktrees each agent session's builds left behind.
-// `session` is the build run's recorded agent session (null = none recorded). Optional so every
-// pre-existing producer/fixture of WorktreeResult stays valid.
-export type RetainedWorktreeSession = { session: string | null; count: number };
-
-export type WorktreeResult = { ok: true; count: number; oldestAgeDays: number; sessions?: RetainedWorktreeSession[] } | { ok: false; error: string };
+import type { RetainedWorktreeSession, WorktreeResult } from "@/types/mission";
+export type { RetainedWorktreeSession, WorktreeResult } from "@/types/mission";
 
 type RetainedOpts = { now: string; thresholdDays: number; controlRepoPath: string };
 

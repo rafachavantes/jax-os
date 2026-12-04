@@ -1,3 +1,4 @@
+import { apiFetch } from "@/api/client";
 // The pure join (spec B §7.1, §7.2). Three independently-polled envelopes — status.md scans,
 // the hub (DB + live tmux), and gh PR results — come together here as card models and inbox
 // rows. No I/O, no node built-ins, no VALUE import from src/server/: this file is imported
@@ -6,14 +7,14 @@
 // (the same convention src/server/collectors/projects.ts documents in the opposite direction).
 
 import type { Envelope } from "./api";
-import type { Project, ProjectGate, ProjectScan, ProjectStage } from "../server/collectors/projects";
-import type { Capsule, HubActiveRun, HubActiveRunSummary, HubCodexSession, HubEnvelopeData, HubLastRun, HubPane, HubProject, HubScopedActivity, HubSessionSeat, HubSessionSplit, HubSessionStatus, HubTimelineEvent, LoopSummary, PaneRuntime, PendingQuestion } from "../server/db/workflows";
-import type { CiState, Pr, PrResult } from "../server/collectors/github";
-import type { Commit } from "../server/collectors/activity";
-import type { WorktreeResult } from "../server/collectors/worktrees";
+import type { Project, ProjectGate, ProjectScan, ProjectStage } from "@/types/mission";
+import type { Capsule, HubActiveRun, HubActiveRunSummary, HubCodexSession, HubEnvelopeData, HubLastRun, HubPane, HubProject, HubScopedActivity, HubSessionSeat, HubSessionSplit, HubSessionStatus, HubTimelineEvent, LoopSummary, PaneRuntime, PendingQuestion } from "@/types/workflow";
+import type { CiState, Pr, PrResult } from "@/types/mission";
+import type { Commit } from "@/types/mission";
+import type { WorktreeResult } from "@/types/mission";
 import { CONTRACT_STATUSES, STAGES, paneKey, type ContractStatus, type Role, type Stage } from "./workflow";
 import type { SessionAccessSelector } from "./sessionAccess";
-import type { CodexTerminal } from "../server/collectors/codex-tmux";
+import type { CodexTerminal } from "@/types/mission";
 
 export type MissionState = "unknown" | "needs-you" | "stuck" | "working" | "waiting" | "idle";
 
@@ -1449,7 +1450,7 @@ export function hasQuestionText(card: Pick<MissionCard, "pendingQuestions">): bo
 export async function postWorkflowAction<T>(url: string, body: unknown): Promise<Envelope<T>> {
   let res: Response;
   try {
-    res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    res = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch {
     return { ok: false, error: "network error" };
   }

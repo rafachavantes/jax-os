@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { MetricPoint } from "@/server/db/metrics"; // type-only: erased at build
+import type { MetricPoint } from "@/types/health"; // type-only: erased at build
 
 // Normalizes points into a 0-100 x 0-40 viewBox polyline. Null values break the
 // line (gap), matching "probe failed that round" honestly instead of drawing 0.

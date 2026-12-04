@@ -22,7 +22,8 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
   return {
     ...actual,
     useQuery: ({ queryKey }: { queryKey: unknown[] }) => (queryKey[1] === "afk" ? harness.afkQuery : harness.archiveQuery),
-    useQueryClient: () => ({ setQueryData: vi.fn() }),
+    useQueryClient: () => ({ setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), getQueryData: () => undefined }),
+    useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
   };
 });
 
@@ -122,8 +123,8 @@ describe("postForwardTypes (helper-level, mirrors postPrefsPatch's own conventio
     const post = () => new Promise<Envelope<AfkSettings>>((resolve) => { resolvePost = resolve; });
     const promise = postForwardTypes(client, ["question", "attention-needed"], post);
 
-    // Optimistic: applied synchronously, before the POST has settled at all.
-    expect(client.getQueryData(AFK_QUERY_KEY)).toEqual({ ok: true, data: { enabled: true, forwardTypes: ["question", "attention-needed"] } });
+    // Optimistic: applied before the POST resolves (after cancelQueries settles).
+    await vi.waitFor(() => expect(client.getQueryData(AFK_QUERY_KEY)).toEqual({ ok: true, data: { enabled: true, forwardTypes: ["question", "attention-needed"] } }));
 
     resolvePost({ ok: true, data: { enabled: true, forwardTypes: ["question", "attention-needed"] } });
     expect(await promise).toBe(true);
@@ -166,7 +167,7 @@ describe("handleForwardTypeToggle (review F3 — the actual checkbox handler, te
     );
 
     expect(setSaving).toHaveBeenCalledWith(true);
-    expect(post).toHaveBeenCalledWith("/api/workflow/afk", { forwardTypes: ["question", "attention-needed"] });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith("/api/workflow/afk", { forwardTypes: ["question", "attention-needed"] }));
     expect(client.getQueryData(AFK_QUERY_KEY)).toEqual({ ok: true, data: { enabled: true, forwardTypes: ["question", "attention-needed"] } });
 
     resolvePost({ ok: true, data: { enabled: true, forwardTypes: ["question", "attention-needed"] } });

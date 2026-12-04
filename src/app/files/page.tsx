@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "use-intl";
 import { Search, X } from "lucide-react";
@@ -14,7 +14,7 @@ import { MobileFileNav } from "@/components/files/MobileFileNav";
 import { useFilesWorkspace } from "@/components/files/FilesWorkspaceProvider";
 import { syncFromUrl, syncToUrl } from "@/lib/filesUrl";
 import { openFromSearch, repoOf, serializeScope } from "@/lib/filesWorkspace";
-import type { Root, SearchScope } from "@/server/collectors/files"; // type-only: erased at build, safe in client code
+import type { Root, SearchScope } from "@/types/files"; // type-only: erased at build, safe in client code
 
 function FilesPageInner() {
   const ws = useFilesWorkspace();
@@ -40,7 +40,7 @@ function FilesPageInner() {
     if (phoneEditorHistoryPushed.current) { phoneEditorHistoryPushed.current = false; history.back(); }
   }
   const wsRef = useRef(ws);
-  wsRef.current = ws;
+  useLayoutEffect(() => { wsRef.current = ws; }, [ws]);
   const urlApplied = useRef(false);
   const prevActiveRef = useRef<{ root: Root; rel: string; pinned: boolean } | null>(null);
   const lastWrittenUrlRef = useRef<string | null>(null);

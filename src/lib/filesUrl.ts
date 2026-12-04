@@ -1,4 +1,4 @@
-import type { Root } from "@/server/collectors/files";
+import type { Root } from "@/types/files";
 
 export type FileSelection =
   | { status: "absent" }

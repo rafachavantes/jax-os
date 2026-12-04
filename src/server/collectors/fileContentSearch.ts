@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { activeRoots, EXCLUDES, isSecretName, READ_CAP, relativeWithin, resolveWithin, rootPath, ROOTS, throwIfAborted, type GatedSearchScope, type Root } from "./files";
 
-export type ContentHit = { root: Root; rel: string; line: number; snippet: string };
-export type ContentSearchResult = { hits: ContentHit[]; truncated: boolean };
+import type { ContentHit, ContentSearchResult } from "@/types/files";
+
+export type { ContentHit, ContentSearchResult };
 export const CONTENT_SEARCH_CAP = 200; // matches SEARCH_CAP
 export const CONTENT_SEARCH_TIMEOUT_MS = 5000; // matches SEARCH_TIME_MS
 export const PER_FILE_CAP = 5;

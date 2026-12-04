@@ -3,7 +3,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslations } from "use-intl";
 import { auditStatusKey, mutationSummary } from "@/lib/auditSummary";
-import type { MutationRow } from "@/server/db/mutations";
+import type { MutationRow } from "@/types/audit";
 import { RelativeTime } from "@/components/RelativeTime";
 
 export function StatusCell({ row }: { row: MutationRow }) {

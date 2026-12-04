@@ -1,4 +1,4 @@
-import type { Root, RepoRef, SearchScope } from "@/server/collectors/files"; // type-only: erased at build, safe in client code
+import type { Root, RepoRef, SearchScope } from "@/types/files"; // type-only: erased at build, safe in client code
 
 export type Tab = { root: Root; rel: string; pinned: boolean };
 export type EditState = {

@@ -1,13 +1,14 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "use-intl";
-import { Suspense, useEffect, useReducer, useRef } from "react";
+import { Suspense, useEffect, useReducer, useRef, useLayoutEffect } from "react";
 import { parseAuditSearch, searchHref, serializeAuditSearch } from "@/lib/cockpitUrl";
 import { fetchEnvelope, type Envelope } from "@/lib/api";
-import type { MutationPage } from "@/server/db/mutations";
+import type { MutationPage } from "@/types/audit";
 import {
   auditFilterIdentity, auditReducer, beginAuditLoadMore, emptyAuditState,
 } from "@/lib/auditPaging";
@@ -68,7 +69,7 @@ function AuditPageInner() {
 
   const display = view.identity === identity ? view : emptyAuditState(identity);
   const viewRef = useRef(display);
-  viewRef.current = display;
+  useLayoutEffect(() => { viewRef.current = display; }, [display]);
 
   function setFilters(nextKind: string, nextPreset: Preset) {
     router.replace(
@@ -89,7 +90,7 @@ function AuditPageInner() {
     loadMoreGuard.current = true;
     dispatch({ type: "loadMoreStart", generation: capturedGeneration });
     try {
-      const res: Envelope<MutationPage> = await (await fetch(
+      const res: Envelope<MutationPage> = await (await apiFetch(
         `/api/audit?${base}&limit=${PAGE_SIZE}&cursor=${encodeURIComponent(started.cursor)}`,
       )).json();
       if (!res.ok || !res.data) {

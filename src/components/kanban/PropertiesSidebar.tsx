@@ -1,11 +1,12 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
 import type { MutationFailure } from "@/lib/mutationOutcome";
-import type { KanbanIssue, KanbanLabel, KanbanState, LinearMember } from "@/server/collectors/linear";
+import type { KanbanIssue, KanbanLabel, KanbanState, LinearMember } from "@/types/kanban";
 
 // Linear priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low (Linear's own dropdown order)
 export const PRIORITY_LABEL: Record<number, string> = {
@@ -60,7 +61,7 @@ const FAILURE_AUDITS = new Set<string>(["unavailable", "pending", "recorded"]);
 export async function write(url: string, body: unknown): Promise<WriteOutcome> {
   let res: unknown;
   try {
-    res = await fetch(url, {
+    res = await apiFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -196,7 +197,7 @@ export function parseCreateResponse(res: unknown): CreateIssueOutcome {
 export async function postCreateIssue(body: unknown): Promise<CreateIssueOutcome> {
   let res: unknown;
   try {
-    res = await fetch("/api/kanban/create", {
+    res = await apiFetch("/api/kanban/create", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -270,13 +271,13 @@ export function PropertiesSidebar({
 
   const membersQuery = useQuery<Envelope<LinearMember[]>>({
     queryKey: ["kanban", "members", teamId],
-    queryFn: async () => (await fetch(`/api/kanban/members?team=${teamId}`)).json(),
+    queryFn: async () => (await apiFetch(`/api/kanban/members?team=${teamId}`)).json(),
   });
   const members = membersQuery.data?.ok ? membersQuery.data.data : [];
 
   const labelsQuery = useQuery<Envelope<KanbanLabel[]>>({
     queryKey: ["kanban", "labels", teamId],
-    queryFn: async () => (await fetch(`/api/kanban/labels?team=${teamId}`)).json(),
+    queryFn: async () => (await apiFetch(`/api/kanban/labels?team=${teamId}`)).json(),
   });
   const labels = labelsQuery.data?.ok ? labelsQuery.data.data : [];
 

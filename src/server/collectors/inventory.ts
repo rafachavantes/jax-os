@@ -11,58 +11,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { jaxosHome } from "../env";
 
-export type InventoryExecutor = "claude" | "codex" | "opencode" | "agy";
-export type InventoryKind = "plugin" | "skill" | "agent";
-export type InventoryChange = "disable" | "enable" | "remove-registration" | "remove-installation";
-
-export type InventoryCapability = { available: boolean; reason: string | null };
-export type InventoryItemOperation = {
-  operationId: string;
-  change: string;
-  stage: string;
-  effect: string | null;
-  /** Server-derived source owner, so absence is proven from its healthy bucket. */
-  executor?: string;
-  /** The op's own source bucket could not be read: unavailable, not removed. */
-  unavailable?: boolean;
-};
-export type InventoryRecovery = InventoryItemOperation & { itemId: string };
-export type InventoryItem = {
-  id: string;
-  executor: InventoryExecutor;
-  kind: InventoryKind;
-  registration: string;
-  name: string;
-  description: string;
-  path: string;
-  scope: string;
-  origin: string;
-  parent: string | null;
-  canonicalTarget: string | null;
-  state: "enabled" | "disabled" | "restricted" | "parent-disabled" | "unknown" | "broken";
-  capabilities: Partial<Record<InventoryChange, InventoryCapability>>;
-  /** Claude plugin cache facts, folded onto the configured logical plugin. */
-  installedVersion?: string;
-  cachePath?: string;
-  /** Served reload recovery: the unresolved operation bound to this item. */
-  operation?: InventoryItemOperation;
-};
-
-export type InventoryExecutorBucket = { ok: true; items: InventoryItem[] } | { ok: false; error: string; items: [] };
-export type InventoryData = {
-  executors: Record<InventoryExecutor, InventoryExecutorBucket>;
-  /** Operations whose item is no longer discovered, kept as recovery rows. */
-  recovery?: InventoryRecovery[];
-};
-
-export type InventoryPreview = {
-  itemId: string;
-  change: InventoryChange;
-  revision: string;
-  targets: string[];
-  effect: string;
-  recovery: string | null;
-  requiresNewSession: boolean;
+import type {
+  InventoryCapability, InventoryChange, InventoryData, InventoryExecutor, InventoryExecutorBucket,
+  InventoryItem, InventoryItemOperation, InventoryKind, InventoryPreview, InventoryRecovery,
+} from "@/types/tools";
+export type {
+  InventoryCapability, InventoryChange, InventoryData, InventoryExecutor, InventoryExecutorBucket,
+  InventoryItem, InventoryItemOperation, InventoryKind, InventoryPreview, InventoryRecovery,
 };
 
 export type InventoryRevisionPair = { settings: string; sources: Record<string, string> };

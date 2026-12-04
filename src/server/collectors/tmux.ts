@@ -9,15 +9,9 @@ export type TmuxSession = {
   windows: number;
   path: string;
 };
-export type Agent = {
-  session: string;
-  createdEpoch: number;
-  attached: boolean;
-  windows: number;
-  path: string;
-  project?: string;
-  builder?: string;
-};
+import type { Agent } from "@/types/mission";
+
+export type { Agent };
 
 // ponytail: greedy-front regex anchored on the rightmost numeric triple — a
 // path containing "|<int>|<int>|<int>|" would mis-split; delimiter collision

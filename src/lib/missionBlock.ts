@@ -1,5 +1,5 @@
 import type { Envelope } from "@/lib/api";
-import type { MilestoneState, UserMission } from "@/server/db/missions";
+import type { MilestoneState, UserMission } from "@/types/mission";
 
 // Spec §10 + F1 (round 2): the block is either absent, or active with two derived
 // text slots. `goalLine` is null exactly when statusLine is still "" (fresh start,

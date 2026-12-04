@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Root } from "@/server/collectors/files"; // type-only: erased at build, safe here (value @/ imports fail in vitest)
+import type { Root } from "@/types/files"; // type-only: erased at build, safe here (value @/ imports fail in vitest)
 import { parseFileSelection, preferredActive, serializeFileSelection, shouldPush, syncFromUrl, syncToUrl } from "./filesUrl";
 import { openFromSearch } from "./filesWorkspace";
 

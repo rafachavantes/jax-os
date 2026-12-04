@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Root, RepoRef, SearchScope } from "@/server/collectors/files";
+import type { Root, RepoRef, SearchScope } from "@/types/files";
 import { createEdit, tabKey } from "./filesState";
 import {
   affectedBusy,
