@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,5 +161,60 @@ func TestInstallShimRefusesDirectoryLeaf(t *testing.T) {
 	}
 	if _, err := g.installShim(leaf, bin); err == nil {
 		t.Fatal("expected directory refusal")
+	}
+}
+
+func TestGuardRefusesSymlinkedUserHomeAndAncestors(t *testing.T) {
+	external := t.TempDir()
+	sentinel := filepath.Join(external, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	parent := t.TempDir()
+	symHome := filepath.Join(parent, "user-home")
+	if err := os.Symlink(external, symHome); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := testOptions(t)
+	opts.UserHome = symHome
+	opts.JaxosHome = filepath.Join(symHome, ".jax-os")
+	g := newGuard(opts)
+
+	if err := g.ensureDir(opts.JaxosHome, 0o700); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("ensureDir on symlinked userHome = %v, want ErrUnsafePath", err)
+	}
+	if err := g.atomicReplace(filepath.Join(opts.JaxosHome, "settings.json"), []byte("{}"), 0o600); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("atomicReplace on symlinked userHome = %v, want ErrUnsafePath", err)
+	}
+	bin := filepath.Join(t.TempDir(), "jaxos")
+	makeExecutable(t, bin)
+	if _, err := g.installShim(filepath.Join(symHome, ".local", "bin", "jaxflow"), bin); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("installShim on symlinked userHome = %v, want ErrUnsafePath", err)
+	}
+
+	// Also reject a symlinked ancestor of jaxosHome outside userHome.
+	symRoot := filepath.Join(t.TempDir(), "sym-parent")
+	if err := os.Symlink(external, symRoot); err != nil {
+		t.Fatal(err)
+	}
+	opts2 := testOptions(t)
+	opts2.JaxosHome = filepath.Join(symRoot, "nested", ".jax-os")
+	g2 := newGuard(opts2)
+	if err := g2.ensureDir(opts2.JaxosHome, 0o700); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("ensureDir on symlinked jaxosHome ancestor = %v, want ErrUnsafePath", err)
+	}
+
+	entries, err := os.ReadDir(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "keep.txt" {
+		t.Fatalf("external target mutated through symlink: %v", entries)
+	}
+	raw, _ := os.ReadFile(sentinel)
+	if string(raw) != "untouched" {
+		t.Fatalf("sentinel mutated: %q", raw)
 	}
 }

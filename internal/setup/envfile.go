@@ -79,7 +79,7 @@ func applyEnvFile(plan *Plan, guard *guard, opts Options, cfg Config) error {
 		return err
 	}
 	path := filepath.Join(opts.JaxosHome, ".env")
-	existingRaw, err := readNoSymlink(path)
+	existingRaw, err := guard.readNoSymlink(path)
 	existed := true
 	switch {
 	case err == nil:

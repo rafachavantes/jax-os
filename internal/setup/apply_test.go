@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -297,6 +298,39 @@ func TestApplyRefusesSymlinkedSkillDir(t *testing.T) {
 	entries, _ := os.ReadDir(external)
 	if len(entries) != 0 {
 		t.Fatalf("wrote through symlink: %v", entries)
+	}
+}
+
+func TestApplyRefusesSymlinkedUserHomeLeavesExternalUnchanged(t *testing.T) {
+	external := t.TempDir()
+	sentinel := filepath.Join(external, "sentinel.txt")
+	if err := os.WriteFile(sentinel, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symHome := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(external, symHome); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := applyOptions(t)
+	opts.UserHome = symHome
+	opts.JaxosHome = filepath.Join(symHome, ".jax-os")
+	cfg := DefaultConfig(opts.UserHome)
+
+	err := Apply(context.Background(), &Plan{}, opts, cfg)
+	if !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("Apply on symlinked userHome = %v, want ErrUnsafePath", err)
+	}
+	entries, readErr := os.ReadDir(external)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 1 || entries[0].Name() != "sentinel.txt" {
+		t.Fatalf("external directory changed through symlinked userHome: %v", entries)
+	}
+	raw, _ := os.ReadFile(sentinel)
+	if string(raw) != "original" {
+		t.Fatalf("sentinel changed: %q", raw)
 	}
 }
 

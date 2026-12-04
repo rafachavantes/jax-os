@@ -136,7 +136,7 @@ func applySkills(plan *Plan, guard *guard, opts Options) error {
 				return err
 			}
 			dest := filepath.Join(opts.UserHome, root, name, "SKILL.md")
-			existing, readErr := readNoSymlink(dest)
+			existing, readErr := guard.readNoSymlink(dest)
 			switch {
 			case readErr == nil && bytes.Equal(existing, source):
 				plan.Add("skill", dest, "keep")

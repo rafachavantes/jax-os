@@ -90,7 +90,7 @@ func installHookFile(guard *guard, plan *Plan, target hookFile, prefix string) e
 
 	var original map[string]any
 	existed := true
-	existingRaw, readErr := readNoSymlink(target.path)
+	existingRaw, readErr := guard.readNoSymlink(target.path)
 	switch {
 	case readErr == nil:
 		if err := json.Unmarshal(existingRaw, &original); err != nil {
@@ -140,23 +140,6 @@ func installHookFile(guard *guard, plan *Plan, target hookFile, prefix string) e
 	}
 	plan.Add("hooks", target.path, target.harness+" "+kind)
 	return nil
-}
-
-func readNoSymlink(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, os.ErrNotExist
-	}
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: symlinked hook file %s", ErrUnsafePath, path)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: not a regular hook file %s", ErrUnsafePath, path)
-	}
-	return os.ReadFile(path)
 }
 
 func mergeHookObject(harness string, example, original map[string]any, prefix string) (map[string]any, error) {

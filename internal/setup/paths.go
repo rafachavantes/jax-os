@@ -59,21 +59,18 @@ func containsPath(path, root string) bool {
 	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative)
 }
 
-// checkComponents rejects a symlink anywhere between userHome and path (or
-// from the filesystem root when the path lives outside userHome).
+// checkComponents rejects a symlink on any ancestor or component from the
+// filesystem root up to path (including userHome and jaxosHome themselves).
 func (g *guard) checkComponents(path string) error {
 	clean := filepath.Clean(path)
-	var base string
-	if containsPath(clean, g.userHome) {
-		base = g.userHome
-	} else {
-		base = string(filepath.Separator)
+	if !filepath.IsAbs(clean) {
+		return fmt.Errorf("%w: non-absolute path %s", ErrUnsafePath, path)
 	}
-	relative, err := filepath.Rel(base, clean)
+	relative, err := filepath.Rel(string(filepath.Separator), clean)
 	if err != nil {
 		return ErrUnsafePath
 	}
-	current := base
+	current := string(filepath.Separator)
 	for _, part := range strings.Split(relative, string(filepath.Separator)) {
 		if part == "" || part == "." {
 			continue
@@ -91,6 +88,26 @@ func (g *guard) checkComponents(path string) error {
 		}
 	}
 	return nil
+}
+
+func (g *guard) readNoSymlink(path string) ([]byte, error) {
+	if err := g.checkComponents(path); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: symlinked file %s", ErrUnsafePath, path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: not a regular file %s", ErrUnsafePath, path)
+	}
+	return os.ReadFile(path)
 }
 
 // ensureDir creates the directory without ever writing through a symlink.
@@ -132,6 +149,9 @@ func (g *guard) ensureDir(path string, mode os.FileMode) error {
 
 // backupFile writes an exclusive 0600 copy at <file>.bak-<ts>.
 func (g *guard) backupFile(path string) (string, error) {
+	if err := g.checkComponents(path); err != nil {
+		return "", err
+	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil

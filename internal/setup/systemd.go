@@ -60,7 +60,7 @@ func applySystemd(ctx context.Context, plan *Plan, guard *guard, opts Options, c
 		return err
 	}
 	path := filepath.Join(opts.UserHome, ".config", "systemd", "user", "jaxos.service")
-	existing, err := readNoSymlink(path)
+	existing, err := guard.readNoSymlink(path)
 	existed := true
 	if errors.Is(err, os.ErrNotExist) {
 		existed = false
