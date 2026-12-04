@@ -3,8 +3,10 @@
 import { Moon, Sun } from "lucide-react";
 import { useTranslations } from "use-intl";
 import { useState } from "react";
+import { writeThemePref } from "@/lib/preferences";
+import type { Theme } from "@/lib/preferences";
 
-export type Theme = "dark" | "light";
+export type { Theme };
 
 export function ThemeToggle({ initial }: { initial: Theme }) {
   const [theme, setTheme] = useState<Theme>(initial);
@@ -14,7 +16,7 @@ export function ThemeToggle({ initial }: { initial: Theme }) {
     const next: Theme = theme === "dark" ? "light" : "dark";
     setTheme(next);
     document.documentElement.dataset.theme = next;
-    document.cookie = `theme=${next};path=/;max-age=31536000;SameSite=Lax`;
+    writeThemePref(next);
   }
 
   return (

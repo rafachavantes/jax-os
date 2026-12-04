@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { agentsBannerKind } from "./settingsBanner";
+import { agentsBannerKind, bannerLabelKey } from "./settingsBanner";
 
 const ok = (claude: boolean, codex: boolean, opencode: boolean, agy = false) =>
   ({ ok: true, data: { integrations: { agents: { claude, codex, opencode, agy } } } }) as never;
+
+describe("bannerLabelKey", () => {
+  it("maps only the two settings error strings to their banner keys", () => {
+    expect(bannerLabelKey({ ok: false, error: "settings-malformed" })).toBe("settings.malformed");
+    expect(bannerLabelKey({ ok: false, error: "settings-unreadable" })).toBe("settings.unreadable");
+  });
+  it("returns null for a valid result and for an unrecognized error", () => {
+    expect(bannerLabelKey({ ok: true })).toBeNull();
+    expect(bannerLabelKey({ ok: false, error: "network-error" })).toBeNull();
+  });
+});
 
 describe("agentsBannerKind", () => {
   it.each([
