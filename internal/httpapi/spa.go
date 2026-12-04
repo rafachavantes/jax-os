@@ -114,13 +114,17 @@ func isAPIPath(p string) bool {
 }
 
 // isAmbiguousAPIPath detects requests whose decoded path lands in the /api namespace
-// (such as /api%2fhealth or /api%2Ffoo) while their escaped path does not start with
-// /api/, which would otherwise bypass ServeMux's /api/ prefix and reach the SPA handler.
+// via an encoded slash (%2f/%2F) inside the first escaped path segment (such as
+// /api%2fhealth, /%61pi%2fhealth, or /api%2F), which would otherwise bypass ServeMux's
+// /api/ prefix and reach the SPA handler. Percent-encoded characters inside the first
+// segment without an encoded slash (such as /%61pi/health) are dispatched cleanly by
+// ServeMux and are not rejected.
 func isAmbiguousAPIPath(u *url.URL) bool {
-	if strings.HasPrefix(strings.ToLower(u.RawPath), "/api%2f") {
-		return true
+	if !isAPIPath(u.Path) {
+		return false
 	}
-	return isAPIPath(u.Path) && !isAPIPath(u.EscapedPath())
+	firstSeg, _, _ := strings.Cut(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
+	return strings.Contains(strings.ToLower(firstSeg), "%2f")
 }
 
 // pathHygieneMiddleware sits outside rootMux so traversal and ambiguous encoded /api

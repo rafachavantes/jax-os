@@ -299,7 +299,7 @@ func TestWebFSNilPreservesAPIOnlyBehavior(t *testing.T) {
 
 func TestEncodedAPISeparatorReturnsJSONNotFoundNeverHTML(t *testing.T) {
 	env := newSPAEnv(t)
-	for _, target := range []string{"/api%2fhealth", "/api%2Fnonexistent", "/api%2f"} {
+	for _, target := range []string{"/api%2fhealth", "/%61pi%2fhealth", "/api%2Fnonexistent", "/api%2f"} {
 		rec := env.do(t, http.MethodGet, target, "", nil)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("%s status = %d, want 404 (body %q)", target, rec.Code, rec.Body.String())
@@ -317,9 +317,15 @@ func TestEncodedAPISeparatorReturnsJSONNotFoundNeverHTML(t *testing.T) {
 			t.Fatalf("%s body = %q", target, rec.Body.String())
 		}
 	}
-	// Normal /api/health remains unaffected.
-	if rec := env.do(t, http.MethodGet, "/api/health", "", nil); rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/health status = %d, want 200", rec.Code)
+	// Normal /api/health and percent-encoded non-slash /%61pi/health both dispatch cleanly.
+	for _, target := range []string{"/api/health", "/%61pi/health"} {
+		rec := env.do(t, http.MethodGet, target, "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200 (body %q)", target, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+			t.Fatalf("GET %s content-type = %q", target, got)
+		}
 	}
 	// Defense-in-depth: direct invocation of newSPAHandler never falls back to index.html on /api paths.
 	_, root := newSPAWebDir(t)

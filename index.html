@@ -15,13 +15,7 @@
             var part = parts[i].trim();
             var eq = part.indexOf("=");
             if (eq < 0) continue;
-            if (part.slice(0, eq) === name) {
-              try {
-                return decodeURIComponent(part.slice(eq + 1));
-              } catch (e) {
-                return undefined;
-              }
-            }
+            if (part.slice(0, eq) === name) return part.slice(eq + 1);
           }
           return undefined;
         }

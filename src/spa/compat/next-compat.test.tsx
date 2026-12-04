@@ -34,21 +34,35 @@ describe("next/link adapter", () => {
     );
   });
 
-  it("navigates with object href and replace in a mounted router", () => {
+  it("navigates with object href and replaces the current history entry in a mounted router", () => {
     const env = setupDom();
+    type Router = ReturnType<typeof useRouter>;
+    const captured: { router: Router | null } = { router: null };
+
+    function CaptureRouter() {
+      captured.router = useRouter();
+      return null;
+    }
+
     env.mount(
       createElement(
         MemoryRouter,
-        { initialEntries: ["/start", "/current"] },
+        { initialEntries: ["/start", "/mid"] },
         createElement(LocationDisplay),
+        createElement(CaptureRouter),
         createElement(Link, { href: { pathname: "/files", query: { rel: "a.ts" } }, replace: true }, "Files"),
       ),
     );
-    expect(env.findByTestId("loc")?.textContent).toBe("/current|");
+    expect(env.findByTestId("loc")?.textContent).toBe("/mid|");
     const anchor = env.findByTag("a")[0];
     expect(anchor.getAttribute("href")).toBe("/files?rel=a.ts");
     env.click(anchor);
     expect(env.findByTestId("loc")?.textContent).toBe("/files|rel=a.ts");
+
+    act(() => {
+      captured.router!.back();
+    });
+    expect(env.findByTestId("loc")?.textContent).toBe("/start|");
   });
 
   it("runs onClick BEFORE onNavigate and skips onNavigate if onClick cancels", () => {
@@ -163,6 +177,29 @@ describe("next/link adapter", () => {
     env.click(env.findByTag("a")[0]);
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(env.findByTestId("loc")?.textContent).toBe("/kanban|view=board");
+  });
+
+  it("preserves the origin and honors onNavigate preventDefault for same-origin URLs with a leading // pathname", () => {
+    const env = setupDom("http://localhost:3101");
+    const onNavigate = vi.fn((event: { preventDefault: () => void }) => {
+      event.preventDefault();
+    });
+    const url = "http://localhost:3101//example.com/path";
+    env.mount(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/files"] },
+        createElement(LocationDisplay),
+        createElement(Link, { href: url, onNavigate }, "Ambiguous"),
+      ),
+    );
+    const anchor = env.findByTag("a")[0];
+    expect(anchor.getAttribute("href")).toBe(url);
+    expect(anchor.getAttribute("href")).not.toBe("//example.com/path");
+    const event = env.click(anchor);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    expect(env.findByTestId("loc")?.textContent).toBe("/files|");
   });
 });
 
