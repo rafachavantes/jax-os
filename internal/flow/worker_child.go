@@ -364,7 +364,6 @@ func runChild(e *Env, spec childSpec) childResult {
 
 	<-drainDone
 	<-waitFinished
-	signal.Stop(sigCh)
 	normalFinish := false
 	finishOnce.Do(func() {
 		normalFinish = true
@@ -377,6 +376,9 @@ func runChild(e *Env, spec childSpec) childResult {
 		return childResult{status: "terminated", exitCode: 0, interrupted: true}
 	}
 	removePID()
+	if e != nil && e.BeforeLogFinalize != nil {
+		e.BeforeLogFinalize()
+	}
 	capturedText, captureErr = capture.finalize()
 	if captureErr != nil {
 		return childResult{status: "log-failed", exitCode: 1}

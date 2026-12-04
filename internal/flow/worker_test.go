@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -502,5 +503,117 @@ exit 1
 	payload, _ := finished["payload"].(map[string]any)
 	if strValue(payload, "contract_status") != "ok" || strValue(payload, "result") != "success" {
 		t.Fatalf("finished payload = %+v", payload)
+	}
+}
+
+func TestRunWorkerSignalAfterExitBeforeRedactionCompletes(t *testing.T) {
+	e, out, errb := testEnv(t)
+	e.RepoRoot, _ = filepath.Abs("../..")
+	root := e.UserHome
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(repo, "spec.md")
+	if err := os.WriteFile(target, []byte("## Goal\n\nShip it.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runID := "bbbbbbbbbbbb"
+	testsPath := filepath.Join(repo, ".local", "reports", runID+".tests.txt")
+	if err := os.MkdirAll(filepath.Dir(testsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(testsPath, []byte(DocReviewTestMarker), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := filepath.Join(bin, "claude")
+	content := "#!/bin/sh\nprintf 'API_KEY=supersecretvalue\\n' >&2\nprintf -- '---\\nrun_id: %s\\nproject: demo\\nrole: reviewer\\nphase: p1\\nverdict: approve\\nsummary: no findings\\n---\\n\\nReport body.\\n' \"$TEST_RUN_ID\"\n"
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_RUN_ID", runID)
+
+	var signaled atomic.Bool
+	e.BeforeLogFinalize = func() {
+		signaled.Store(true)
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Errorf("send SIGTERM: %v", err)
+		}
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			t.Errorf("send SIGHUP: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	var mu sync.Mutex
+	var events []map[string]any
+	e.Post = func(url string, payload any) (int, map[string]any, error) {
+		if event, ok := payload.(map[string]any); ok {
+			mu.Lock()
+			events = append(events, event)
+			mu.Unlock()
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+	sessionID := "22222222-2222-4222-8222-222222222222"
+	manifest := map[string]any{
+		"kind": "spec", "role": "reviewer", "project": "demo", "phase": "p1",
+		"repo": repo, "target": target, "caller": "claude",
+		"caller_session": sessionID,
+		"model":          "sonnet", "effort": "high", "runtime": "claude",
+		"run_id": runID, "session": "jax-demo-spec-" + runID, "no_callback": false,
+		"dispatch_start": ISO8601(e.now()),
+	}
+	manifestDir := filepath.Join(repo, ".local", "runs", runID)
+	if err := os.MkdirAll(manifestDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(manifest)
+	manifestPath := filepath.Join(manifestDir, "manifest.json")
+	if err := os.WriteFile(manifestPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code := RunWorker(e, manifestPath)
+	if code != 0 {
+		t.Fatalf("worker exit = %d, stdout=%s stderr=%s", code, out.String(), errb.String())
+	}
+	if !signaled.Load() {
+		t.Fatal("BeforeLogFinalize hook did not run")
+	}
+	logPath := filepath.Join(manifestDir, "child.log")
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read child.log: %v", err)
+	}
+	if strings.Contains(string(logBytes), "supersecretvalue") || !strings.Contains(string(logBytes), "[REDACTED]") {
+		t.Fatalf("child.log was not redacted after post-exit signal: %q", string(logBytes))
+	}
+	mu.Lock()
+	finished := 0
+	for _, event := range events {
+		if strValue(event, "type") == "run-finished" {
+			finished++
+		}
+	}
+	mu.Unlock()
+	if finished != 1 {
+		t.Fatalf("run-finished events = %d, want 1", finished)
+	}
+	cbDir := filepath.Join(e.CallbacksRoot, sessionID)
+	cbEntries, err := os.ReadDir(cbDir)
+	if err != nil {
+		t.Fatalf("read callback dir: %v", err)
+	}
+	lineFiles := 0
+	for _, entry := range cbEntries {
+		if strings.HasSuffix(entry.Name(), ".line") {
+			lineFiles++
+		}
+	}
+	if lineFiles != 1 {
+		t.Fatalf(".line callback files = %d, want 1", lineFiles)
 	}
 }

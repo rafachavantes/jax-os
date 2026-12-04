@@ -111,6 +111,7 @@ type Env struct {
 	SignalGrace       time.Duration
 	NewRunID          func() string
 	ChildPIDWrite     func(path string, pid int) error
+	BeforeLogFinalize func()
 }
 
 func envOr(lookup func(string) string, key, fallback string) string {
