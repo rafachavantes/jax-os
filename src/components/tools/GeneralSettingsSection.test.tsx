@@ -11,6 +11,8 @@ vi.mock("use-intl", () => ({ useTranslations: () => (key: string, vars?: Record<
 // already guarantees exists (same fix as F2's route-test harness).
 const { useQueryMock } = vi.hoisted(() => ({ useQueryMock: vi.fn() }));
 vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
   useQuery: () => useQueryMock(),
   useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn(), getQueryData: () => undefined }),
 }));

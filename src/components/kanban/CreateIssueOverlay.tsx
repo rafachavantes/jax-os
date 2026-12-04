@@ -1,7 +1,7 @@
 "use client";
 import { apiFetch } from "@/api/client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
@@ -56,11 +56,13 @@ export function CreateIssueOverlay({
     if (dialogRef.current?.showModal) dialogRef.current.showModal();
   }, []);
 
+  const createMutation = useMutation({ mutationFn: (input: Parameters<typeof postCreateIssue>[0]) => postCreateIssue(input) });
+
   async function submit() {
     if (!title.trim() || pending) return;
     setPending(true);
     setError(null);
-    const outcome = await postCreateIssue({
+    const outcome = await createMutation.mutateAsync({
       teamId, title, description: description || undefined, projectId: projectId || null,
       stateId: stateId || undefined, priority, assigneeId: assigneeId || null, labelIds,
     });

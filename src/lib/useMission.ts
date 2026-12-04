@@ -1,7 +1,10 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchEnvelope } from "./api";
+import type { Envelope } from "@/types/api";
+import { beginHubFetch, reconcileHubEnvelope } from "./prefsAction";
+import type { HubEnvelopeData } from "@/types/workflow";
 
 export type MissionEndpoint = "projects" | "agents" | "activity" | "alerts" | "hub" | "prs" | "worktrees";
 
@@ -12,9 +15,22 @@ export function missionQueryKey(endpoint: MissionEndpoint, query: string | null 
 }
 
 export function useMission<T>(endpoint: MissionEndpoint, refetchInterval: number, enabled = true, query: string | null = null) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: missionQueryKey(endpoint, query),
-    queryFn: ({ signal }) => fetchEnvelope<T>(`/api/mission/${endpoint}${query ? `?${query}` : ""}`, signal),
+    queryFn: async ({ signal }): Promise<Extract<Envelope<T>, { ok: true }>> => {
+      const url = `/api/mission/${endpoint}${query ? `?${query}` : ""}`;
+      if (endpoint === "hub") {
+        const fetchGen = beginHubFetch(queryClient);
+        const env = await fetchEnvelope<unknown>(url, signal);
+        return reconcileHubEnvelope(
+          queryClient,
+          fetchGen,
+          env as unknown as Extract<Envelope<HubEnvelopeData>, { ok: true }>,
+        ) as Extract<Envelope<T>, { ok: true }>;
+      }
+      return fetchEnvelope<T>(url, signal);
+    },
     refetchInterval,
     enabled,
   });

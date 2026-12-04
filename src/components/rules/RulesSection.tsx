@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import { useEffect, useState } from "react";
 import { fetchEnvelope } from "@/lib/api";
@@ -283,6 +283,10 @@ export function RulesSection() {
     });
   }
 
+  const ruleWriteMutation = useMutation({
+    mutationFn: ({ url, body }: { url: string; body: unknown }) => write(url, body),
+  });
+
   async function saveSource() {
     const d = drafts[slot];
     if (!d || d.text === d.base || saving || stale) return;
@@ -298,7 +302,7 @@ export function RulesSection() {
         : { app: slot, content: rawSubmitted, expectedRevision: d.baseRevision };
     setSaving(true);
     setStatus({ tone: "pending", text: t("saving"), op });
-    const outcome = await write(url, body);
+    const outcome = await ruleWriteMutation.mutateAsync({ url, body });
     if (!outcome.ok) {
       setStatus({ tone: "error", text: ruleWriteText(t, outcome), op });
       setSaving(false);
@@ -350,7 +354,7 @@ export function RulesSection() {
     setApplying(true);
     await settleRuleWrite({
       op: `apply:${p.app}`,
-      post: () => write("/api/rules/apply", { app: p.app, diskHash: p.diskHash, applySourceRevisions: p.revisions }),
+      post: () => ruleWriteMutation.mutateAsync({ url: "/api/rules/apply", body: { app: p.app, diskHash: p.diskHash, applySourceRevisions: p.revisions } }),
       t,
       pendingText: t("applying"),
       successText: t("applied"),

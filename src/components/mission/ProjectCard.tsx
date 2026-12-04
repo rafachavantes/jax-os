@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronDown, ChevronRight, Clock3, File, FolderGit2, GitBranch, GitPullRequest, Hourglass, MoreHorizontal } from "lucide-react";
 import { useTranslations } from "use-intl";
@@ -11,7 +12,7 @@ import {
   type MissionActiveRunSummary, type MissionCard, type MissionCardPr, type MissionLastRun, type MissionPane, type MissionPendingQuestion, type MissionState,
 } from "@/lib/mission";
 import { sessionAccessHref } from "@/lib/sessionAccess";
-import { postPrefsPatch } from "@/lib/prefsAction";
+import { useProjectPrefsMutation } from "@/lib/prefsAction";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 import {
   LIMITS, RUN_ID_RE, validOptionalFocus, validPhaseToken, validRefName, validSingleLineCommand,
@@ -657,7 +658,10 @@ export function ProjectCard({ card, issues, expanded, onToggle, rootAttrs }: { c
       : sessionScope.transport === "codex" ? t("codexSession") : null
     : null;
   const startedMs = card.activeRun?.startedAt ? Date.parse(card.activeRun.startedAt) : NaN;
-  const [busy, setBusy] = useState(false);
+  const actionMutation = useMutation({
+    mutationFn: ({ url, body }: { url: string; body: unknown }) => postWorkflowAction<unknown>(url, body),
+  });
+  const busy = actionMutation.isPending;
   const [actionError, setActionError] = useState<string | null>(null);
   // merge-button-hide fix: the eventId of the last answer POST that succeeded — compared against
   // actionEventId(action) below, so the confirmation only shows for the question it actually
@@ -672,10 +676,8 @@ export function ProjectCard({ card, issues, expanded, onToggle, rootAttrs }: { c
   const pillSuffix = statusPillSuffix(card, Date.now());
 
   async function runAction(url: string, body: unknown) {
-    setBusy(true);
     setActionError(null);
-    const result = await postWorkflowAction<unknown>(url, body);
-    setBusy(false);
+    const result = await actionMutation.mutateAsync({ url, body });
     settleAnswer(drafts, result.ok, body);
     if (!result.ok) { setActionError(result.error); return; }
     const eventId = answerEventId(body);
@@ -951,17 +953,15 @@ export function PrefsMenu({
 // don't apply to a boolean prefs flag.
 export function PrefsButtons({ dir, prefs, bucket, visibility, hideOnly = false }: { dir: string; prefs: MissionCard["prefs"]; bucket?: "hidden" | "autoHidden"; visibility?: MissionCard["visibility"]; hideOnly?: boolean }) {
   const t = useTranslations("mission");
-  const queryClient = useQueryClient();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const prefsMutation = useProjectPrefsMutation(dir);
+  const pending = prefsMutation.isPending;
+  const error = prefsMutation.isError
+    ? (prefsMutation.error instanceof Error ? prefsMutation.error.message : String(prefsMutation.error))
+    : null;
 
-  async function act(patch: { pinned?: boolean; hidden?: boolean }) {
+  function act(patch: { pinned?: boolean; hidden?: boolean }) {
     if (pending) return; // guard against double clicks while a request is in flight
-    setPending(true);
-    setError(null);
-    const result = await postPrefsPatch(queryClient, dir, patch);
-    setPending(false);
-    if (!result.ok) setError(result.error);
+    prefsMutation.mutate(patch);
   }
 
   if (bucket) {

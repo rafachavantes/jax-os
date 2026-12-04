@@ -1,6 +1,7 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { SETTINGS_QUERY_KEY } from "@/lib/settingsQuery";
 import { useLocale, useTranslations } from "use-intl";
 import { useEffect, useRef, useState } from "react";
 import { SourceWarning } from "@/components/mission/SourceWarning";
@@ -90,14 +91,19 @@ export function OpenCodeProvidersSection({
   });
   const selected = rows.find((c) => c.id === selectedId) ?? rows[0];
 
+  const writeMutation = useMutation({
+    mutationFn: (body: Record<string, unknown>) => postJson("/api/opencode-providers", body),
+  });
+
   async function mutate(body: Record<string, unknown>) {
     if (!tools.revision || tools.busy) return;
-    const res = await postJson("/api/opencode-providers", { ...body, expected: tools.revision });
+    const res = await writeMutation.mutateAsync({ ...body, expected: tools.revision });
     const classified = classifyWrite(res);
     if (classified.kind === "ok") {
       setStatus(t("saved"));
       void qc.invalidateQueries({ queryKey: ["opencode-providers"] });
       void qc.invalidateQueries({ queryKey: ["agent-settings"] });
+        void qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
       return;
     }
     setStatus(writeKindText(t, classified.kind, classified.error));

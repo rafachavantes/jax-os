@@ -1,7 +1,7 @@
 "use client";
 import { apiFetch } from "@/api/client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchEnvelope } from "./api";
 import {
   applySavedOrder, dropEntry, moveEntry, setEntryWidth, visibleLayout,
@@ -41,6 +41,21 @@ export function resetLayout(expectedRevision: number): Promise<CockpitWriteData>
 
 export function savePrScope(scope: PrScope): Promise<CockpitSnapshot> {
   return postCockpit<CockpitSnapshot>({ action: "pr-scope", scope });
+}
+
+export type CockpitWriteVariables =
+  | { action: "layout-save"; expectedRevision: number; projects: LayoutEntry[] }
+  | { action: "layout-reset"; expectedRevision: number }
+  | { action: "pr-scope"; scope: PrScope };
+
+export function useCockpitPrefsMutation() {
+  return useMutation({
+    mutationFn: (variables: CockpitWriteVariables): Promise<CockpitWriteData | CockpitSnapshot> => {
+      if (variables.action === "layout-save") return saveLayout(variables.expectedRevision, variables.projects);
+      if (variables.action === "layout-reset") return resetLayout(variables.expectedRevision);
+      return savePrScope(variables.scope);
+    },
+  });
 }
 
 export function useCockpitWrites() {

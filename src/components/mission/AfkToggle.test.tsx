@@ -11,8 +11,10 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
   useQuery: () => harness.query,
-  useQueryClient: () => ({ setQueryData: vi.fn() }),
+  useQueryClient: () => ({ setQueryData: vi.fn(), getQueryData: () => undefined, cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined) }),
 }));
 
 import { AfkToggle } from "./AfkToggle";

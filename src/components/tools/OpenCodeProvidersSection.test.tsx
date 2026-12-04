@@ -17,6 +17,7 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
   useQuery: () => harness.query,
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));

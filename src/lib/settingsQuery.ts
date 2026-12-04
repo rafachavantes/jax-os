@@ -1,5 +1,5 @@
 import { apiFetch } from "@/api/client";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { GeneralSettings } from "@/types/settings";
 import type { EnvFileState } from "@/types/settings"; // type-only — erased at build, no runtime fs import in client code
 
@@ -41,9 +41,30 @@ export function vaultUsable(settings: GeneralSettingsResult | undefined): boolea
 
 // One shared hook for every consumer (Geral itself and Part 2's per-integration gates): React
 // Query dedupes the underlying GET by queryKey however many components call it.
+export function generalSettingsQueryOptions() {
+  return {
+    queryKey: SETTINGS_QUERY_KEY,
+    queryFn: fetchGeneralSettings,
+    // A cached error envelope must never stay fresh forever; a healthy snapshot is
+    // stable until an explicit write invalidates it. Reconnect always refetches.
+    staleTime: (query: { state: { data?: GeneralSettingsResult } }) =>
+      (query.state.data && !query.state.data.ok ? 0 : Infinity),
+    refetchOnReconnect: "always" as const,
+  };
+}
+
 export function useGeneralSettings() {
-  return useQuery<GeneralSettingsResult>({
-    queryKey: SETTINGS_QUERY_KEY, queryFn: fetchGeneralSettings, refetchInterval: 10_000,
+  return useQuery<GeneralSettingsResult>(generalSettingsQueryOptions());
+}
+
+export function useUpdateGeneralSettingsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: Partial<GeneralSettings>) => postGeneralSettings(patch),
+    onSuccess: (result) => {
+      if (result.ok) queryClient.setQueryData(SETTINGS_QUERY_KEY, result);
+      void queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
+    },
   });
 }
 

@@ -102,6 +102,9 @@ export function IssueDetailOverlay({
     queryKey: ["kanban", "issue", issueId],
     queryFn: async ({ signal }) =>
       (await apiFetch(`/api/kanban/issue?id=${encodeURIComponent(issueId)}`, { signal })).json(),
+    // An open issue is live data: returning focus refreshes it even when the
+    // global default disables focus refetching.
+    refetchOnWindowFocus: true,
   });
   const d = detail.data?.ok ? detail.data.data : null;
   // the overlay must mount even when the board lacks the issue or is

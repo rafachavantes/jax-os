@@ -2,16 +2,17 @@
 import { apiFetch } from "@/api/client";
 
 import { useState } from "react";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
 import { FORWARDABLE_EVENT_TYPES } from "@/lib/workflow";
 import type { EventType } from "@/lib/workflow";
+import { AFK_QUERY_KEY, patchAfk, useAfkPatchMutation, useAfkSettings } from "@/lib/afkQuery";
 
 type Settings = { archiveAfterDays: number };
 type AfkSettings = { enabled: boolean; forwardTypes: EventType[] };
 
-export const AFK_QUERY_KEY = ["mission", "afk"];
+export { AFK_QUERY_KEY };
 
 // Exported (plan review round 1 F2): the network call on its own, so a test can assert its
 // exact `fetch` args directly — the static-render convention has no simulated click to drive
@@ -38,19 +39,8 @@ export async function postForwardTypes(
   post: PostForwardTypesFn = (url, body) =>
     apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()),
 ): Promise<boolean> {
-  const snapshot = queryClient.getQueryData<Envelope<AfkSettings>>(AFK_QUERY_KEY);
-  if (snapshot?.ok) {
-    queryClient.setQueryData(AFK_QUERY_KEY, { ok: true, data: { ...snapshot.data, forwardTypes: next } });
-  }
-  try {
-    const result = await post("/api/workflow/afk", { forwardTypes: next });
-    if (!result.ok) throw new Error(result.error);
-  } catch {
-    if (snapshot) queryClient.setQueryData(AFK_QUERY_KEY, snapshot);
-    return false;
-  }
-  void queryClient.invalidateQueries({ queryKey: AFK_QUERY_KEY });
-  return true;
+  const result = await patchAfk(queryClient, { forwardTypes: next }, { post });
+  return result.ok;
 }
 
 // Pure add/remove — exported so the checkbox wiring is testable without a simulated DOM event
@@ -116,29 +106,14 @@ export function MissionSettingsSection({ initialForwardSaving = false }: { initi
   const parsed = Number(value);
   const valid = Number.isInteger(parsed) && parsed >= 1 && parsed <= 30;
 
-  async function save() {
+  function save() {
     if (!valid || pending) return;
     setPending(true);
     setFailed(false);
-    const res = await postArchiveAfterDays(parsed);
-    if (res.ok) {
-      qc.setQueryData(["mission", "settings"], res);
-      setDraft(null);
-    } else {
-      setFailed(true);
-    }
-    setPending(false);
+    archiveMutation.mutate(parsed, { onSettled: () => setPending(false) });
   }
 
-  const afkQuery = useQuery<Envelope<AfkSettings>>({
-    queryKey: AFK_QUERY_KEY,
-    queryFn: async () => {
-      const res = await apiFetch("/api/workflow/afk");
-      if (!res.ok) throw new Error(`GET /api/workflow/afk: ${res.status}`);
-      return res.json();
-    },
-    refetchInterval: 30_000,
-  });
+  const afkQuery = useAfkSettings(30_000);
   // No component-local draft (plan review round 2 F2): the checklist reads straight off the
   // query cache, which postForwardTypes patches optimistically and rolls back on failure.
   const forwardTypes = afkQuery.data?.ok ? afkQuery.data.data.forwardTypes : null;
@@ -147,9 +122,31 @@ export function MissionSettingsSection({ initialForwardSaving = false }: { initi
   // toggles can't commit out of order (each POST writes the complete array).
   const [forwardSaving, setForwardSaving] = useState(initialForwardSaving);
 
-  async function toggleForwardType(type: EventType, checked: boolean) {
+  const afkMutation = useAfkPatchMutation();
+  const archiveMutation = useMutation({
+    mutationFn: (days: number) => postArchiveAfterDays(days),
+    onSuccess: (res) => {
+      if (res.ok) {
+        qc.setQueryData(["mission", "settings"], res);
+        setDraft(null);
+      } else {
+        setFailed(true);
+      }
+    },
+    onError: () => setFailed(true),
+  });
+
+  function toggleForwardType(type: EventType, checked: boolean) {
     if (forwardTypes === null) return;
-    await handleForwardTypeToggle({ queryClient: qc, current: forwardTypes, type, checked }, setForwardSaving, setForwardFailed);
+    setForwardSaving(true);
+    setForwardFailed(false);
+    afkMutation.mutate(
+      { forwardTypes: computeForwardTypesToggle(forwardTypes, type, checked) },
+      {
+        onSuccess: () => setForwardSaving(false),
+        onError: () => { setForwardSaving(false); setForwardFailed(true); },
+      },
+    );
   }
 
   return (

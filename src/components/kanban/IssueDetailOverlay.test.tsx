@@ -9,7 +9,7 @@ const harness = vi.hoisted(() => {
     isLoading: false,
     isError: false,
   };
-  return { detail, queryKeys: [] as string[][] };
+  return { detail, queryKeys: [] as string[][], queryOptions: [] as Record<string, unknown>[] };
 });
 
 vi.mock("use-intl", () => ({
@@ -17,8 +17,9 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: (opts: { queryKey: string[] }) => {
+  useQuery: (opts: { queryKey: string[]; refetchOnWindowFocus?: boolean }) => {
     harness.queryKeys.push(opts.queryKey);
+    harness.queryOptions.push(opts);
     if (opts.queryKey.includes("issue")) return harness.detail;
     if (opts.queryKey.includes("labels")) return { data: { ok: true, data: detail.issue.labels } };
     if (opts.queryKey.includes("members")) return { data: { ok: true, data: [{ id: "u9", displayName: "Ana" }] } };
@@ -28,6 +29,15 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 
 import { IssueDetailOverlay, applyCommentOptimistic, reconcileCommentCache, shouldConfirmDiscard } from "./IssueDetailOverlay";
+
+describe("IssueDetailOverlay focus freshness", () => {
+  it("keeps refetchOnWindowFocus on for the open issue query", () => {
+    harness.detail = { data: { ok: true, data: detail }, isLoading: false, isError: false };
+    renderToStaticMarkup(createElement(IssueDetailOverlay, { issueId: "i9", onClose: () => {} } as never));
+    const issue = harness.queryOptions.find((o) => (o.queryKey as string[]).includes("issue"));
+    expect(issue?.refetchOnWindowFocus).toBe(true);
+  });
+});
 
 // fully populated off-board issue: different team, normally excluded current
 // state (canceled), its own assignee/labels/states

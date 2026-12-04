@@ -1,7 +1,7 @@
 "use client";
 import { apiFetch } from "@/api/client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import { useRef, useState } from "react";
 import { fetchEnvelope } from "@/lib/api";
@@ -44,6 +44,7 @@ export function InventorySection() {
     queryFn: ({ signal }) => fetchEnvelope<InventoryData>("/api/tools", signal),
     refetchInterval: 60_000,
   });
+  const inventoryMutation = useMutation({ mutationFn: (body: unknown) => postInventory<unknown>(body) });
   const [query, setQuery] = useState("");
   const [executor, setExecutor] = useState<"all" | InventoryExecutor>("all");
   const [kind, setKind] = useState<"all" | InventoryKind>("all");
@@ -101,7 +102,7 @@ export function InventorySection() {
     if (stale) return;
     setError(null);
     setStatus({ tone: "pending", text: t("previewFailed") });
-    const out = await postInventory<InventoryPreview>({ action: "preview", itemId: item.id, change });
+    const out = (await inventoryMutation.mutateAsync({ action: "preview", itemId: item.id, change })) as PostResult<InventoryPreview>;
     if (!out.ok || sourceStale.current) {
       setStatus({ tone: "error", text: !out.ok ? out.error : t("previewFailed") });
       return;
@@ -122,13 +123,13 @@ export function InventorySection() {
     operationId.current = id;
     setPending(true);
     setStatus({ tone: "pending", text: t("applying") });
-    const out = await postInventory<{ effect?: string; stage?: string }>({
+    const out = (await inventoryMutation.mutateAsync({
       action: "apply",
       itemId: action.item.id,
       change: action.change,
       expectedRevision: action.preview.revision,
       operationId: id,
-    });
+    })) as PostResult<{ effect?: string; stage?: string }>;
     setPending(false);
     inFlight.current = false;
     if (!out.ok) {
@@ -165,7 +166,7 @@ export function InventorySection() {
     if (inFlight.current) return;
     inFlight.current = true;
     setPending(true);
-    const out = await postInventory<{ stage: string; itemId?: string }>({ action: "recheck", operationId: id });
+    const out = (await inventoryMutation.mutateAsync({ action: "recheck", operationId: id })) as PostResult<{ stage: string; itemId?: string }>;
     setPending(false);
     inFlight.current = false;
     if (!out.ok) {
@@ -195,7 +196,7 @@ export function InventorySection() {
     if (stale || inFlight.current) return;
     inFlight.current = true;
     setPending(true);
-    const out = await postInventory<{ revision: string }>({ action: "preview-reconcile", operationId: opId });
+    const out = (await inventoryMutation.mutateAsync({ action: "preview-reconcile", operationId: opId })) as PostResult<{ revision: string }>;
     setPending(false);
     inFlight.current = false;
     if (!out.ok || sourceStale.current) {
@@ -212,7 +213,7 @@ export function InventorySection() {
     inFlight.current = true;
     setPending(true);
     const opId = reconcileConfirm.operationId;
-    const out = await postInventory({ action: "reconcile", operationId: opId, expectedRevision: reconcileConfirm.revision });
+    const out = (await inventoryMutation.mutateAsync({ action: "reconcile", operationId: opId, expectedRevision: reconcileConfirm.revision })) as PostResult<unknown>;
     setPending(false);
     inFlight.current = false;
     if (!out.ok) {

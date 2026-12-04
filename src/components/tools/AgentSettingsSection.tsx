@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import { useEffect, useRef, useState } from "react";
 import { SourceWarning } from "@/components/mission/SourceWarning";
@@ -21,7 +21,7 @@ import {
   type ProfileName,
   type SettingsDraft,
 } from "@/lib/agent-settings";
-import { agentsOf, useGeneralSettings, type Agents } from "@/lib/settingsQuery";
+import { agentsOf, useGeneralSettings, SETTINGS_QUERY_KEY, type Agents } from "@/lib/settingsQuery";
 import { OpenRouterRouting } from "./OpenRouterRouting";
 import { classifyWrite, postJson, useToolsDraft, writeKindText } from "./ToolsDraftProvider";
 import { BTN, GHOST } from "./ui";
@@ -90,6 +90,10 @@ export function AgentSettingsSection({
     acknowledged,
   });
 
+  const writeMutation = useMutation({
+    mutationFn: (body: Record<string, unknown>) => postJson("/api/agent-settings", body),
+  });
+
   async function save() {
     if (submitRef.current || tools.busy || !tools.revision) return;
     submitRef.current = true;
@@ -98,7 +102,7 @@ export function AgentSettingsSection({
     const expected = tools.revision;
     setStatus({ tone: "pending", text: t("saving") });
     try {
-      const result = await postJson("/api/agent-settings", {
+      const result = await writeMutation.mutateAsync({
         action: "save",
         expected,
         reviewers: submitted.reviewers,
@@ -110,6 +114,7 @@ export function AgentSettingsSection({
         setAcknowledgedFor(null);
         setStatus({ tone: "success", text: t("saved") });
         void qc.invalidateQueries({ queryKey: ["agent-settings"] });
+        void qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
         void qc.invalidateQueries({ queryKey: ["opencode-providers"] });
         return;
       }
@@ -130,11 +135,12 @@ export function AgentSettingsSection({
     tools.setBusy(true);
     setStatus({ tone: "pending", text: t("saving") });
     try {
-      const result = await postJson("/api/agent-settings", { action: "reconcile", expected: tools.revision });
+      const result = await writeMutation.mutateAsync({ action: "reconcile", expected: tools.revision });
       const classified = classifyWrite(result);
       if (classified.kind === "ok") {
         setStatus({ tone: "success", text: t("saved") });
         void qc.invalidateQueries({ queryKey: ["agent-settings"] });
+        void qc.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
         void qc.invalidateQueries({ queryKey: ["opencode-providers"] });
         return;
       }
