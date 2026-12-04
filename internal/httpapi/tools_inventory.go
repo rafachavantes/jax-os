@@ -116,7 +116,15 @@ func (s *Server) handleToolsGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusOK, err.Error())
 		return
 	}
-	writeOK(w, inventory.ProjectTools(*data, s.opts.UserHome))
+	projected := inventory.ProjectTools(*data, s.opts.UserHome)
+	writeOK(w, map[string]any{
+		"executors": data.Executors,
+		"recovery":  data.Recovery,
+		"claude":    projected.Claude,
+		"codex":     projected.Codex,
+		"opencode":  projected.OpenCode,
+		"agy":       projected.Agy,
+	})
 }
 
 func (s *Server) handleInventoryGet(w http.ResponseWriter, r *http.Request) {

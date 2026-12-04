@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/rafachavantes/jax-os/internal/agentsettings"
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/files"
@@ -34,6 +35,7 @@ type Options struct {
 	LinearClient     *integrations.LinearClient
 	Subscriptions    *integrations.SubscriptionCollector
 	OpenRouterClient *integrations.OpenRouterClient
+	ModelLister      agentsettings.ModelLister
 }
 
 type Server struct {

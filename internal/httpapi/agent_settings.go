@@ -2,16 +2,21 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rafachavantes/jax-os/internal/agentsettings"
 	"github.com/rafachavantes/jax-os/internal/configedit"
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/integrations"
 )
 
@@ -29,6 +34,31 @@ func newUUID() string {
 
 func (s *Server) settingsPaths() agentsettings.Paths {
 	return agentsettings.DefaultPaths(s.opts.JaxosHome, s.opts.UserHome)
+}
+
+func (s *Server) listOpenCodeModels(ctx context.Context, connection string) map[string]map[string]any {
+	binary := "opencode"
+	if _, err := exec.LookPath(binary); err != nil {
+		binary = filepath.Join(s.opts.UserHome, ".opencode", "bin", "opencode")
+	}
+	result, err := s.hostRunner.Run(ctx, host.Command{
+		Name: binary, Args: []string{"models", connection, "--verbose", "--pure"},
+		Timeout: 10 * time.Second, MaxBytes: 16 * 1024 * 1024,
+	})
+	if err != nil {
+		return nil
+	}
+	return agentsettings.ParseVerboseModels(result.Stdout)
+}
+
+func (s *Server) agentSettingsSnapshot(ctx context.Context) (*agentsettings.Snapshot, error) {
+	lister := s.opts.ModelLister
+	if lister == nil {
+		lister = s.listOpenCodeModels
+	}
+	return agentsettings.SnapshotOfWithOptions(s.settingsPaths(), agentsettings.SnapshotOptions{
+		LookupEnv: s.opts.LookupEnv, Context: ctx, ModelLister: lister,
+	})
 }
 
 func keysOk(body map[string]any, required []string, optional ...string) bool {
@@ -158,7 +188,7 @@ func (s *Server) mutateSettings(
 }
 
 func (s *Server) handleAgentSettingsGet(w http.ResponseWriter, r *http.Request) {
-	snapshot, err := agentsettings.SnapshotOf(s.settingsPaths(), s.opts.LookupEnv)
+	snapshot, err := s.agentSettingsSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusOK, refusalCode(err))
 		return
@@ -260,7 +290,7 @@ func (s *Server) handleOpenCodeProvidersGet(w http.ResponseWriter, r *http.Reque
 		writeOK(w, map[string]string{"state": state})
 		return
 	}
-	snapshot, err := agentsettings.SnapshotOf(s.settingsPaths(), s.opts.LookupEnv)
+	snapshot, err := s.agentSettingsSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusOK, refusalCode(err))
 		return
@@ -412,7 +442,7 @@ func (s *Server) handleOpenCodeEndpointsGet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	refresh := r.URL.Query().Get("refresh") == "1"
-	snapshot, err := agentsettings.SnapshotOf(s.settingsPaths(), s.opts.LookupEnv)
+	snapshot, err := s.agentSettingsSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusOK, "unavailable")
 		return
@@ -446,10 +476,9 @@ func (s *Server) handleOpenCodeEndpointsGet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	identity := "native"
-	revision := snapshot.EditorRevision.Sources.OpenCodeJSON
+	revision := configedit.SHA256Hex([]byte(token))
 	if row.Credential.Kind == "env" {
 		identity = row.Credential.Env
-		revision = configedit.SHA256Hex([]byte(token))
 	}
 	comparison, err := s.openRouterClient.CompareEndpoints(r.Context(), integrations.CompareInput{
 		Connection: connection, Model: model, Models: models,

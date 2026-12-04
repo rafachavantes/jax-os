@@ -50,6 +50,9 @@ func newTestEnv(t *testing.T, mutate func(*Options)) *testEnv {
 		Hostname:        func() (string, error) { return "testhost", nil },
 		ClaudeConfigDir: env.claudeDir,
 		CodexHome:       env.codexDir,
+		ModelLister: func(context.Context, string) map[string]map[string]any {
+			return nil
+		},
 	}
 	if mutate != nil {
 		mutate(&opts)
