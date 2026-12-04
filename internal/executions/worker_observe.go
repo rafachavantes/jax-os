@@ -24,27 +24,78 @@ func readStable(proc ProcReader, pid int) *procIdentity {
 	return &procIdentity{Pid: pid, StartTicks: parsed.StartTicks}
 }
 
+func readStableBudgeted(proc ProcReader, pid int, budget BudgetLike, timeout time.Duration) (*procIdentity, error) {
+	return runBudgeted(budget, timeout, func() (*procIdentity, error) {
+		return readStable(proc, pid), nil
+	})
+}
+
+func readCmdlineBudgeted(proc ProcReader, pid int, budget BudgetLike, timeout time.Duration) ([]string, bool, error) {
+	type res struct {
+		argv []string
+		ok   bool
+	}
+	out, err := runBudgeted(budget, timeout, func() (res, error) {
+		argv, ok := proc.Cmdline(pid)
+		return res{argv: argv, ok: ok}, nil
+	})
+	return out.argv, out.ok, err
+}
+
+func readChildrenBudgeted(proc ProcReader, pid int, budget BudgetLike, timeout time.Duration) ([]int, bool, error) {
+	type res struct {
+		children []int
+		ok       bool
+	}
+	out, err := runBudgeted(budget, timeout, func() (res, error) {
+		children, ok := proc.Children(pid)
+		return res{children: children, ok: ok}, nil
+	})
+	return out.children, out.ok, err
+}
+
+func readStringOpBudgeted(op func(int) (string, bool), pid int, budget BudgetLike, timeout time.Duration) (string, bool, error) {
+	type res struct {
+		value string
+		ok    bool
+	}
+	out, err := runBudgeted(budget, timeout, func() (res, error) {
+		value, ok := op(pid)
+		return res{value: value, ok: ok}, nil
+	})
+	return out.value, out.ok, err
+}
+
 var shellNames = map[string]bool{
 	"sh": true, "bash": true, "dash": true, "zsh": true, "fish": true,
 	"ksh": true, "ash": true, "busybox": true,
 }
 
-func collectCandidates(proc ProcReader, rootPid int) ([]int, bool) {
-	rootStat := readStable(proc, rootPid)
-	if rootStat == nil {
-		return nil, true
+func collectCandidates(proc ProcReader, rootPid int, budget BudgetLike, timeout time.Duration) ([]int, bool, error) {
+	rootStat, err := readStableBudgeted(proc, rootPid, budget, timeout)
+	if err != nil {
+		return nil, false, err
 	}
-	rootArgv, ok := proc.Cmdline(rootPid)
+	if rootStat == nil {
+		return nil, true, nil
+	}
+	rootArgv, ok, err := readCmdlineBudgeted(proc, rootPid, budget, timeout)
+	if err != nil {
+		return nil, false, err
+	}
 	rootIsShell := ok && len(rootArgv) > 0 && shellNames[strings.ToLower(filepath.Base(rootArgv[0]))]
 	if !rootIsShell {
-		return []int{rootPid}, true
+		return []int{rootPid}, true, nil
 	}
 	out := []int{rootPid}
 	level := []int{rootPid}
 	for depth := 1; depth <= maxDepth && len(out) < maxCandidates; depth++ {
 		next := make([]int, 0)
 		for _, pid := range level {
-			children, ok := proc.Children(pid)
+			children, ok, err := readChildrenBudgeted(proc, pid, budget, timeout)
+			if err != nil {
+				return nil, false, err
+			}
 			if !ok {
 				continue
 			}
@@ -53,7 +104,10 @@ func collectCandidates(proc ProcReader, rootPid int) ([]int, bool) {
 					break
 				}
 				out = append(out, child)
-				childArgv, ok := proc.Cmdline(child)
+				childArgv, ok, err := readCmdlineBudgeted(proc, child, budget, timeout)
+				if err != nil {
+					return nil, false, err
+				}
 				if ok && len(childArgv) > 0 && shellNames[strings.ToLower(filepath.Base(childArgv[0]))] {
 					next = append(next, child)
 				}
@@ -61,18 +115,25 @@ func collectCandidates(proc ProcReader, rootPid int) ([]int, bool) {
 		}
 		level = next
 	}
-	return out, true
+	return out, true, nil
 }
 
-func canonicalOrNull(canonicalize func(string) (string, error), path string) (string, bool) {
+func canonicalOrNullBudgeted(canonicalize func(string) (string, error), path string, budget BudgetLike, timeout time.Duration) (string, bool, error) {
 	if path == "" {
-		return "", false
+		return "", false, nil
 	}
-	value, err := canonicalize(path)
-	if err != nil {
-		return "", false
+	type res struct {
+		value string
+		ok    bool
 	}
-	return value, true
+	out, err := runBudgeted(budget, timeout, func() (res, error) {
+		value, err := canonicalize(path)
+		if err != nil {
+			return res{}, nil
+		}
+		return res{value: value, ok: true}, nil
+	})
+	return out.value, out.ok, err
 }
 
 var pythonRe = regexp.MustCompile(`^python[0-9]*(?:\.[0-9]+)?$`)
@@ -92,54 +153,64 @@ func matchWrapper(
 	identity wrapperIdentity,
 	proc ProcReader,
 	canonicalize func(string) (string, error),
-) *procIdentity {
-	before := readStable(proc, pid)
-	if before == nil {
-		return nil
+	budget BudgetLike,
+	timeout time.Duration,
+) (*procIdentity, error) {
+	before, err := readStableBudgeted(proc, pid, budget, timeout)
+	if err != nil || before == nil {
+		return nil, err
 	}
-	argv, ok := proc.Cmdline(pid)
-	if !ok || len(argv) != 4 || argv[2] != "--run-worker" {
-		return nil
+	argv, ok, err := readCmdlineBudgeted(proc, pid, budget, timeout)
+	if err != nil || !ok || len(argv) != 4 || argv[2] != "--run-worker" {
+		return nil, err
 	}
 	if filepath.Base(argv[1]) != "jaxflow.py" || filepath.Base(filepath.Dir(argv[1])) != "scripts" {
-		return nil
+		return nil, nil
 	}
 	if !isPythonInterpreter(argv[0]) {
-		return nil
+		return nil, nil
 	}
-	scriptCanonical, ok := canonicalOrNull(canonicalize, argv[1])
-	if !ok || scriptCanonical != identity.launcherCanonical {
-		return nil
+	scriptCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, argv[1], budget, timeout)
+	if err != nil || !ok || scriptCanonical != identity.launcherCanonical {
+		return nil, err
 	}
-	manifestCanonical, ok := canonicalOrNull(canonicalize, argv[3])
-	if !ok || manifestCanonical != identity.manifestCanonical {
-		return nil
+	manifestCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, argv[3], budget, timeout)
+	if err != nil || !ok || manifestCanonical != identity.manifestCanonical {
+		return nil, err
 	}
-	exe, ok := proc.Exe(pid)
-	if !ok {
-		return nil
+	exe, ok, err := readStringOpBudgeted(proc.Exe, pid, budget, timeout)
+	if err != nil || !ok {
+		return nil, err
 	}
-	exeCanonical, ok := canonicalOrNull(canonicalize, exe)
-	if !ok {
-		return nil
+	exeCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, exe, budget, timeout)
+	if err != nil || !ok {
+		return nil, err
 	}
-	interpreterCanonical, ok := canonicalOrNull(canonicalize, argv[0])
-	if !ok || exeCanonical != interpreterCanonical {
-		return nil
+	interpreterCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, argv[0], budget, timeout)
+	if err != nil || !ok || exeCanonical != interpreterCanonical {
+		return nil, err
 	}
-	cwd, ok := proc.Cwd(pid)
-	if !ok {
-		return nil
+	cwd, ok, err := readStringOpBudgeted(proc.Cwd, pid, budget, timeout)
+	if err != nil || !ok {
+		return nil, err
 	}
-	cwdCanonical, ok := canonicalOrNull(canonicalize, cwd)
-	if !ok || cwdCanonical != identity.repoCanonical {
-		return nil
+	cwdCanonical, ok, err := canonicalOrNullBudgeted(canonicalize, cwd, budget, timeout)
+	if err != nil || !ok || cwdCanonical != identity.repoCanonical {
+		return nil, err
 	}
-	after := readStable(proc, pid)
-	if after == nil || after.StartTicks != before.StartTicks {
-		return nil
+	after, err := readStableBudgeted(proc, pid, budget, timeout)
+	if err != nil || after == nil || after.StartTicks != before.StartTicks {
+		return nil, err
 	}
-	return before
+	return before, nil
+}
+
+func timeoutObservation(store map[string]lastGoodEntry, key string, nowMs int64) WorkerObservation {
+	if previous := priorObservation(store, key, nowMs); previous != nil {
+		value := previous.ObservedAt
+		return WorkerObservation{Status: "unknown", Warning: "observation-timeout", LastGoodAt: &value}
+	}
+	return WorkerObservation{Status: "unknown", Warning: "observation-timeout"}
 }
 
 func observeWorkerTarget(target WorkerTarget, panes []PaneInfo, deps WorkerDeps, budget BudgetLike) WorkerObservation {
@@ -147,6 +218,10 @@ func observeWorkerTarget(target WorkerTarget, panes []PaneInfo, deps WorkerDeps,
 	store := deps.Cache
 	if store == nil {
 		store = defaultLastGood
+	}
+	perReadTimeout := deps.PerReadTimeout
+	if perReadTimeout <= 0 {
+		perReadTimeout = 100 * time.Millisecond
 	}
 	key := WorkerKey(target)
 	if target.Session == nil {
@@ -159,9 +234,18 @@ func observeWorkerTarget(target WorkerTarget, panes []PaneInfo, deps WorkerDeps,
 	if canonicalize == nil {
 		canonicalize = defaultRealpath
 	}
-	manifestCanonical, manifestOK := canonicalOrNull(canonicalize, *target.ManifestPath)
-	repoCanonical, repoOK := canonicalOrNull(canonicalize, *target.Repo)
-	launcherCanonical, launcherOK := canonicalOrNull(canonicalize, deps.LauncherPath)
+	manifestCanonical, manifestOK, err := canonicalOrNullBudgeted(canonicalize, *target.ManifestPath, budget, perReadTimeout)
+	if err != nil {
+		return timeoutObservation(store, key, nowMs)
+	}
+	repoCanonical, repoOK, err := canonicalOrNullBudgeted(canonicalize, *target.Repo, budget, perReadTimeout)
+	if err != nil {
+		return timeoutObservation(store, key, nowMs)
+	}
+	launcherCanonical, launcherOK, err := canonicalOrNullBudgeted(canonicalize, deps.LauncherPath, budget, perReadTimeout)
+	if err != nil {
+		return timeoutObservation(store, key, nowMs)
+	}
 	if !launcherOK {
 		return WorkerObservation{Status: "unknown", Warning: "launcher-unverified"}
 	}
@@ -194,21 +278,20 @@ func observeWorkerTarget(target WorkerTarget, panes []PaneInfo, deps WorkerDeps,
 	if len(sessionPanes) > 1 {
 		return WorkerObservation{Status: "unknown", Warning: "observation-ambiguous"}
 	}
-	pids, ok := collectCandidates(deps.Proc, sessionPanes[0].PanePID)
-	if !ok || len(pids) == 0 {
-		return WorkerObservation{Status: "unknown", Warning: "observation-timeout"}
+	pids, ok, err := collectCandidates(deps.Proc, sessionPanes[0].PanePID, budget, perReadTimeout)
+	if err != nil || !ok || len(pids) == 0 {
+		return timeoutObservation(store, key, nowMs)
 	}
 	identity := wrapperIdentity{manifestCanonical: manifestCanonical, repoCanonical: repoCanonical, launcherCanonical: launcherCanonical}
 	matches := make([]*procIdentity, 0)
 	for _, pid := range pids {
 		if budget.Expired() {
-			if previous := priorObservation(store, key, nowMs); previous != nil {
-				value := previous.ObservedAt
-				return WorkerObservation{Status: "unknown", Warning: "observation-timeout", LastGoodAt: &value}
-			}
-			return WorkerObservation{Status: "unknown", Warning: "observation-timeout"}
+			return timeoutObservation(store, key, nowMs)
 		}
-		result := matchWrapper(pid, identity, deps.Proc, canonicalize)
+		result, err := matchWrapper(pid, identity, deps.Proc, canonicalize, budget, perReadTimeout)
+		if err != nil {
+			return timeoutObservation(store, key, nowMs)
+		}
 		if result != nil {
 			matches = append(matches, result)
 		}

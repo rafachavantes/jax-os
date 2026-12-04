@@ -44,47 +44,69 @@ type dirEntry struct {
 	IsSymbolicLink bool
 }
 
-func listEntries(dir string, budget BudgetLike, limits scanLimits, entries *int) ([]dirEntry, error) {
-	handle, err := os.Open(dir)
-	if err != nil {
+func listEntries(dir string, budget BudgetLike, fsTimeout time.Duration, limits scanLimits, entries *int) ([]dirEntry, error) {
+	if err := budget.Check(); err != nil {
 		return nil, err
 	}
-	defer func() { _ = handle.Close() }()
-	out := make([]dirEntry, 0)
-	for {
-		names, err := handle.Readdirnames(256)
-		for _, name := range names {
-			if budget.Expired() {
-				return nil, &BudgetError{Reason: "deadline"}
-			}
-			*entries++
-			if *entries > limits.MaxEntries {
-				return nil, &BudgetError{Reason: "deadline"}
-			}
-			info, err := os.Lstat(filepath.Join(dir, name))
-			if err != nil {
-				continue
-			}
-			out = append(out, dirEntry{Name: name, IsDirectory: info.IsDir(), IsSymbolicLink: info.Mode()&os.ModeSymlink != 0})
-		}
-		if errors.Is(err, io.EOF) {
-			return out, nil
-		}
+	baseCount := *entries
+	out, err := runBudgeted(budget, fsTimeout, func() ([]dirEntry, error) {
+		handle, err := os.Open(dir)
 		if err != nil {
 			return nil, err
 		}
+		defer func() { _ = handle.Close() }()
+		collected := make([]dirEntry, 0)
+		count := baseCount
+		for {
+			names, err := handle.Readdirnames(256)
+			for _, name := range names {
+				if budget.Expired() {
+					return nil, &BudgetError{Reason: "deadline"}
+				}
+				count++
+				if count > limits.MaxEntries {
+					return nil, &BudgetError{Reason: "deadline"}
+				}
+				info, lstatErr := os.Lstat(filepath.Join(dir, name))
+				if lstatErr != nil {
+					continue
+				}
+				collected = append(collected, dirEntry{Name: name, IsDirectory: info.IsDir(), IsSymbolicLink: info.Mode()&os.ModeSymlink != 0})
+			}
+			if errors.Is(err, io.EOF) {
+				return collected, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
+	*entries = baseCount + len(out)
+	return out, nil
 }
 
-func entryPresentStatus(path string) (bool, bool) {
-	_, err := os.Lstat(path)
-	if err == nil {
-		return true, true
+func entryPresentStatus(path string, budget BudgetLike, fsTimeout time.Duration) (bool, bool, error) {
+	type statusResult struct {
+		present bool
+		known   bool
 	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
-		return false, true
+	res, err := runBudgeted(budget, fsTimeout, func() (statusResult, error) {
+		_, lstatErr := os.Lstat(path)
+		if lstatErr == nil {
+			return statusResult{present: true, known: true}, nil
+		}
+		if errors.Is(lstatErr, os.ErrNotExist) || errors.Is(lstatErr, unix.ENOTDIR) {
+			return statusResult{present: false, known: true}, nil
+		}
+		return statusResult{present: false, known: false}, nil
+	})
+	if err != nil {
+		return false, false, err
 	}
-	return false, false
+	return res.present, res.known, nil
 }
 
 func statusMDValue(projectDir, raw string) bool {
@@ -93,6 +115,10 @@ func statusMDValue(projectDir, raw string) bool {
 }
 
 func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps ArtifactDeps) (map[string][]discoveredRoot, bool) {
+	now := deps.Now
+	if now == nil {
+		now = time.Now
+	}
 	canonicalize := deps.Realpath
 	if canonicalize == nil {
 		canonicalize = defaultRealpath
@@ -101,34 +127,41 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 	if fsTimeout <= 0 {
 		fsTimeout = 250 * time.Millisecond
 	}
-	rootCanonical, err := canonicalize(root)
+	rootCanonical, err := runBudgeted(budget, fsTimeout, func() (string, error) {
+		return canonicalize(root)
+	})
 	if err != nil {
 		return nil, false
 	}
 	rootCacheMu.Lock()
 	cached, ok := rootCache[rootCanonical]
 	rootCacheMu.Unlock()
-	if ok && time.Since(cached.At) < rootCacheTTL {
+	if ok && now().Sub(cached.At) < rootCacheTTL {
 		return cached.Roots, true
 	}
 	entries := 0
-	deadline := time.Now().Add(fsTimeout * 4)
 	type depthOneEntry struct{ abs, rel, dir string }
 	depthOne := make([]depthOneEntry, 0)
 	candidates := make([]depthOneEntry, 0)
-	rootEntries, err := listEntries(root, budget, limits, &entries)
+	rootEntries, err := listEntries(root, budget, fsTimeout, limits, &entries)
 	if err != nil {
 		return nil, false
 	}
 	for _, entry := range rootEntries {
-		if budget.Expired() || time.Now().After(deadline) {
+		if budget.Expired() {
 			return nil, false
 		}
 		if !entry.IsDirectory || entry.IsSymbolicLink {
 			continue
 		}
 		abs := filepath.Join(root, entry.Name)
-		if host.IsLinkedWorktree(abs) {
+		linked, err := runBudgeted(budget, fsTimeout, func() (bool, error) {
+			return host.IsLinkedWorktree(abs), nil
+		})
+		if err != nil {
+			return nil, false
+		}
+		if linked {
 			continue
 		}
 		item := depthOneEntry{abs: abs, rel: entry.Name, dir: entry.Name}
@@ -136,10 +169,10 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 		candidates = append(candidates, item)
 	}
 	for _, parent := range depthOne {
-		if budget.Expired() || time.Now().After(deadline) {
+		if budget.Expired() {
 			return nil, false
 		}
-		children, err := listEntries(parent.abs, budget, limits, &entries)
+		children, err := listEntries(parent.abs, budget, fsTimeout, limits, &entries)
 		if err != nil {
 			return nil, false
 		}
@@ -151,7 +184,13 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 				continue
 			}
 			abs := filepath.Join(parent.abs, entry.Name)
-			if host.IsLinkedWorktree(abs) {
+			linked, err := runBudgeted(budget, fsTimeout, func() (bool, error) {
+				return host.IsLinkedWorktree(abs), nil
+			})
+			if err != nil {
+				return nil, false
+			}
+			if linked {
 				continue
 			}
 			if len(candidates) >= limits.MaxCandidates {
@@ -173,19 +212,36 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 		if budget.Expired() {
 			return nil, false
 		}
-		gitPresent, gitKnown := entryPresentStatus(filepath.Join(candidate.abs, ".git"))
+		gitPresent, gitKnown, err := entryPresentStatus(filepath.Join(candidate.abs, ".git"), budget, fsTimeout)
+		if err != nil {
+			return nil, false
+		}
 		owner := gitPresent
 		uncertain := !gitKnown
 		if !owner && !uncertain {
-			statusPresent, statusKnown := entryPresentStatus(filepath.Join(candidate.abs, ".jax-os", "status.md"))
+			statusPresent, statusKnown, err := entryPresentStatus(filepath.Join(candidate.abs, ".jax-os", "status.md"), budget, fsTimeout)
+			if err != nil {
+				return nil, false
+			}
 			if !statusKnown {
 				uncertain = true
 			} else if statusPresent {
-				candCanonical, err := canonicalize(candidate.abs)
+				candCanonical, err := runBudgeted(budget, fsTimeout, func() (string, error) {
+					return canonicalize(candidate.abs)
+				})
+				if IsBudgetError(err) {
+					return nil, false
+				}
 				if err != nil || !containedPath(rootCanonical, candCanonical) {
 					uncertain = true
 				} else {
-					data, _, err := readBoundedFileInside(filepath.Join(candidate.abs, ".jax-os", "status.md"), candCanonical, 256*1024, canonicalize)
+					data, err := runBudgeted(budget, fsTimeout, func() ([]byte, error) {
+						raw, _, readErr := readBoundedFileInside(filepath.Join(candidate.abs, ".jax-os", "status.md"), candCanonical, 256*1024, canonicalize)
+						return raw, readErr
+					})
+					if IsBudgetError(err) {
+						return nil, false
+					}
 					if err != nil {
 						uncertain = true
 					} else {
@@ -218,7 +274,7 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 		roots[dir] = value.owned
 	}
 	rootCacheMu.Lock()
-	rootCache[rootCanonical] = rootCacheEntry{At: time.Now(), Roots: roots}
+	rootCache[rootCanonical] = rootCacheEntry{At: now(), Roots: roots}
 	rootCacheMu.Unlock()
 	return roots, true
 }

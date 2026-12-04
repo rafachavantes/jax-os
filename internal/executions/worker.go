@@ -33,6 +33,9 @@ func InspectWorkers(ctx context.Context, targets []WorkerTarget, deps WorkerDeps
 	if workerTimeout <= 0 {
 		workerTimeout = workerDeadlineMs * time.Millisecond
 	}
+	if deps.PerReadTimeout <= 0 {
+		deps.PerReadTimeout = 100 * time.Millisecond
+	}
 	budget := shared.Scope(workerTimeout)
 	proc := deps.Proc
 	if proc == nil {
@@ -66,10 +69,23 @@ func InspectWorkers(ctx context.Context, targets []WorkerTarget, deps WorkerDeps
 	if len(checked) == 0 {
 		return result
 	}
-	raw, err := tmux(ctx)
+	type tmuxSnapshot struct {
+		raw string
+		err error
+	}
+	snap, budgetErr := runBudgeted(budget, 500*time.Millisecond, func() (tmuxSnapshot, error) {
+		raw, err := tmux(ctx)
+		return tmuxSnapshot{raw: raw, err: err}, nil
+	})
 	panes := []PaneInfo{}
-	if err != nil {
-		message := err.Error() + " " + raw
+	if budgetErr != nil {
+		for _, target := range checked {
+			result[WorkerKey(target)] = WorkerObservation{Status: "unknown", Warning: "tmux-unavailable"}
+		}
+		return result
+	}
+	if snap.err != nil {
+		message := snap.err.Error() + " " + snap.raw
 		if !noServerWorkerRe.MatchString(message) && !noSocketWorkerRe.MatchString(message) {
 			for _, target := range checked {
 				result[WorkerKey(target)] = WorkerObservation{Status: "unknown", Warning: "tmux-unavailable"}
@@ -77,7 +93,7 @@ func InspectWorkers(ctx context.Context, targets []WorkerTarget, deps WorkerDeps
 			return result
 		}
 	} else {
-		panes = ParsePaneSnapshot(raw)
+		panes = ParsePaneSnapshot(snap.raw)
 	}
 	var wg sync.WaitGroup
 	observations := make([]WorkerObservation, len(checked))

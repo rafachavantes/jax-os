@@ -15,7 +15,28 @@ func emptyArtifactFacts(destination, runID, warning string) ExecutionArtifactFac
 	}
 }
 
-func inspectOne(ctx context.Context, destination, runID string, roots map[string][]discoveredRoot, deps ArtifactDeps, reposCanonical string) (ExecutionArtifactFacts, ExecutionArtifactInternal) {
+func budgetRealpath(budget BudgetLike, timeout time.Duration, canonicalize func(string) (string, error), path string) (string, error) {
+	return runBudgeted(budget, timeout, func() (string, error) {
+		return canonicalize(path)
+	})
+}
+
+func budgetRegularFileInside(budget BudgetLike, timeout time.Duration, path, rootCanonical string, deps ArtifactDeps) bool {
+	ok, err := runBudgeted(budget, timeout, func() (bool, error) {
+		return regularFileInside(path, rootCanonical, deps), nil
+	})
+	return err == nil && ok
+}
+
+func inspectOne(
+	ctx context.Context,
+	destination, runID string,
+	roots map[string][]discoveredRoot,
+	deps ArtifactDeps,
+	budget BudgetLike,
+	fsTimeout, gitTimeout time.Duration,
+	reposCanonical string,
+) (ExecutionArtifactFacts, ExecutionArtifactInternal) {
 	unavailable := func(warning string) (ExecutionArtifactFacts, ExecutionArtifactInternal) {
 		return emptyArtifactFacts(destination, runID, warning), ExecutionArtifactInternal{}
 	}
@@ -30,7 +51,7 @@ func inspectOne(ctx context.Context, destination, runID string, roots map[string
 	if canonicalize == nil {
 		canonicalize = defaultRealpath
 	}
-	_rootCanonical, err := canonicalize(candidates[0].Abs)
+	_rootCanonical, err := budgetRealpath(budget, fsTimeout, canonicalize, candidates[0].Abs)
 	if err != nil {
 		return unavailable("root-unavailable")
 	}
@@ -39,11 +60,19 @@ func inspectOne(ctx context.Context, destination, runID string, roots map[string
 	manifestPath := filepath.Join(root.Abs, ".local", "runs", runID, "manifest.json")
 	var manifestCanonical string
 	var parsed *manifest
-	if raw, canon, err := readBoundedFileInside(manifestPath, _rootCanonical, 64*1024, canonicalize); err == nil && containedPath(reposCanonical, canon) {
-		manifestCanonical = canon
-		parsed = parseManifest(string(raw))
+	type manifestRead struct {
+		raw   []byte
+		canon string
+	}
+	readRes, err := runBudgeted(budget, fsTimeout, func() (manifestRead, error) {
+		raw, canon, readErr := readBoundedFileInside(manifestPath, _rootCanonical, 64*1024, canonicalize)
+		return manifestRead{raw: raw, canon: canon}, readErr
+	})
+	if err == nil && containedPath(reposCanonical, readRes.canon) {
+		manifestCanonical = readRes.canon
+		parsed = parseManifest(string(readRes.raw))
 		if parsed != nil && parsed.RunID == runID && parsed.Project == destination {
-			repoCanonical, err := canonicalize(parsed.Repo)
+			repoCanonical, err := budgetRealpath(budget, fsTimeout, canonicalize, parsed.Repo)
 			if err == nil && repoCanonical == _rootCanonical {
 				// identity proven
 			} else {
@@ -59,12 +88,21 @@ func inspectOne(ctx context.Context, destination, runID string, roots map[string
 	}
 	var worktree *string
 	if parsed != nil && parsed.Kind == "build" && parsed.Worktree != nil {
-		worktreeCanonical, err := canonicalize(*parsed.Worktree)
+		worktreeCanonical, err := budgetRealpath(budget, fsTimeout, canonicalize, *parsed.Worktree)
 		if err != nil || !containedPath(reposCanonical, worktreeCanonical) {
 			warnings = append(warnings, "worktree-unavailable")
 		} else {
-			owner, ok := CanonicalOwner(ctx, worktreeCanonical, deps.GitProbe)
-			if ok && owner == _rootCanonical {
+			type ownerRes struct {
+				owner string
+				ok    bool
+			}
+			owned, gitErr := runBudgeted(budget, gitTimeout, func() (ownerRes, error) {
+				gitCtx, cancel := context.WithTimeout(ctx, gitTimeout)
+				defer cancel()
+				owner, ok := CanonicalOwner(gitCtx, worktreeCanonical, deps.GitProbe)
+				return ownerRes{owner: owner, ok: ok}, nil
+			})
+			if gitErr == nil && owned.ok && owned.owner == _rootCanonical {
 				worktree = &worktreeCanonical
 			} else {
 				warnings = append(warnings, "worktree-unavailable")
@@ -76,14 +114,14 @@ func inspectOne(ctx context.Context, destination, runID string, roots map[string
 	absoluteReports := filepath.Join(root.Abs, ".local", "reports")
 	expectedReports := filepath.Join(_rootCanonical, ".local", "reports")
 	var controlReports *string
-	if resolved, err := canonicalize(absoluteReports); err == nil && resolved == expectedReports {
+	if resolved, err := budgetRealpath(budget, fsTimeout, canonicalize, absoluteReports); err == nil && resolved == expectedReports {
 		controlReports = &resolved
 	}
 	var report, tests *ArtifactLink
-	if controlReports != nil && regularFileInside(filepath.Join(absoluteReports, reportName), *controlReports, deps) {
+	if controlReports != nil && budgetRegularFileInside(budget, fsTimeout, filepath.Join(absoluteReports, reportName), *controlReports, deps) {
 		report = &ArtifactLink{Rel: root.Rel + "/.local/reports/" + reportName}
 	}
-	if controlReports != nil && regularFileInside(filepath.Join(absoluteReports, testsName), *controlReports, deps) {
+	if controlReports != nil && budgetRegularFileInside(budget, fsTimeout, filepath.Join(absoluteReports, testsName), *controlReports, deps) {
 		tests = &ArtifactLink{Rel: root.Rel + "/.local/reports/" + testsName}
 	}
 	if (report == nil || tests == nil) && worktree != nil {
@@ -93,14 +131,14 @@ func inspectOne(ctx context.Context, destination, runID string, roots map[string
 			absoluteWorktreeReports := filepath.Join(*worktree, ".local", "reports")
 			expectedWorktreeReports := filepath.Join(*worktree, ".local", "reports")
 			var worktreeReports *string
-			if resolved, err := canonicalize(absoluteWorktreeReports); err == nil && resolved == expectedWorktreeReports {
+			if resolved, err := budgetRealpath(budget, fsTimeout, canonicalize, absoluteWorktreeReports); err == nil && resolved == expectedWorktreeReports {
 				worktreeReports = &resolved
 			}
 			if worktreeReports != nil {
-				if report == nil && regularFileInside(filepath.Join(absoluteWorktreeReports, reportName), *worktreeReports, deps) {
+				if report == nil && budgetRegularFileInside(budget, fsTimeout, filepath.Join(absoluteWorktreeReports, reportName), *worktreeReports, deps) {
 					report = &ArtifactLink{Rel: worktreeRel + "/.local/reports/" + reportName}
 				}
-				if tests == nil && regularFileInside(filepath.Join(absoluteWorktreeReports, testsName), *worktreeReports, deps) {
+				if tests == nil && budgetRegularFileInside(budget, fsTimeout, filepath.Join(absoluteWorktreeReports, testsName), *worktreeReports, deps) {
 					tests = &ArtifactLink{Rel: worktreeRel + "/.local/reports/" + testsName}
 				}
 			}
@@ -136,6 +174,7 @@ func InspectArtifactsDetailed(ctx context.Context, rows []struct{ Destination, R
 	if now == nil {
 		now = time.Now
 	}
+	deps.Now = now
 	budget := deps.Budget
 	if budget == nil {
 		budget = NewInspectionBudget(4, 2*time.Second, now)
@@ -148,6 +187,16 @@ func InspectArtifactsDetailed(ctx context.Context, rows []struct{ Destination, R
 	if discoveryTimeout <= 0 {
 		discoveryTimeout = time.Second
 	}
+	fsTimeout := deps.FsTimeout
+	if fsTimeout <= 0 {
+		fsTimeout = 250 * time.Millisecond
+	}
+	gitTimeout := deps.GitTimeout
+	if gitTimeout <= 0 {
+		gitTimeout = time.Second
+	}
+	deps.FsTimeout = fsTimeout
+	deps.GitTimeout = gitTimeout
 	if deps.GitProbe == nil {
 		deps.GitProbe = defaultGitProbe
 	}
@@ -159,7 +208,7 @@ func InspectArtifactsDetailed(ctx context.Context, rows []struct{ Destination, R
 	facts := make([]ExecutionArtifactFacts, 0, len(rows))
 	internal := make(map[string]ExecutionArtifactInternal, len(rows))
 	discoveryBudget := budget.Scope(discoveryTimeout)
-	reposCanonical, err := canonicalize(repos)
+	reposCanonical, err := budgetRealpath(discoveryBudget, fsTimeout, canonicalize, repos)
 	if err != nil {
 		for _, row := range rows {
 			facts = append(facts, emptyArtifactFacts(row.Destination, row.RunID, "root-unavailable"))
@@ -176,12 +225,12 @@ func InspectArtifactsDetailed(ctx context.Context, rows []struct{ Destination, R
 		return facts, internal
 	}
 	for _, row := range rows {
-		if err := discoveryBudget.Check(); err != nil {
+		if err := budget.Check(); err != nil {
 			facts = append(facts, emptyArtifactFacts(row.Destination, row.RunID, "root-unavailable"))
 			internal[ArtifactKey(row.Destination, row.RunID)] = ExecutionArtifactInternal{}
 			continue
 		}
-		fact, internalFacts := inspectOne(ctx, row.Destination, row.RunID, roots, deps, reposCanonical)
+		fact, internalFacts := inspectOne(ctx, row.Destination, row.RunID, roots, deps, budget, fsTimeout, gitTimeout, reposCanonical)
 		facts = append(facts, fact)
 		internal[ArtifactKey(row.Destination, row.RunID)] = internalFacts
 	}

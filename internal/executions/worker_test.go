@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -126,6 +127,122 @@ func TestInspectWorkersLastGoodAfterDisappearance(t *testing.T) {
 	})
 	if observations[WorkerKey(target)].LastGoodAt == nil {
 		t.Fatalf("expected last-good observation")
+	}
+}
+
+type slowTrackingProc struct {
+	delay    time.Duration
+	inFlight *int32
+	peak     *int32
+	release  <-chan struct{}
+}
+
+func (p slowTrackingProc) track() {
+	if p.inFlight != nil && p.peak != nil {
+		cur := atomic.AddInt32(p.inFlight, 1)
+		for {
+			prev := atomic.LoadInt32(p.peak)
+			if cur <= prev || atomic.CompareAndSwapInt32(p.peak, prev, cur) {
+				break
+			}
+		}
+		defer atomic.AddInt32(p.inFlight, -1)
+	}
+	if p.release != nil {
+		<-p.release
+		return
+	}
+	time.Sleep(p.delay)
+}
+
+func (p slowTrackingProc) Stat(pid int) (string, bool) {
+	p.track()
+	return fakeStat(pid, "777"), true
+}
+func (p slowTrackingProc) Children(int) ([]int, bool) { p.track(); return nil, true }
+func (p slowTrackingProc) Cmdline(int) ([]string, bool) {
+	p.track()
+	return []string{"/bin/other"}, true
+}
+func (p slowTrackingProc) Cwd(int) (string, bool) { p.track(); return "", false }
+func (p slowTrackingProc) Exe(int) (string, bool) { p.track(); return "", false }
+
+func TestInspectWorkersEnforcesBudgetConcurrencyAndTimeouts(t *testing.T) {
+	_, repo, manifest, launcher := workerFixture(t)
+	start := time.Now().Add(-2 * time.Minute)
+
+	// 1. Concurrency limit 4 across 12 concurrent worker targets.
+	var inFlight, peak int32
+	targets := make([]WorkerTarget, 12)
+	var tmuxLines strings.Builder
+	for i := range targets {
+		sess := fmt.Sprintf("agent-%d", i)
+		targets[i] = WorkerTarget{
+			Destination: "proj", RunID: fmt.Sprintf("%012d", i),
+			StartEventID: intPtr64(int64(i + 1)), StartTs: startTS(start),
+			Session: &sess, ManifestPath: strPtrW(manifest), Repo: strPtrW(repo),
+		}
+		fmt.Fprintf(&tmuxLines, "%%%d %d %s\n", i+1, 100+i, sess)
+	}
+	budget := NewInspectionBudget(4, 2*time.Second, time.Now)
+	_ = InspectWorkers(context.Background(), targets, WorkerDeps{
+		Tmux:           func(context.Context) (string, error) { return tmuxLines.String(), nil },
+		Proc:           slowTrackingProc{delay: 15 * time.Millisecond, inFlight: &inFlight, peak: &peak},
+		Now:            time.Now,
+		Budget:         budget,
+		PerReadTimeout: 200 * time.Millisecond,
+		WorkerTimeout:  2 * time.Second,
+		LauncherPath:   launcher,
+		Cache:          map[string]lastGoodEntry{},
+	})
+	if gotPeak := atomic.LoadInt32(&peak); gotPeak > 4 || gotPeak < 2 {
+		t.Fatalf("expected budget-throttled peak concurrency in [2,4], got %d", gotPeak)
+	}
+
+	// 2. Per-op timeout returns promptly and keeps the budget slot until settled.
+	release := make(chan struct{})
+	slotBudget := NewInspectionBudget(1, time.Second, time.Now)
+	t0 := time.Now()
+	obs := InspectWorkers(context.Background(), targets[:1], WorkerDeps{
+		Tmux:           func(context.Context) (string, error) { return "%1 100 agent-0\n", nil },
+		Proc:           slowTrackingProc{release: release},
+		Now:            time.Now,
+		Budget:         slotBudget,
+		PerReadTimeout: 25 * time.Millisecond,
+		WorkerTimeout:  500 * time.Millisecond,
+		LauncherPath:   launcher,
+		Cache:          map[string]lastGoodEntry{},
+	})
+	if time.Since(t0) > 200*time.Millisecond {
+		close(release)
+		t.Fatalf("per-read timeout not enforced: elapsed=%v", time.Since(t0))
+	}
+	if obs[WorkerKey(targets[0])].Warning != "observation-timeout" {
+		close(release)
+		t.Fatalf("expected observation-timeout, got %+v", obs[WorkerKey(targets[0])])
+	}
+	// Slot must still be held while the timed-out proc call is blocked.
+	if _, err := slotBudget.Run(time.Now().Add(15*time.Millisecond), 15*time.Millisecond, func() (any, error) {
+		return "ok", nil
+	}); !IsBudgetError(err) {
+		close(release)
+		t.Fatalf("expected timed-out worker op to retain its slot, got %v", err)
+	}
+	close(release)
+	slotBudget.Settled(context.Background())
+
+	// 3. Shared deadline exhaustion fails tmux snapshot cleanly via budget.
+	expiredBudget := NewInspectionBudget(4, 0, time.Now)
+	obsExpired := InspectWorkers(context.Background(), targets[:1], WorkerDeps{
+		Tmux:         func(context.Context) (string, error) { return "%1 100 agent-0\n", nil },
+		Proc:         fakeProc{},
+		Now:          time.Now,
+		Budget:       expiredBudget,
+		LauncherPath: launcher,
+		Cache:        map[string]lastGoodEntry{},
+	})
+	if obsExpired[WorkerKey(targets[0])].Warning != "tmux-unavailable" {
+		t.Fatalf("expected tmux-unavailable on expired shared budget, got %+v", obsExpired[WorkerKey(targets[0])])
 	}
 }
 

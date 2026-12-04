@@ -46,6 +46,19 @@ func NewInspectionBudget(limit int, total time.Duration, clock func() time.Time)
 
 func (b *InspectionBudget) expired() bool { return !b.clock().Before(b.deadline) }
 
+func (b *InspectionBudget) Expired() bool { return b.expired() }
+
+func (b *InspectionBudget) Deadline() time.Time { return b.deadline }
+
+func (b *InspectionBudget) RemainingMs() int64 { return b.remaining().Milliseconds() }
+
+func (b *InspectionBudget) Check() error {
+	if b.expired() {
+		return &BudgetError{Reason: "deadline"}
+	}
+	return nil
+}
+
 func (b *InspectionBudget) remaining() time.Duration {
 	left := b.deadline.Sub(b.clock())
 	if left < 0 {
@@ -138,8 +151,24 @@ func (b *InspectionBudget) Settled(ctx context.Context) {
 type BudgetLike interface {
 	Expired() bool
 	RemainingMs() int64
+	Deadline() time.Time
 	Run(startDeadline time.Time, timeout time.Duration, fn func() (any, error)) (any, error)
 	Check() error
+}
+
+func runBudgeted[T any](budget BudgetLike, timeout time.Duration, fn func() (T, error)) (T, error) {
+	var zero T
+	if budget == nil {
+		return fn()
+	}
+	raw, err := budget.Run(budget.Deadline(), timeout, func() (any, error) {
+		return fn()
+	})
+	if err != nil {
+		return zero, err
+	}
+	value, _ := raw.(T)
+	return value, nil
 }
 
 type scopedBudget struct {
@@ -149,6 +178,13 @@ type scopedBudget struct {
 
 func (b *InspectionBudget) Scope(total time.Duration) BudgetLike {
 	return &scopedBudget{parent: b, deadline: b.clock().Add(total)}
+}
+
+func (s *scopedBudget) Deadline() time.Time {
+	if s.parent.deadline.Before(s.deadline) {
+		return s.parent.deadline
+	}
+	return s.deadline
 }
 
 func (s *scopedBudget) Expired() bool {

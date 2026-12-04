@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -130,5 +132,95 @@ func TestInspectArtifactsAmbiguousRoot(t *testing.T) {
 		[]struct{ Destination, RunID string }{{"proj", runID}}, ArtifactDeps{ReposRoot: root, Now: time.Now})
 	if len(facts[0].Warnings) != 1 || facts[0].Warnings[0] != "root-unavailable" {
 		t.Fatalf("expected root-unavailable, got %+v", facts[0])
+	}
+}
+
+func TestInspectArtifactsRespectsGitTimeoutAndSharedDeadline(t *testing.T) {
+	root, project, runID := artifactFixture(t)
+	wt := filepath.Join(root, "proj-wt")
+	writeFile(t, filepath.Join(wt, ".keep"), "")
+	manifest := `{"run_id":"` + runID + `","project":"proj","repo":"` + project + `","worktree":"` + wt + `","kind":"build","role":"builder","branch":"feat/x"}`
+	writeFile(t, filepath.Join(project, ".local", "runs", runID, "manifest.json"), manifest)
+	// Remove control reports so worktree probe is exercised.
+	_ = os.Remove(filepath.Join(project, ".local", "reports", runID+".md"))
+
+	unblock := make(chan struct{})
+	defer close(unblock)
+	budget := NewInspectionBudget(4, 500*time.Millisecond, time.Now)
+	deps := ArtifactDeps{
+		ReposRoot:  root,
+		Now:        time.Now,
+		Budget:     budget,
+		FsTimeout:  200 * time.Millisecond,
+		GitTimeout: 35 * time.Millisecond,
+		GitProbe: func(context.Context, []string, string) (string, bool) {
+			<-unblock
+			return "", false
+		},
+	}
+	start := time.Now()
+	facts, _ := InspectArtifactsDetailed(context.Background(),
+		[]struct{ Destination, RunID string }{{"proj", runID}}, deps)
+	elapsed := time.Since(start)
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("git timeout not enforced through budget: elapsed=%v", elapsed)
+	}
+	foundWT := false
+	for _, w := range facts[0].Warnings {
+		if w == "worktree-unavailable" {
+			foundWT = true
+		}
+	}
+	if !foundWT {
+		t.Fatalf("expected worktree-unavailable on git timeout, got %+v", facts[0].Warnings)
+	}
+
+	// Slow discovery realpath must honor DiscoveryTimeout.
+	slowBudget := NewInspectionBudget(4, 2*time.Second, time.Now)
+	slowStart := time.Now()
+	slowFacts, _ := InspectArtifactsDetailed(context.Background(),
+		[]struct{ Destination, RunID string }{{"proj", runID}}, ArtifactDeps{
+			ReposRoot:        t.TempDir(),
+			Now:              time.Now,
+			Budget:           slowBudget,
+			DiscoveryTimeout: 40 * time.Millisecond,
+			FsTimeout:        200 * time.Millisecond,
+			Realpath: func(string) (string, error) {
+				<-unblock
+				return "", nil
+			},
+		})
+	if time.Since(slowStart) > 200*time.Millisecond {
+		t.Fatalf("discovery timeout not enforced: elapsed=%v", time.Since(slowStart))
+	}
+	if len(slowFacts[0].Warnings) != 1 || slowFacts[0].Warnings[0] != "root-unavailable" {
+		t.Fatalf("expected root-unavailable on discovery timeout, got %+v", slowFacts[0].Warnings)
+	}
+}
+
+func TestInspectArtifactsRejectsFIFOWithoutBlocking(t *testing.T) {
+	root, project, runID := artifactFixture(t)
+	manifestPath := filepath.Join(project, ".local", "runs", runID, "manifest.json")
+	reportPath := filepath.Join(project, ".local", "reports", runID+".md")
+	if err := os.Remove(manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(reportPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(manifestPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(reportPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	facts, _ := InspectArtifactsDetailed(context.Background(),
+		[]struct{ Destination, RunID string }{{"proj", runID}}, artifactDeps(root))
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("FIFO artifact blocked open: %v", time.Since(start))
+	}
+	if facts[0].Report != nil || facts[0].Branch != nil {
+		t.Fatalf("FIFO artifacts must be rejected, got %+v", facts[0])
 	}
 }

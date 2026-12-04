@@ -204,7 +204,7 @@ func databaseOnlyRows(ctx context.Context, selectors []InspectionSelector, deps 
 	return rows
 }
 
-func artifactRows(selectors []InspectionSelector, states []CurrentState, childBudget *InspectionBudget, deps Deps) ([]struct{ Destination, RunID string }, []ExecutionArtifactFacts, map[string]ExecutionArtifactInternal) {
+func artifactRows(ctx context.Context, selectors []InspectionSelector, states []CurrentState, childBudget *InspectionBudget, deps Deps) ([]struct{ Destination, RunID string }, []ExecutionArtifactFacts, map[string]ExecutionArtifactInternal) {
 	resolved := make([]struct{ Destination, RunID string }, 0)
 	for _, state := range states {
 		if state.Row != nil {
@@ -215,13 +215,13 @@ func artifactRows(selectors []InspectionSelector, states []CurrentState, childBu
 		ReposRoot: deps.ReposRoot, Now: deps.Now, Budget: childBudget, GitProbe: deps.GitProbe,
 		Realpath: deps.Realpath, Tmux: deps.Tmux, Proc: deps.Proc,
 	}
-	facts, internal := InspectArtifactsDetailed(context.Background(), resolved, artifactDeps)
+	facts, internal := InspectArtifactsDetailed(ctx, resolved, artifactDeps)
 	return resolved, facts, internal
 }
 
 func runPass(ctx context.Context, selectors []InspectionSelector, deps Deps, budget *InspectionBudget) ([]InspectionRow, error) {
 	before := lookupStates(ctx, deps, selectors)
-	_, facts, internal := artifactRows(selectors, before, budget, deps)
+	_, facts, internal := artifactRows(ctx, selectors, before, budget, deps)
 	factsByKey := make(map[string]ExecutionArtifactFacts, len(facts))
 	for _, fact := range facts {
 		factsByKey[ArtifactKey(fact.Destination, fact.RunID)] = fact
