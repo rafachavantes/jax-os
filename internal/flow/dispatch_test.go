@@ -452,6 +452,112 @@ func TestDispatchResumeStateChangedRefused(t *testing.T) {
 	}
 }
 
+func TestDispatchResumeAndWorkerAllowCheckpointedTrackedEdits(t *testing.T) {
+	h := newDispatchHarness(t)
+	h.e.RepoRoot, _ = filepath.Abs("../..")
+	base := gitTest(t, h.repo, "rev-parse", "HEAD")
+	specPath := h.writeFile("spec.md", "## Goal\n\nResume edits.\n", 0o600)
+	planPath := h.writeFile("plan.md", "# Plan\n\nSpec: "+specPath+"\n", 0o600)
+	worktree := filepath.Join(h.root, "control-feat-p1")
+	gitTest(t, h.repo, "worktree", "add", "-q", "-b", "feat/p1", worktree, base)
+	if err := os.WriteFile(filepath.Join(worktree, "work.txt"), []byte("committed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, worktree, "add", "work.txt")
+	gitTest(t, worktree, "commit", "-q", "-m", "work")
+
+	// Uncommitted tracked modification present when the checkpoint is captured.
+	if err := os.WriteFile(filepath.Join(worktree, "work.txt"), []byte("unfinished edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	priorID := "aaaaaaaaaaaa"
+	prior := map[string]any{
+		"kind": "build", "role": "builder", "project": "control", "phase": "p1",
+		"repo": h.repo, "worktree": worktree, "branch": "feat/p1", "target": "feat/p1",
+		"base_sha": base, "plan_path": planPath, "whitelist": []any{"work.txt"},
+		"verify": "true", "requested_profile": "default", "root_build_run_id": priorID,
+		"runtime": "opencode-builder", "run_id": priorID,
+	}
+	runDir := filepath.Join(h.repo, ".local", "runs", priorID)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(prior)
+	if err := os.WriteFile(filepath.Join(runDir, "manifest.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state, err := CaptureWorkState(h.e, worktree, planPath)
+	if err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	checkpoint := ResumeCheckpoint{
+		Version: 1, RunID: priorID, RootBuildRunID: priorID, Repo: h.repo,
+		Worktree: worktree, Branch: "feat/p1", Base: base, Outcome: "failure",
+		PlanRevision: state.PlanSHA256, WorkState: state,
+	}
+	if err := writeCheckpoint(checkpointPath(h.repo, priorID), checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	h.insertEvent(priorID, "control", "builder", "run-started", map[string]any{
+		"phase": "p1", "runtime": "opencode-builder", "kind": "build", "target": "feat/p1",
+		"repo": h.repo, "requested_profile": "default", "root_build_run_id": priorID,
+		"session": "jax-control-build-" + priorID, "verify": "true",
+	})
+	h.insertEvent(priorID, "control", "builder", "run-finished", map[string]any{
+		"phase": "p1", "exit_code": 1, "contract_status": "ok", "result": "failure",
+		"head_sha": state.Head,
+	})
+
+	h.e.Post = func(url string, payload any) (int, map[string]any, error) {
+		if event, ok := payload.(map[string]any); ok {
+			h.posts = append(h.posts, event)
+			if strValue(event, "type") == "run-started" {
+				if p, ok := event["payload"].(map[string]any); ok {
+					h.insertEvent(strValue(event, "run_id"), strValue(event, "project"), strValue(event, "role"), "run-started", p)
+				}
+			}
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+
+	h.runIDs = []string{"bbbbbbbbbbbb"}
+	resumeRunID, err := DispatchBuild(h.e, BuildArgs{Resume: priorID})
+	if err != nil {
+		t.Fatalf("resume dispatch with checkpointed tracked edit failed: %v", err)
+	}
+
+	bin := t.TempDir()
+	fakeOpencode := filepath.Join(bin, "opencode")
+	if err := os.WriteFile(fakeOpencode, []byte("#!/bin/sh\nprintf '{\"provider\":{\"xai\":{\"models\":{\"jaxflow-builder-default\":{\"id\":\"grok-4\"}}}}}\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	manifestPath := filepath.Join(h.repo, ".local", "runs", resumeRunID, "manifest.json")
+	manifest, err := readManifestNoFollow(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBuilderLaunch(h.e, manifest, manifestPath, h.repo, worktree); err != nil {
+		t.Fatalf("prepareBuilderLaunch refused valid checkpointed tracked edit: %v", err)
+	}
+
+	// Fresh build on the same dirty worktree must still be refused with dirty-tracked-tree.
+	freshID := "cccccccccccc"
+	freshManifest := map[string]any{
+		"kind": "build", "role": "builder", "project": "control", "phase": "p1",
+		"repo": h.repo, "worktree": worktree, "branch": "feat/p1", "target": "feat/p1",
+		"base_sha": base, "plan_path": planPath, "whitelist": []any{"work.txt"},
+		"verify": "true", "runtime": "opencode-grok", "model": "xai/grok-4", "effort": "n/a",
+		"run_id": freshID, "session": "jax-control-build-" + freshID,
+	}
+	_, freshErr := prepareBuilderLaunch(h.e, freshManifest, filepath.Join(h.repo, ".local", "runs", freshID, "manifest.json"), h.repo, worktree)
+	if refusal, ok := asRefusal(freshErr); !ok || refusal.Code != "dirty-tracked-tree" {
+		t.Fatalf("fresh build on dirty worktree = %v, want dirty-tracked-tree", freshErr)
+	}
+}
+
 func TestDispatchBuildRollsBackOnHubUnreachable(t *testing.T) {
 	h := newDispatchHarness(t)
 	h.e.Post = func(url string, payload any) (int, map[string]any, error) {

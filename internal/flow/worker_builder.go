@@ -85,11 +85,6 @@ func prepareBuilderLaunch(e *Env, manifest map[string]any, manifestPath, control
 	phase := strValue(manifest, "phase")
 	runtime := strValue(manifest, "runtime")
 	branch := strValue(manifest, "target")
-	if err := Preflight(e, PreflightArgs{
-		Role: "builder", Project: project, Phase: phase, Repo: worktree, Runtime: runtime,
-	}, PreflightOptions{AllowUntracked: true, SkipHandoff: true}); err != nil {
-		return preparedBuilderLaunch{}, mapPreflightRefusal(err)
-	}
 	planPath := ResolveLoose(strValue(manifest, "plan_path"))
 	defect := planPathDefect(planPath, e.AllowlistRoot)
 	if defect == "secret-detected" {
@@ -97,20 +92,6 @@ func prepareBuilderLaunch(e *Env, manifest map[string]any, manifestPath, control
 	}
 	if defect != "" {
 		return preparedBuilderLaunch{}, Refuse(defect)
-	}
-	if resumeStart, ok := manifest["resume_start"].(map[string]any); ok {
-		expected := WorkState{
-			Head:        strValue(resumeStart, "head"),
-			PlanSHA256:  strValue(resumeStart, "plan_sha256"),
-			Fingerprint: strValue(resumeStart, "fingerprint"),
-		}
-		actual, err := CaptureWorkState(e, worktree, planPath)
-		if err != nil {
-			return preparedBuilderLaunch{}, err
-		}
-		if err := requireSameWorkState(expected, actual); err != nil {
-			return preparedBuilderLaunch{}, err
-		}
 	}
 	if treatsAsManaged(manifest) {
 		started := builderStartedPayload(e, runID)
@@ -126,6 +107,27 @@ func prepareBuilderLaunch(e *Env, manifest map[string]any, manifestPath, control
 		if latestErr != nil || latest != runID {
 			return preparedBuilderLaunch{}, Refuse("resume-ineligible")
 		}
+	}
+	validatedResume := false
+	if resumeStart, ok := manifest["resume_start"].(map[string]any); ok {
+		expected := WorkState{
+			Head:        strValue(resumeStart, "head"),
+			PlanSHA256:  strValue(resumeStart, "plan_sha256"),
+			Fingerprint: strValue(resumeStart, "fingerprint"),
+		}
+		actual, err := CaptureWorkState(e, worktree, planPath)
+		if err != nil {
+			return preparedBuilderLaunch{}, err
+		}
+		if err := requireSameWorkState(expected, actual); err != nil {
+			return preparedBuilderLaunch{}, err
+		}
+		validatedResume = strValue(manifest, "resumes_run_id") != ""
+	}
+	if err := Preflight(e, PreflightArgs{
+		Role: "builder", Project: project, Phase: phase, Repo: worktree, Runtime: runtime,
+	}, PreflightOptions{AllowUntracked: true, AllowTrackedDirty: validatedResume, SkipHandoff: true}); err != nil {
+		return preparedBuilderLaunch{}, mapPreflightRefusal(err)
 	}
 	paths, err := SafeRunPaths(worktree, runID)
 	if err != nil {

@@ -343,7 +343,7 @@ func dispatchResumeBuild(e *Env, args BuildArgs, repo, project, caller, callerSe
 	}
 	if err := Preflight(e, PreflightArgs{
 		Role: "builder", Project: project, Phase: phase, Repo: worktree, Runtime: runtime,
-	}, PreflightOptions{AllowUntracked: true, RequireFeatBranch: false, SkipHandoff: true}); err != nil {
+	}, PreflightOptions{AllowUntracked: true, AllowTrackedDirty: true, RequireFeatBranch: false, SkipHandoff: true}); err != nil {
 		return "", mapPreflightRefusal(err)
 	}
 	runID, session, _, err := AllocRun(e, project, "build", worktree)

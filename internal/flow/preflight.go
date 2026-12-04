@@ -49,6 +49,7 @@ type PreflightArgs struct {
 // PreflightOptions toggles the caller-specific preflight checks.
 type PreflightOptions struct {
 	AllowUntracked    bool
+	AllowTrackedDirty bool
 	RequireFeatBranch bool
 	SkipHandoff       bool
 	DBPath            string
@@ -107,7 +108,9 @@ func Preflight(e *Env, args PreflightArgs, opts PreflightOptions) error {
 		return Refuse("dirty-tree")
 	}
 	dirtyLines := nonEmptyLines(status.Stdout)
-	if opts.AllowUntracked {
+	if opts.AllowTrackedDirty {
+		// Validated resume: tracked and untracked changes match the checkpoint fingerprint.
+	} else if opts.AllowUntracked {
 		for _, line := range dirtyLines {
 			if !strings.HasPrefix(line, "??") {
 				return Refuse("dirty-tracked-tree")
