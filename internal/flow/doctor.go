@@ -271,7 +271,7 @@ func doctorHook(harness, repoRoot string, hookFiles map[string]string) (bool, bo
 		return false, false, path + " missing or unreadable"
 	}
 	for _, cmd := range stopCommands(data) {
-		if strings.Contains(cmd, "jaxflow-hook") {
+		if isNativeHookCommand(cmd) {
 			return true, false, ""
 		}
 		if m := hookPyRe.FindStringSubmatch(cmd); m != nil {
@@ -280,7 +280,22 @@ func doctorHook(harness, repoRoot string, hookFiles map[string]string) (bool, bo
 			}
 		}
 	}
-	return false, false, "no Stop hook in " + path + " resolves to jaxflow-hook or this checkout"
+	return false, false, "no Stop hook in " + path + " resolves to jaxflow-hook, jaxos hook, or this checkout"
+}
+
+func isNativeHookCommand(cmd string) bool {
+	if strings.Contains(cmd, "jaxflow-hook") {
+		return true
+	}
+	fields := strings.Fields(cmd)
+	for len(fields) > 0 && strings.Contains(fields[0], "=") && !strings.HasPrefix(fields[0], "=") {
+		fields = fields[1:]
+	}
+	if len(fields) < 2 {
+		return false
+	}
+	bin := strings.Trim(fields[0], `"'`)
+	return filepath.Base(bin) == "jaxos" && fields[1] == "hook"
 }
 
 func stopCommands(data map[string]any) []string {

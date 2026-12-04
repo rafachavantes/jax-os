@@ -147,6 +147,45 @@ func TestRunDoctorLegacyHookDetection(t *testing.T) {
 	}
 }
 
+func TestRunDoctorNativeHookForms(t *testing.T) {
+	e, opts := doctorFixture(t)
+	writeHook := func(path, cmd string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"hooks": map[string]any{"Stop": []any{
+			map[string]any{"hooks": []any{map[string]any{"type": "command", "command": cmd}}},
+		}}})
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeHook(filepath.Join(opts.Home, ".claude", "settings.json"), "/usr/local/bin/jaxos hook claude-stop")
+	writeHook(filepath.Join(opts.Home, ".codex", "hooks.json"), "jaxos hook codex-stop")
+	writeHook(filepath.Join(opts.Home, ".gemini", "config", "hooks.json"), "jaxflow-hook agy-stop")
+
+	lines, code := RunDoctor(e, opts)
+	joined := strings.Join(lines, "\n")
+	if code != 0 {
+		t.Fatalf("code = %d:\n%s", code, joined)
+	}
+	for _, want := range []string{"hook:claude ok", "hook:codex ok", "hook:agy ok"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "legacy") {
+		t.Fatalf("native hook marked legacy:\n%s", joined)
+	}
+
+	// Non-hook jaxos subcommand or unrelated binary must not pass.
+	writeHook(filepath.Join(opts.Home, ".claude", "settings.json"), "/usr/local/bin/jaxos serve")
+	writeHook(filepath.Join(opts.Home, ".codex", "hooks.json"), "myjaxos hook codex-stop")
+	lines, _ = RunDoctor(e, opts)
+	joined = strings.Join(lines, "\n")
+	if !strings.Contains(joined, "hook:claude missing") || !strings.Contains(joined, "hook:codex missing") {
+		t.Fatalf("invalid hook commands accepted:\n%s", joined)
+	}
+}
+
 func TestRunDoctorEnvModeFailure(t *testing.T) {
 	e, opts := doctorFixture(t)
 	opts.EnvStatus = func() core.EnvFileState { return core.EnvFileBadMode }
