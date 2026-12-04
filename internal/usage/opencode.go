@@ -423,9 +423,6 @@ func openCodePage(ctx context.Context, conn *sql.Conn, table, projection string,
 		}
 		rowValue, skip := projectOpenCode(projection, row.meta, data)
 		if skip != "" {
-			if skip == "overlength" || skip == "unsupported" {
-				// Counted as a warning by the caller; the cursor still advances.
-			}
 			advance()
 			continue
 		}

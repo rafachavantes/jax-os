@@ -16,14 +16,6 @@ func int64Ptr(value sql.NullInt64) *int64 {
 	return &v
 }
 
-func float64Ptr(value sql.NullFloat64) *float64 {
-	if !value.Valid {
-		return nil
-	}
-	v := value.Float64
-	return &v
-}
-
 type nativeItemRow struct {
 	harness          string
 	itemID           string
@@ -805,4 +797,15 @@ func UpdateUsageProjectGroup(ctx context.Context, writer *DbWriter, group Unreso
 		return err
 	})
 	return changed, err
+}
+
+// ResolveCodexModel backfills a Codex item from its persisted turn context.
+func ResolveCodexModel(ctx context.Context, writer *DbWriter, item NativeUsageItem) (NativeUsageItem, error) {
+	resolved := item
+	err := writer.WriteTx(ctx, func(tx *Tx) error {
+		var err error
+		resolved, err = resolveCodexModelTx(ctx, tx, item)
+		return err
+	})
+	return resolved, err
 }

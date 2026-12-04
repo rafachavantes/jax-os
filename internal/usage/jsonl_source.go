@@ -44,11 +44,6 @@ func (w *warningBag) add(code string) {
 	}
 }
 
-func (w *warningBag) has(code string) bool {
-	_, ok := w.set[code]
-	return ok
-}
-
 func (w *warningBag) values() []string {
 	out := make([]string, 0, len(w.set))
 	for code := range w.set {
@@ -94,7 +89,6 @@ func insideRealRoot(realRoot, real string) bool {
 }
 
 type jsonlSourceResult struct {
-	items      int64
 	warnings   []string
 	state      string
 	filesTotal int64
@@ -192,11 +186,9 @@ func (c *Collector) runJsonlSourcePass(ctx context.Context, source string) jsonl
 			break
 		}
 	}
-	state := "available"
+	state := c.stateFor(ctx, source, coverageFailure)
 	if rootUnavailable {
 		state = "unavailable"
-	} else {
-		state = c.stateFor(ctx, source, coverageFailure)
 	}
 	result := c.jsonlResult(ctx, source, warnings, state, counts.Total, progressed)
 	result.filesDone = counts.Done
