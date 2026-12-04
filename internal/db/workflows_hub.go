@@ -102,19 +102,38 @@ func truncateUTF16Units(s string, max int) string {
 	return s
 }
 
-func mergeFields(p map[string]any) (mergeAsk *int, branch, target string) {
-	if ask, ok := jsonNumber(p["merge_ask"]); ok && ask == 1 {
-		mergeAsk = ptrInt(1)
+func mergeFields(p map[string]any) (mergeAsk *float64, branch, target string) {
+	ask, ok := jsonFloat(p["merge_ask"])
+	if !ok {
+		return nil, "", ""
+	}
+	mergeAsk = &ask
+	if ask == 1 {
 		b, bok := p["merge_branch"].(string)
 		t, tok := p["merge_target"].(string)
 		if bok && tok {
 			return mergeAsk, b, t
 		}
 	}
-	if ask, ok := jsonNumber(p["merge_ask"]); ok {
-		mergeAsk = ptrInt(int(ask))
-	}
 	return mergeAsk, "", ""
+}
+
+func jsonFloat(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return v, true
+		}
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case json.Number:
+		if f, err := v.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
+		}
+	}
+	return 0, false
 }
 
 func jsonNumber(value any) (int, bool) {

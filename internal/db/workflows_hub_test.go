@@ -323,3 +323,44 @@ func TestHubDataComputesPaneOwnershipOncePerPass(t *testing.T) {
 		t.Fatalf("expected 3 ownership queries each (1 per live pane), got sessions=%d events=%d", sessionOwnerQueries, eventOwnerQueries)
 	}
 }
+
+func TestCapsuleMergeAskPreservesFractionalFloats(t *testing.T) {
+	frac := capsuleFrom("needs_input", map[string]any{
+		"merge_ask":    0.05,
+		"merge_branch": "feat/x",
+		"merge_target": "main",
+	}, 10, "2026-12-03T12:00:00.000Z", true)
+	rawFrac, err := json.Marshal(frac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fracJSON map[string]any
+	if err := json.Unmarshal(rawFrac, &fracJSON); err != nil {
+		t.Fatal(err)
+	}
+	if fracJSON["mergeAsk"] != 0.05 {
+		t.Fatalf("expected mergeAsk=0.05, got %v (%s)", fracJSON["mergeAsk"], string(rawFrac))
+	}
+	if _, hasBranch := fracJSON["mergeBranch"]; hasBranch {
+		t.Fatalf("fractional mergeAsk must not attach mergeBranch: %s", string(rawFrac))
+	}
+	if _, hasTarget := fracJSON["mergeTarget"]; hasTarget {
+		t.Fatalf("fractional mergeAsk must not attach mergeTarget: %s", string(rawFrac))
+	}
+
+	full := capsuleFrom("needs_input", map[string]any{
+		"merge_ask":    1.0,
+		"merge_branch": "feat/x",
+		"merge_target": "main",
+	}, 11, "2026-12-03T12:00:00.000Z", true)
+	rawFull, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawFull), `"mergeAsk":1`) {
+		t.Fatalf("expected mergeAsk:1 in JSON, got %s", string(rawFull))
+	}
+	if full.MergeBranch != "feat/x" || full.MergeTarget != "main" {
+		t.Fatalf("expected mergeBranch/mergeTarget when merge_ask=1, got %+v", full)
+	}
+}

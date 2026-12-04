@@ -25,15 +25,15 @@ type LiveSnapshot struct {
 }
 
 type Capsule struct {
-	Status      string  `json:"status"`
-	Minutes     *int    `json:"minutes"`
-	DeclaredAt  string  `json:"declaredAt"`
-	EventID     int64   `json:"eventId"`
-	MergeAsk    *int    `json:"mergeAsk"`
-	Question    *string `json:"question"`
-	Answerable  bool    `json:"answerable"`
-	MergeBranch string  `json:"mergeBranch,omitempty"`
-	MergeTarget string  `json:"mergeTarget,omitempty"`
+	Status      string   `json:"status"`
+	Minutes     *int     `json:"minutes"`
+	DeclaredAt  string   `json:"declaredAt"`
+	EventID     int64    `json:"eventId"`
+	MergeAsk    *float64 `json:"mergeAsk"`
+	Question    *string  `json:"question"`
+	Answerable  bool     `json:"answerable"`
+	MergeBranch string   `json:"mergeBranch,omitempty"`
+	MergeTarget string   `json:"mergeTarget,omitempty"`
 }
 
 type PendingQuestion struct {
