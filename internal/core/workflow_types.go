@@ -1,6 +1,9 @@
 package core
 
-import "regexp"
+import (
+	"regexp"
+	"strconv"
+)
 
 // Shared workflow vocabulary, mirroring src/lib/workflow.ts. Everything in
 // this file is pure data so internal/workflow and internal/db can both depend
@@ -266,9 +269,9 @@ func ParseIndexedReply(reply string, shapes []QuestionShape) ([]QuestionAnswer, 
 		if m == nil {
 			return nil, errReplyMalformed
 		}
-		number := 0
-		for _, c := range m[1] {
-			number = number*10 + int(c-'0')
+		number, err := strconv.Atoi(m[1])
+		if err != nil {
+			return nil, errReplyMalformed
 		}
 		value := TrimJSWhitespace(m[2])
 		if value == "" {
@@ -286,17 +289,14 @@ func ParseIndexedReply(reply string, shapes []QuestionShape) ([]QuestionAnswer, 
 			values := make([]int, 0, len(parts))
 			seen := make(map[int]struct{}, len(parts))
 			for _, part := range parts {
-				n := 0
-				for _, c := range part {
-					n = n*10 + int(c-'0')
+				n, err := strconv.Atoi(part)
+				if err != nil || n < 1 || n > shape.OptionCount {
+					return nil, errReplyMalformed
 				}
 				if _, dup := seen[n]; dup {
 					return nil, errReplyMalformed
 				}
 				seen[n] = struct{}{}
-				if n < 1 || n > shape.OptionCount {
-					return nil, errReplyMalformed
-				}
 				values = append(values, n)
 			}
 			if shape.MultiSelect {

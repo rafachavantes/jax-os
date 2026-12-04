@@ -51,3 +51,14 @@ func TestParseIndexedReplySingleSelectRejectsMultiple(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestParseIndexedReplyRejectsIntegerOverflow(t *testing.T) {
+	_, err := ParseIndexedReply("1: 18446744073709551617", []QuestionShape{{OptionCount: 2}})
+	if err == nil || err.Error() != "reply malformed" {
+		t.Fatalf("overflow err = %v, want reply malformed", err)
+	}
+	_, err = ParseIndexedReply("1: 0", []QuestionShape{{OptionCount: 2}})
+	if err == nil || err.Error() != "reply malformed" {
+		t.Fatalf("zero err = %v, want reply malformed", err)
+	}
+}
