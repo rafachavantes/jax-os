@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -536,7 +536,7 @@ describe("Task 4 — merge-write contract on a real SQLite transaction", () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  it("F1: a readFileSync failure after statSync (chmod 0o000) returns settings-unreadable and blocks a full 6-key repair PUT", () => {
+  it("F1/F5: an EACCES readFileSync failure after statSync returns settings-unreadable and blocks a full 6-key repair PUT", () => {
     const { db, path } = freshEnv();
     const original = '{"ownerName":"Protected"}';
     writeFileSync(path, original);
@@ -548,20 +548,29 @@ describe("Task 4 — merge-write contract on a real SQLite transaction", () => {
         agents: { claude: false, codex: false, opencode: false, agy: false },
       },
     };
-    chmodSync(path, 0o000);
-    try {
-      expect(readGeneralSettings(path)).toEqual({ ok: false, error: "settings-unreadable" });
-      let caught: unknown;
-      try {
-        updateGeneralSettings(db, (current) => applySettingsPut(current, fullRepairPayload), path);
-      } catch (err) {
-        caught = err;
+    let injectedCalls = 0;
+    const eaccesRead = (target: string): Buffer => {
+      if (target === path) {
+        injectedCalls += 1;
+        throw Object.assign(new Error(`EACCES: permission denied, open '${target}'`), { code: "EACCES" });
       }
-      expect(caught).toBeInstanceOf(SettingsValidationError);
-      expect((caught as SettingsValidationError).code).toBe("settings-unreadable");
-    } finally {
-      chmodSync(path, 0o600);
+      return readFileSync(target);
+    };
+    expect(readGeneralSettings(path, eaccesRead)).toEqual({ ok: false, error: "settings-unreadable" });
+    let caught: unknown;
+    try {
+      updateGeneralSettings(
+        db,
+        (current) => applySettingsPut(current, fullRepairPayload),
+        path,
+        { mkdirSync, writeFileSync, renameSync, readFileSync: eaccesRead },
+      );
+    } catch (err) {
+      caught = err;
     }
+    expect(injectedCalls).toBe(2);
+    expect(caught).toBeInstanceOf(SettingsValidationError);
+    expect((caught as SettingsValidationError).code).toBe("settings-unreadable");
     expect(readFileSync(path, "utf8")).toBe(original);
     expect(auditRows(db)).toBe(0);
     db.close();

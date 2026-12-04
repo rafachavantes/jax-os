@@ -337,4 +337,75 @@ describe("GeneralSettingsSection — F2 concurrent cache refresh while draft is 
 
     expect(putBodies).toEqual([{ integrations: { ttyd: true } }]);
   });
+
+  it("F1: if a malformed file is repaired externally while a repair draft is open, Save sends ONLY edited fields", async () => {
+    useRealReactQuery.current = true;
+    const repaired: GeneralSettings = {
+      ...BASE_SETTINGS,
+      ownerName: "RepairedOwner",
+      reposRoot: "/custom/repaired/repos",
+      monitoredUnits: { user: ["repaired-user.service"], system: ["repaired-sys.service"] },
+    };
+    const putBodies: unknown[] = [];
+    let getPayload: unknown = { ok: false, error: "settings-malformed" };
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, opts?: { method?: string; body?: string }) => {
+      if (opts?.method === "PUT") {
+        putBodies.push(JSON.parse(opts.body ?? "{}"));
+        const saved = {
+          ok: true,
+          data: { ...repaired, ownerName: "EditedOwner" },
+          webhookConfigured: false,
+          credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: false },
+          envFileState: "missing",
+        };
+        getPayload = saved;
+        return { json: async () => saved };
+      }
+      return { json: async () => getPayload };
+    }));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    // Mount against settings-malformed so the repair draft opens from DEFAULT_SETTINGS.
+    qc.setQueryData(SETTINGS_QUERY_KEY, { ok: false, error: "settings-malformed" });
+
+    dom = installTestDom();
+    await dom.mountAsync(createElement(QueryClientProvider, { client: qc }, createElement(GeneralSettingsSection)));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const ownerInput = dom.findAll((el) => el.tagName === "INPUT" && el.getAttribute("name") === "ownerName")[0];
+    expect(ownerInput).toBeTruthy();
+    await act(async () => {
+      ownerInput!.dispatchEvent(new dom!.window.Event("focusin", { bubbles: true }));
+      ownerInput!.value = "EditedOwner";
+      ownerInput!.dispatchEvent(new dom!.window.Event("keyup", { bubbles: true }));
+    });
+    expect(ownerInput!.value).toBe("EditedOwner");
+    expect(dom.container.textContent).toContain("dirtyState");
+
+    // Simulate another session repairing settings.json with custom reposRoot & monitoredUnits.
+    getPayload = {
+      ok: true,
+      data: repaired,
+      webhookConfigured: false,
+      credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: false },
+      envFileState: "missing",
+    };
+    await act(async () => {
+      qc.setQueryData(SETTINGS_QUERY_KEY, getPayload);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(dom.container.textContent).not.toContain("general.settingsMalformed");
+
+    const saveBtn = dom.findButton("save");
+    expect(saveBtn).toBeTruthy();
+    await act(async () => {
+      dom!.click(saveBtn!);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(putBodies).toEqual([{ ownerName: "EditedOwner" }]);
+  });
 });

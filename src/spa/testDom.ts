@@ -341,6 +341,20 @@ export class FakeElement extends FakeNode {
     this.attributes.set("id", String(val));
   }
 
+  get name(): string {
+    return this.attributes.get("name") ?? "";
+  }
+  set name(val: string) {
+    this.attributes.set("name", String(val));
+  }
+
+  get type(): string {
+    return this.attributes.get("type") ?? (this.tagName === "INPUT" ? "text" : "");
+  }
+  set type(val: string) {
+    this.attributes.set("type", String(val));
+  }
+
   get className(): string {
     return this.attributes.get("class") ?? "";
   }
@@ -446,6 +460,9 @@ export class FakeElement extends FakeNode {
   click(): void {
     this.dispatchEvent(new FakeMouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
   }
+
+  attachEvent(): void {}
+  detachEvent(): void {}
 }
 
 export class FakeHTMLElement extends FakeElement {}

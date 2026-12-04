@@ -142,7 +142,11 @@ export function GeneralSettingsSection() {
   const credentialsConfigured = query.data?.ok ? query.data.credentialsConfigured : undefined;
 
   function editDraft(next: GeneralSettings, toggledSub?: SubscriptionKey) {
-    if (draft === null) setDraftBase(server);
+    // Capture the exact opening baseline (live server snapshot, or DEFAULT_SETTINGS when opened
+    // in malformed-file repair mode). If another session repairs the file before Save, `malformed`
+    // flips to false and Save diffs only explicit edits against this baseline instead of sending
+    // all 6 defaults and clobbering the repaired file.
+    if (draft === null) setDraftBase(server ?? (malformed ? DEFAULT_SETTINGS : null));
     setDraft(next);
     if (toggledSub !== undefined) {
       setDirtySubs((prev) => {

@@ -271,7 +271,10 @@ export type RawSettingsRead =
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-export function readRawSettings(path: string = defaultPath()): RawSettingsRead {
+export function readRawSettings(
+  path: string = defaultPath(),
+  readFile: (target: string) => Buffer = readFileSync,
+): RawSettingsRead {
   let stat: ReturnType<typeof statSync>;
   try {
     stat = statSync(path);
@@ -282,7 +285,7 @@ export function readRawSettings(path: string = defaultPath()): RawSettingsRead {
   if (!stat.isFile()) return { ok: false, error: "settings-unreadable" };
   let buf: Buffer;
   try {
-    buf = readFileSync(path);
+    buf = readFile(path);
   } catch {
     return { ok: false, error: "settings-unreadable" };
   }
@@ -337,8 +340,11 @@ export function settingsKeyPresence(raw: unknown): KeyPresence {
   return out;
 }
 
-export function readGeneralSettings(path: string = defaultPath()): SettingsResult {
-  const read = readRawSettings(path);
+export function readGeneralSettings(
+  path: string = defaultPath(),
+  readFile: (target: string) => Buffer = readFileSync,
+): SettingsResult {
+  const read = readRawSettings(path, readFile);
   if (!read.ok) return read;
   return parseSettings(read.raw);
 }
@@ -347,6 +353,7 @@ type WriteFs = {
   mkdirSync: (path: string, options: { recursive: true }) => void;
   writeFileSync: (path: string, data: string, encoding: "utf8") => void;
   renameSync: (from: string, to: string) => void;
+  readFileSync?: (path: string) => Buffer;
 };
 const systemWriteFs: WriteFs = { mkdirSync, writeFileSync, renameSync };
 
@@ -483,7 +490,7 @@ export function updateGeneralSettings(
     } catch {
       throw new SettingsAuditUnavailableError();
     }
-    const current = readGeneralSettings(path);
+    const current = readGeneralSettings(path, fs.readFileSync ?? readFileSync);
     const applied = apply(current);
     if (!applied.ok) throw new SettingsValidationError(applied.error);
     try {

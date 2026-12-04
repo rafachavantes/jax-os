@@ -295,4 +295,95 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
     await flush();
     expect(qc.getQueryData(["tokens", "subscriptions"])).toEqual({ ok: true, stale: false });
   });
+
+  it("F3: an older out-of-order response never cancels a subscriptions fetch started by a newer response", async () => {
+    type FetchReq = {
+      url: string;
+      method: string;
+      signal?: AbortSignal;
+      deferred: Deferred<{ json: () => Promise<unknown> }>;
+    };
+    const requests: FetchReq[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string; signal?: AbortSignal }) => {
+      const entry: FetchReq = {
+        url: String(url),
+        method: opts?.method ?? "GET",
+        signal: opts?.signal,
+        deferred: deferred<{ json: () => Promise<unknown> }>(),
+      };
+      requests.push(entry);
+      return entry.deferred.promise;
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    const allOff = { claude: false, codex: false, opencodeGo: false, agy: false };
+    const claudeOn = { claude: true, codex: false, opencodeGo: false, agy: false };
+    qc.setQueryData(SETTINGS_QUERY_KEY, settingsResult("Initial", allOff) as never);
+
+    let mutate!: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"];
+    function Probe() {
+      const settings = useGeneralSettings();
+      const anySubEnabled = settings.data?.ok
+        ? Object.values(settings.data.data.integrations.subscriptions ?? allOff).some(Boolean)
+        : false;
+      useQuery({
+        queryKey: ["tokens", "subscriptions"],
+        enabled: anySubEnabled,
+        queryFn: async ({ signal }) => {
+          const res = await fetch("/api/tokens/subscriptions", { signal });
+          return res.json();
+        },
+      });
+      mutate = useUpdateGeneralSettingsMutation().mutateAsync;
+      return null;
+    }
+    dom = installTestDom();
+    await dom.mountAsync(createElement(QueryClientProvider, { client: qc }, createElement(Probe)));
+    await flush();
+
+    // All meters off initially -> no subscriptions fetch yet.
+    expect(requests.filter((r) => r.url === "/api/tokens/subscriptions")).toHaveLength(0);
+
+    // Save 1 enables Claude; Save 2 changes ownerName.
+    const save1 = mutate({ integrations: { subscriptions: { claude: true } } });
+    const save2 = mutate({ ownerName: "Renamed" });
+    await flush();
+    const puts = requests.filter((r) => r.method === "PUT");
+    expect(puts).toHaveLength(2);
+
+    // Resolve Save 2 (newer) FIRST: server already merged Save 1's claude:true + Save 2's ownerName.
+    // Publishing Save 2 exposes enabled Claude and starts the subscriptions fetch.
+    puts[1].deferred.resolve({ json: async () => settingsResult("Renamed", claudeOn) });
+    await flush();
+    const subFetchesAfterSave2 = requests.filter((r) => r.url === "/api/tokens/subscriptions");
+    expect(subFetchesAfterSave2).toHaveLength(1);
+    const subFetchFromSave2 = subFetchesAfterSave2[0];
+    expect(subFetchFromSave2.signal?.aborted).toBe(false);
+
+    // Now resolve Save 1 (older, out-of-order): MUST NOT cancel Save 2's subscriptions fetch!
+    const cancelSpy = vi.spyOn(qc, "cancelQueries");
+    puts[0].deferred.resolve({ json: async () => settingsResult("Initial", claudeOn) });
+    await save1;
+    await save2;
+    await flush();
+
+    expect(cancelSpy).not.toHaveBeenCalledWith({ queryKey: ["tokens", "subscriptions"] });
+    expect(subFetchFromSave2.signal?.aborted).toBe(false);
+    expect((qc.getQueryData(SETTINGS_QUERY_KEY) as { data: { ownerName: string } }).data.ownerName).toBe("Renamed");
+
+    // Burst-end reconciliation still settles both queries cleanly.
+    const settingsGet = requests.find((r) => r.url === "/api/settings" && r.method === "GET");
+    expect(settingsGet).toBeTruthy();
+    settingsGet!.deferred.resolve({ json: async () => settingsResult("Renamed", claudeOn) });
+    subFetchFromSave2.deferred.resolve({ json: async () => ({ ok: true, providers: ["anthropic"] }) });
+    await flush();
+    const finalSubFetches = requests.filter((r) => r.url === "/api/tokens/subscriptions");
+    for (const req of finalSubFetches.slice(1)) {
+      req.deferred.resolve({ json: async () => ({ ok: true, providers: ["anthropic"] }) });
+    }
+    await flush();
+
+    expect(qc.getQueryData(["tokens", "subscriptions"])).toEqual({ ok: true, providers: ["anthropic"] });
+    expect((qc.getQueryData(SETTINGS_QUERY_KEY) as { data: { ownerName: string } }).data.ownerName).toBe("Renamed");
+  });
 });

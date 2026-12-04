@@ -123,10 +123,14 @@ export function useUpdateGeneralSettingsMutation() {
       const changed = !state?.priorSubs || !sameSubscriptions(state.priorSubs, nextSubs);
       if (changed) {
         ws.subsChangedInBurst = true;
-        await queryClient.cancelQueries({ queryKey: ["tokens", "subscriptions"] });
       }
       if (state && state.seq === ws.latestSeq) {
-        queryClient.setQueryData(SETTINGS_QUERY_KEY, result);
+        if (changed) {
+          await queryClient.cancelQueries({ queryKey: ["tokens", "subscriptions"] });
+        }
+        if (state.seq === ws.latestSeq) {
+          queryClient.setQueryData(SETTINGS_QUERY_KEY, result);
+        }
       }
     },
     onSettled: () => {
