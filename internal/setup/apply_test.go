@@ -384,3 +384,68 @@ func TestSystemdUnitEscapesSpecifiersVariablesAndQuotes(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyValidatesHomeAndWiringBeforeAnyWrite(t *testing.T) {
+	t.Run("control char in jaxosHome writes nothing", func(t *testing.T) {
+		opts := applyOptions(t)
+		opts.JaxosHome = filepath.Join(opts.UserHome, "bad\nhome")
+		cfg := DefaultConfig(opts.UserHome)
+		if err := Apply(context.Background(), &Plan{}, opts, cfg); err == nil {
+			t.Fatal("expected refusal for control char in jaxosHome")
+		}
+		if _, err := os.Lstat(opts.JaxosHome); !os.IsNotExist(err) {
+			t.Fatalf("jaxosHome created despite invalid path: %v", err)
+		}
+	})
+
+	t.Run("symlinked jaxosHome writes nothing", func(t *testing.T) {
+		opts := applyOptions(t)
+		external := t.TempDir()
+		if err := os.Symlink(external, opts.JaxosHome); err != nil {
+			t.Fatal(err)
+		}
+		cfg := DefaultConfig(opts.UserHome)
+		if err := Apply(context.Background(), &Plan{}, opts, cfg); !errors.Is(err, ErrUnsafePath) {
+			t.Fatalf("expected ErrUnsafePath for symlinked jaxosHome, got %v", err)
+		}
+		entries, _ := os.ReadDir(external)
+		if len(entries) != 0 {
+			t.Fatalf("wrote into symlink target: %v", entries)
+		}
+	})
+
+	t.Run("shell metacharacter in executable with no shims writes nothing", func(t *testing.T) {
+		opts := applyOptions(t)
+		opts.Executable = func() (string, error) {
+			return filepath.Join(opts.UserHome, "a;id;", "jaxos"), nil
+		}
+		cfg := DefaultConfig(opts.UserHome)
+		cfg.InstallShims = false
+		cfg.InstallHooks = true
+		if err := Apply(context.Background(), &Plan{}, opts, cfg); err == nil {
+			t.Fatal("expected refusal for shell metacharacter in executable")
+		}
+		if _, err := os.Lstat(opts.JaxosHome); !os.IsNotExist(err) {
+			t.Fatalf("jaxosHome created before executable validation: %v", err)
+		}
+		for _, name := range []string{".env", "settings.json", "jaxos.db"} {
+			if _, err := os.Lstat(filepath.Join(opts.JaxosHome, name)); !os.IsNotExist(err) {
+				t.Fatalf("%s written before executable validation", name)
+			}
+		}
+	})
+
+	t.Run("newline in executable writes nothing", func(t *testing.T) {
+		opts := applyOptions(t)
+		opts.Executable = func() (string, error) {
+			return filepath.Join(opts.UserHome, "bad\nbin", "jaxos"), nil
+		}
+		cfg := DefaultConfig(opts.UserHome)
+		if err := Apply(context.Background(), &Plan{}, opts, cfg); err == nil {
+			t.Fatal("expected refusal for newline in executable")
+		}
+		if _, err := os.Lstat(opts.JaxosHome); !os.IsNotExist(err) {
+			t.Fatalf("jaxosHome created before executable validation: %v", err)
+		}
+	})
+}

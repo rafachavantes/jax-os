@@ -20,12 +20,16 @@ var (
 )
 
 // Apply performs the installation (or records the redacted plan in dry-run).
-// Config validation and environment-value validation happen before any write.
+// Config, environment, home and wiring input validation all run before any write.
 func Apply(ctx context.Context, plan *Plan, opts Options, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	if err := validateEnvValues(cfg.Secrets); err != nil {
+		return err
+	}
+	guard := newGuard(opts)
+	if err := validateApplyInputs(guard, opts, cfg); err != nil {
 		return err
 	}
 	for _, warning := range cfg.Warnings() {
@@ -38,7 +42,6 @@ func Apply(ctx context.Context, plan *Plan, opts Options, cfg Config) error {
 			return fmt.Errorf("setup-refused: preflight %s failed: %s", failure.Name, failure.Detail)
 		}
 	}
-	guard := newGuard(opts)
 
 	if plan.DryRun {
 		plan.Add("state", opts.JaxosHome, "0700")
@@ -71,6 +74,48 @@ func Apply(ctx context.Context, plan *Plan, opts Options, cfg Config) error {
 	}
 	if cfg.InstallSystemd {
 		if err := applySystemd(ctx, plan, guard, opts, cfg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateApplyInputs(guard *guard, opts Options, cfg Config) error {
+	if opts.UserHome == "" {
+		return errors.New("setup-refused: userHome is empty")
+	}
+	if err := checkText("userHome", opts.UserHome); err != nil {
+		return fmt.Errorf("setup-refused: %w", err)
+	}
+	if opts.JaxosHome == "" {
+		return errors.New("setup-refused: jaxosHome is empty")
+	}
+	if err := checkText("jaxosHome", opts.JaxosHome); err != nil {
+		return fmt.Errorf("setup-refused: %w", err)
+	}
+	if err := guard.checkComponents(opts.UserHome); err != nil {
+		return err
+	}
+	if err := guard.checkComponents(opts.JaxosHome); err != nil {
+		return err
+	}
+	if !cfg.InstallShims && !cfg.InstallHooks && !cfg.InstallSystemd {
+		return nil
+	}
+	bin, err := guard.jaxosBinary(opts)
+	if err != nil {
+		return err
+	}
+	if err := checkText("jaxos binary", bin); err != nil {
+		return fmt.Errorf("setup-refused: %w", err)
+	}
+	if cfg.InstallHooks {
+		if _, err := hookPrefix(opts, cfg, bin); err != nil {
+			return err
+		}
+	}
+	if cfg.InstallSystemd {
+		if _, err := systemdUnit(bin, cfg.Port, opts.JaxosHome); err != nil {
 			return err
 		}
 	}
