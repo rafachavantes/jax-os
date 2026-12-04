@@ -272,7 +272,14 @@ func TestServeWorkersLifecycle(t *testing.T) {
 	if body := getEnvelope(t, base+"/api/health"); body["ok"] != true {
 		t.Fatalf("health = %v", body)
 	}
-	time.Sleep(1500 * time.Millisecond)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		body := getEnvelope(t, base+"/api/health")
+		if data, ok := body["data"].(map[string]any); ok && data["latest"] != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	stopServe(t, cancel, errCh)
 
 	handle, err := db.OpenFile(context.Background(), filepath.Join(home, "jaxos.db"))
