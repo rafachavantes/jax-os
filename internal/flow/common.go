@@ -124,6 +124,7 @@ func DefaultEnv() *Env {
 		Sleep:         time.Sleep,
 		Stdout:        os.Stdout,
 		Stderr:        os.Stderr,
+		Cwd:           os.Getwd,
 		UserHome:      userHome,
 		JaxosHome:     jaxosHome,
 		DBPath:        filepath.Join(jaxosHome, "jaxos.db"),
