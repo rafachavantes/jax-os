@@ -343,11 +343,12 @@ func codexCurrentCorrelationTx(ctx context.Context, tx *Tx, project, threadID st
 
 	err = tx.QueryRowContext(ctx,
 		`SELECT 1 FROM workflow_events s
-		 WHERE s.project = ? AND s.type = 'run-started' AND s.harness_session = ?
+		 WHERE s.project = ? AND s.type = 'run-started'
+		   AND (s.harness_session = ? OR json_extract(s.payload, '$.caller_session') = ?)
 		   AND json_extract(s.payload, '$.caller') = 'codex'
 		   AND NOT EXISTS (
 		     SELECT 1 FROM workflow_events f WHERE f.type = 'run-finished' AND f.run_id = s.run_id)
-		 LIMIT 1`, project, threadID).Scan(&found)
+		 LIMIT 1`, project, threadID, threadID).Scan(&found)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, false, err
 	}

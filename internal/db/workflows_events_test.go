@@ -520,9 +520,15 @@ func TestStalenessCodexExcludesPendingAttentionAndRunInFlight(t *testing.T) {
 			t.Fatalf("baseline = %#v err=%v", baseRes, err)
 		}
 
-		runStarted := runEvent("bbbbbbbbbbbb", "run-started", map[string]any{"caller": "codex"})
-		runStarted.HarnessSession = strPtr(threadID)
-		if _, err := InsertWorkflowEvent(testCtx(), h.Writer(), runStarted, true, true, baseNow); err != nil {
+		// Insert a caller_session-only run-started row with NULL harness_session
+		// (matching legacy or caller-linked rows where linkage lives only in payload).
+		if err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
+			_, execErr := tx.ExecContext(testCtx(),
+				`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery, harness_session)
+				 VALUES (?, 'bbbbbbbbbbbb', 'p1', 'builder', 'run-started', 'deterministic', 'wrapper', ?, 'local', NULL)`,
+				FormatTS(baseNow), `{"caller":"codex","caller_session":"`+threadID+`"}`)
+			return execErr
+		}); err != nil {
 			t.Fatal(err)
 		}
 
