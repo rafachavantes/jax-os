@@ -261,6 +261,67 @@ func TestLinearIssuePaginationIncompleteOnMissingCursor(t *testing.T) {
 	}
 }
 
+func TestLinearIssuePaginationIncompleteOnMissingPageData(t *testing.T) {
+	page2Cases := []struct {
+		name string
+		body string
+	}{
+		{name: "null issue", body: `{"data":{"issue":null}}`},
+		{name: "missing connection", body: `{"data":{"issue":{}}}`},
+		{name: "null data", body: `{"data":null}`},
+	}
+
+	for _, tc := range page2Cases {
+		t.Run("children/"+tc.name, func(t *testing.T) {
+			client, _ := linearServer(t, func(t *testing.T, call linearCall) (int, string) {
+				if call.Variables["childrenCursor"] != nil {
+					return 200, tc.body
+				}
+				return 200, marshalJSON(t, issueDetailResponse([]map[string]any{childNode("ENG-1", "started")}, true, "c1"))
+			})
+			detail, err := client.GetIssueDetail(context.Background(), "issue-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !detail.ChildrenIncomplete || detail.ChildrenTruncated || detail.CommentsIncomplete {
+				t.Fatalf("flags = childrenTrunc:%v childrenInc:%v commentsInc:%v",
+					detail.ChildrenTruncated, detail.ChildrenIncomplete, detail.CommentsIncomplete)
+			}
+			if len(detail.Children) != 1 || detail.Children[0].Identifier != "ENG-1" {
+				t.Fatalf("children = %+v", detail.Children)
+			}
+		})
+
+		t.Run("comments/"+tc.name, func(t *testing.T) {
+			client, _ := linearServer(t, func(t *testing.T, call linearCall) (int, string) {
+				if call.Variables["commentsCursor"] != nil {
+					return 200, tc.body
+				}
+				resp := issueDetailResponse([]map[string]any{}, false, "")
+				issue := resp["data"].(map[string]any)["issue"].(map[string]any)
+				issue["comments"] = map[string]any{
+					"nodes": []map[string]any{
+						{"id": "cm-1", "body": "first comment", "createdAt": "2026-12-03T00:00:00Z", "user": map[string]any{"displayName": "Ada"}},
+					},
+					"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "cm-cursor-1"},
+				}
+				return 200, marshalJSON(t, resp)
+			})
+			detail, err := client.GetIssueDetail(context.Background(), "issue-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !detail.CommentsIncomplete || detail.CommentsTruncated || detail.ChildrenIncomplete {
+				t.Fatalf("flags = commentsTrunc:%v commentsInc:%v childrenInc:%v",
+					detail.CommentsTruncated, detail.CommentsIncomplete, detail.ChildrenIncomplete)
+			}
+			if len(detail.Comments) != 1 || detail.Comments[0].ID != "cm-1" || detail.Comments[0].Body != "first comment" {
+				t.Fatalf("comments = %+v", detail.Comments)
+			}
+		})
+	}
+}
+
 func TestLinearIssuePaginationCeiling(t *testing.T) {
 	first := make([]map[string]any, 0, 999)
 	for i := 1; i <= 999; i++ {

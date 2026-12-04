@@ -1,6 +1,9 @@
 package integrations
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 const pageCeiling = 1000
 
@@ -216,8 +219,8 @@ func extractIssueChildrenPage(raw json.RawMessage) (gqlConnection[SubIssue], err
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return gqlConnection[SubIssue]{}, err
 	}
-	if env.Data == nil || env.Data.Issue == nil {
-		return gqlConnection[SubIssue]{Nodes: []SubIssue{}}, nil
+	if env.Data == nil || env.Data.Issue == nil || env.Data.Issue.Children == nil {
+		return gqlConnection[SubIssue]{}, errors.New("missing children pagination data")
 	}
 	return extractChildren(env.Data.Issue.Children), nil
 }
@@ -233,8 +236,8 @@ func extractIssueCommentsPage(raw json.RawMessage) (gqlConnection[IssueComment],
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return gqlConnection[IssueComment]{}, err
 	}
-	if env.Data == nil || env.Data.Issue == nil {
-		return gqlConnection[IssueComment]{Nodes: []IssueComment{}}, nil
+	if env.Data == nil || env.Data.Issue == nil || env.Data.Issue.Comments == nil {
+		return gqlConnection[IssueComment]{}, errors.New("missing comments pagination data")
 	}
 	return extractComments(env.Data.Issue.Comments), nil
 }
