@@ -17,9 +17,10 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn(), getQueryData: () => undefined }),
 }));
 
-import { GeneralSettingsSection } from "./GeneralSettingsSection";
+import { buildGeneralSettingsPatch, GeneralSettingsSection, toggleSubscription } from "./GeneralSettingsSection";
+import type { GeneralSettings } from "@/types/settings";
 
-const BASE_SETTINGS = {
+const BASE_SETTINGS: GeneralSettings = {
   ownerName: "", locale: "en-US", reposRoot: "/home/x/repos", vaultPath: null,
   monitoredUnits: { user: [], system: [] },
   integrations: { linear: false, ttyd: false, webhook: false,
@@ -88,7 +89,7 @@ describe("GeneralSettingsSection — toggles render as switches", () => {
     useQueryMock.mockReturnValueOnce({ data: { ok: true, data: BASE_SETTINGS, webhookConfigured: false }, isLoading: false, isError: false });
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
     expect(html).not.toContain('type="checkbox"');
-    expect(html.match(/role="switch"/g)?.length).toBe(10); // 8 integration rows + webhook + agy
+    expect(html.match(/role="switch"/g)?.length).toBe(14); // 8 integration rows + webhook + agy + 4 meters
   });
 });
 
@@ -104,14 +105,14 @@ describe("GeneralSettingsSection — settings-malformed", () => {
 });
 
 describe("GeneralSettingsSection — Agents block", () => {
-  it("renders the Agents heading + hint above Integrations, four agent rows, and no subs* rows", () => {
+  it("renders the Agents heading + hint, four agent rows, and the separate experimental meters", () => {
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
     expect(html).toContain("general.agentsHeading");
     expect(html).toContain("general.agentsHint");
     expect(html.indexOf("general.agentsHeading")).toBeLessThan(html.indexOf("general.integrationsHeading"));
     for (const flag of ["agentClaude", "agentCodex", "agentOpenCode", "agentAgy"]) expect(html).toContain(`data-integration="${flag}"`);
-    expect(html).not.toContain("subsClaude");
-    expect(html).not.toContain("general.subs");
+    expect(html).toContain("general.subsHeading");
+    for (const flag of ["subsClaude", "subsCodex", "subsOpenCode", "subsAgy"]) expect(html).toContain(`data-integration="${flag}"`);
   });
 
   it("checks the switch of an agent that is on", () => {
@@ -119,15 +120,16 @@ describe("GeneralSettingsSection — Agents block", () => {
       data: { ok: true, data: { ...BASE_SETTINGS, integrations: { ...BASE_SETTINGS.integrations, agents: { claude: true, codex: false, opencode: false, agy: false } } }, webhookConfigured: false },
       isLoading: false, isError: false,
     });
-    expect(renderToStaticMarkup(createElement(GeneralSettingsSection)).match(/aria-checked="true"/g)?.length).toBe(1);
+    const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
+    const row = html.slice(html.indexOf('data-integration="agentClaude"'));
+    expect(row.slice(0, row.indexOf("</div>"))).toContain('aria-checked="true"');
   });
 
-  it("has the new keys in both locales and no stale subs* keys", () => {
+  it("has the new agent + meter keys in both locales", () => {
     for (const m of [en, pt]) {
-      for (const k of ["agentsHeading", "agentsHint", "agentClaudeLabel", "agentCodexLabel", "agentOpenCodeLabel", "agentAgyLabel", "meterConfiguredStatus", "meterMissingStatus"]) {
+      for (const k of ["agentsHeading", "agentsHint", "agentClaudeLabel", "agentCodexLabel", "agentOpenCodeLabel", "agentAgyLabel", "meterConfiguredStatus", "meterMissingStatus", "subsHeading", "subsHint", "subsClaudeLabel", "subsCodexLabel", "subsOpenCodeLabel", "subsAgyLabel"]) {
         expect((m.tools.general as unknown as Record<string, string>)[k]).toBeTruthy();
       }
-      expect(m.tools.general).not.toHaveProperty("subsClaudeLabel");
     }
   });
 });
@@ -143,7 +145,7 @@ describe("GeneralSettingsSection — Antigravity agent row", () => {
     });
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
     expect(html).toContain('data-integration="agentAgy"');
-    expect(html.match(/role="switch"/g)?.length).toBe(10);
+    expect(html.match(/role="switch"/g)?.length).toBe(14);
     const row = html.slice(html.indexOf('data-integration="agentAgy"'));
     expect(row.slice(0, row.indexOf("</div>"))).toContain('data-credential-status="configured"');
   });
@@ -155,5 +157,45 @@ describe("GeneralSettingsSection — settings-unreadable", () => {
     const html = renderToStaticMarkup(createElement(GeneralSettingsSection));
     expect(html).not.toContain('name="ownerName"');
     expect(html).toContain("general.settingsUnreadable");
+  });
+});
+
+describe("GeneralSettingsSection — dirty-field PUT payloads", () => {
+  const server: typeof BASE_SETTINGS = {
+    ...BASE_SETTINGS,
+    monitoredUnits: { user: ["a.service"], system: ["b.service"] },
+    integrations: {
+      ...BASE_SETTINGS.integrations,
+      ttyd: false,
+      agents: { claude: true, codex: false, opencode: true, agy: false },
+    },
+  };
+
+  it("sends ONLY the edited monitoredUnits list", () => {
+    const userOnly = { ...server, monitoredUnits: { ...server.monitoredUnits, user: ["c.service"] } };
+    expect(buildGeneralSettingsPatch(userOnly, server, false)).toEqual({ monitoredUnits: { user: ["c.service"] } });
+    const systemOnly = { ...server, monitoredUnits: { ...server.monitoredUnits, system: ["d.service"] } };
+    expect(buildGeneralSettingsPatch(systemOnly, server, false)).toEqual({ monitoredUnits: { system: ["d.service"] } });
+  });
+
+  it("sends ONLY the changed integration flag and agent key", () => {
+    const ttyd = { ...server, integrations: { ...server.integrations, ttyd: true } };
+    expect(buildGeneralSettingsPatch(ttyd, server, false)).toEqual({ integrations: { ttyd: true } });
+    const agent = { ...server, integrations: { ...server.integrations, agents: { ...server.integrations.agents, codex: true } } };
+    expect(buildGeneralSettingsPatch(agent, server, false)).toEqual({ integrations: { agents: { codex: true } } });
+  });
+
+  it("toggling one quota meter sends only that provider, preserving the other inherited values", () => {
+    expect(toggleSubscription(server.integrations, "claude")).toEqual({
+      ...server.integrations,
+      subscriptions: { claude: false, codex: false, opencodeGo: true, agy: false },
+    });
+    const current = { ...server, integrations: toggleSubscription(server.integrations, "agy") };
+    expect(buildGeneralSettingsPatch(current, server, false)).toEqual({ integrations: { subscriptions: { agy: true } } });
+  });
+
+  it("a malformed repair sends all 6 TOP_KEYS", () => {
+    const patch = buildGeneralSettingsPatch(BASE_SETTINGS, null, true);
+    expect(Object.keys(patch).sort()).toEqual(["integrations", "locale", "monitoredUnits", "ownerName", "reposRoot", "vaultPath"]);
   });
 });

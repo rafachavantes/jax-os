@@ -7,6 +7,7 @@ import { RelativeTime } from "@/components/RelativeTime";
 import { retainOkMeta } from "@/lib/api";
 import { meterColorClass } from "@/lib/format";
 import { useGeneralSettings } from "@/lib/settingsQuery";
+import { effectiveSubscriptions } from "@/types/settings";
 import { useTokensApi } from "@/lib/useTokensApi";
 import type { ProviderUsage, RateWindow, SubscriptionsPayload } from "@/types/tokens";
 
@@ -117,15 +118,18 @@ export function mergeHeld(prev: HeldProviders, payload: SubscriptionsPayload, no
 
 export function SubscriptionCards() {
   const { data: settings } = useGeneralSettings();
-  const agents = settings?.ok === true ? settings.data.integrations.agents : undefined;
-  const anyEnabled = Boolean(agents?.claude || agents?.codex || agents?.opencode || agents?.agy);
+  const subscriptions = settings?.ok === true && settings.data?.integrations
+    ? effectiveSubscriptions(settings.data.integrations)
+    : null;
+  const anyEnabled = Boolean(subscriptions
+    && (subscriptions.claude || subscriptions.codex || subscriptions.opencodeGo || subscriptions.agy));
   const { data, isError, dataUpdatedAt } = useTokensApi<SubscriptionsPayload>("subscriptions", 60_000, anyEnabled);
-  // one switch per agent — a disabled agent's card is not rendered.
+  // one card per experimental meter — a disabled provider's card is not rendered.
   const enabledKeys = new Set<string>();
-  if (agents?.claude) enabledKeys.add("anthropic");
-  if (agents?.codex) enabledKeys.add("codex");
-  if (agents?.opencode) enabledKeys.add("opencode");
-  if (agents?.agy) enabledKeys.add("gemini");
+  if (subscriptions?.claude) enabledKeys.add("anthropic");
+  if (subscriptions?.codex) enabledKeys.add("codex");
+  if (subscriptions?.opencodeGo) enabledKeys.add("opencode");
+  if (subscriptions?.agy) enabledKeys.add("gemini");
   const payload = data?.ok ? data.data : undefined;
   const envelopeFailed = isError && !payload;
   const [hold, setHold] = useState<HeldProviders>({});

@@ -10,12 +10,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 )
 
 var (
 	ErrSettingsUnreadable = errors.New("settings-unreadable")
 	ErrSettingsMalformed  = errors.New("settings-malformed")
+	ErrInvalidJSON        = errors.New("invalid JSON")
+	ErrDuplicateJSONKey   = errors.New("duplicate JSON key")
 )
+
+// MaxSettingsJSONDepth caps JSON nesting on both disk reads and PUTs.
+const MaxSettingsJSONDepth = 64
 
 type MonitoredUnits struct {
 	User   []string `json:"user"`
@@ -221,6 +227,118 @@ func parseMonitoredUnits(raw json.RawMessage) (MonitoredUnits, error) {
 	return out, nil
 }
 
+// DecodeStrictObject exposes the duplicate-rejecting object decoder to the HTTP layer.
+func DecodeStrictObject(raw []byte) (map[string]json.RawMessage, error) {
+	return decodeStrictObject(raw)
+}
+
+// ValidateSettingsJSON enforces raw UTF-8 (no replacement), no leading BOM, exactly one
+// JSON value with no trailing tokens, and nesting depth <= MaxSettingsJSONDepth. Number
+// literals are kept as json.Number so large legacy values never fail float64 parsing.
+func ValidateSettingsJSON(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return ErrInvalidJSON
+	}
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		return ErrInvalidJSON
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value json.RawMessage
+	if err := dec.Decode(&value); err != nil {
+		return ErrInvalidJSON
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return ErrInvalidJSON
+	}
+	depth := 0
+	dec = json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return ErrInvalidJSON
+		}
+		if delim, ok := tok.(json.Delim); ok {
+			switch delim {
+			case '{', '[':
+				depth++
+				if depth > MaxSettingsJSONDepth {
+					return ErrInvalidJSON
+				}
+			case '}', ']':
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+type jsonContext struct {
+	kind      byte
+	expectKey bool
+	keys      map[string]bool
+}
+
+// RejectDuplicateJSONKeys first validates raw syntax/depth, then walks the ENTIRE token
+// stream rejecting any duplicate decoded object member key at any depth (including an
+// object nested in a legacy array). encoding/json already normalizes unpaired surrogate
+// escapes to U+FFFD, so equivalent escaped spellings compare equal.
+func RejectDuplicateJSONKeys(raw []byte) error {
+	if err := ValidateSettingsJSON(raw); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	stack := []*jsonContext{}
+	markValueDone := func() {
+		if len(stack) > 0 && stack[len(stack)-1].kind == '{' {
+			stack[len(stack)-1].expectKey = true
+		}
+	}
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return ErrInvalidJSON
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				stack = append(stack, &jsonContext{kind: '{', expectKey: true, keys: map[string]bool{}})
+			case '[':
+				stack = append(stack, &jsonContext{kind: '['})
+			case '}', ']':
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				markValueDone()
+			}
+		case string:
+			if len(stack) > 0 && stack[len(stack)-1].kind == '{' && stack[len(stack)-1].expectKey {
+				ctx := stack[len(stack)-1]
+				if ctx.keys[t] {
+					return fmt.Errorf("%w: %q", ErrDuplicateJSONKey, t)
+				}
+				ctx.keys[t] = true
+				ctx.expectKey = false
+			} else {
+				markValueDone()
+			}
+		default:
+			markValueDone()
+		}
+	}
+	return nil
+}
+
 func parseBools(obj map[string]json.RawMessage, keys []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(keys))
 	for _, k := range keys {
@@ -343,6 +461,9 @@ func (i Integrations) EffectiveSubscriptions() SubscriptionIntegrations {
 // ParseSettings strictly parses $JAXOS_HOME/settings.json bytes.
 func ParseSettings(raw []byte, userHome string) (GeneralSettings, error) {
 	def := DefaultSettings(userHome)
+	if err := RejectDuplicateJSONKeys(raw); err != nil {
+		return def, malformed("invalid settings json")
+	}
 	obj, err := decodeStrictObject(raw)
 	if err != nil {
 		return def, malformed("invalid settings object")
@@ -427,9 +548,16 @@ func SettingsFileExistsStat(jaxosHome string) (bool, error) {
 	return false, err
 }
 
-// MergeSettingsPutBody applies only known top-level keys from a PUT body,
-// then re-validates the merged document strictly.
+// MergeSettingsPutBody applies only known top-level keys from a PUT body, then
+// re-validates the merged document strictly. monitoredUnits merges per key, and
+// integrations merges field-by-field (booleans, agents key-by-key, then subscriptions
+// provider-by-provider seeded from the post-agent-merge effective switches).
 func MergeSettingsPutBody(base GeneralSettings, body map[string]json.RawMessage, userHome string) (GeneralSettings, error) {
+	for _, value := range body {
+		if err := RejectDuplicateJSONKeys(value); err != nil {
+			return GeneralSettings{}, ErrSettingsMalformed
+		}
+	}
 	baseRaw, err := json.Marshal(base)
 	if err != nil {
 		return GeneralSettings{}, ErrSettingsMalformed
@@ -439,8 +567,25 @@ func MergeSettingsPutBody(base GeneralSettings, body map[string]json.RawMessage,
 		return GeneralSettings{}, ErrSettingsMalformed
 	}
 	for _, key := range TopSettingKeys {
-		if v, ok := body[key]; ok {
-			merged[key] = v
+		value, ok := body[key]
+		if !ok {
+			continue
+		}
+		switch key {
+		case "monitoredUnits":
+			unitsRaw, err := mergeMonitoredUnitsRaw(base.MonitoredUnits, value)
+			if err != nil {
+				return GeneralSettings{}, ErrSettingsMalformed
+			}
+			merged[key] = unitsRaw
+		case "integrations":
+			integrationsRaw, err := mergeIntegrationsRaw(base.Integrations, value)
+			if err != nil {
+				return GeneralSettings{}, ErrSettingsMalformed
+			}
+			merged[key] = integrationsRaw
+		default:
+			merged[key] = value
 		}
 	}
 	finalRaw, err := json.Marshal(merged)
@@ -452,6 +597,139 @@ func MergeSettingsPutBody(base GeneralSettings, body map[string]json.RawMessage,
 		return GeneralSettings{}, ErrSettingsMalformed
 	}
 	return out, nil
+}
+
+func mergeMonitoredUnitsRaw(base MonitoredUnits, raw json.RawMessage) (json.RawMessage, error) {
+	obj, err := decodeStrictObject(raw)
+	if err != nil || !closed(obj, monitoredUnitKeys) {
+		return nil, errNotObject
+	}
+	merged := map[string]json.RawMessage{}
+	merged["user"], _ = json.Marshal(base.User)
+	merged["system"], _ = json.Marshal(base.System)
+	for key, value := range obj {
+		if _, err := decodeStrictStringSlice(value); err != nil {
+			return nil, err
+		}
+		merged[key] = value
+	}
+	return json.Marshal(merged)
+}
+
+func agentStruct(obj map[string]json.RawMessage) (AgentIntegrations, error) {
+	values := AgentIntegrations{}
+	for _, key := range agentKeys {
+		raw, ok := obj[key]
+		if !ok {
+			continue
+		}
+		value, err := decodeStrictBool(raw)
+		if err != nil {
+			return AgentIntegrations{}, err
+		}
+		switch key {
+		case "claude":
+			values.Claude = value
+		case "codex":
+			values.Codex = value
+		case "opencode":
+			values.Opencode = value
+		case "agy":
+			values.Agy = value
+		}
+	}
+	return values, nil
+}
+
+func mergeIntegrationsRaw(base Integrations, raw json.RawMessage) (json.RawMessage, error) {
+	obj, err := decodeStrictObject(raw)
+	if err != nil || !closed(obj, integrationKeys) {
+		return nil, errNotObject
+	}
+	baseRaw, err := json.Marshal(base)
+	if err != nil {
+		return nil, err
+	}
+	merged, err := decodeStrictObject(baseRaw)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range boolIntegrationKeys {
+		value, ok := obj[key]
+		if !ok {
+			continue
+		}
+		if _, err := decodeStrictBool(value); err != nil {
+			return nil, err
+		}
+		merged[key] = value
+	}
+	agentsRaw, err := json.Marshal(base.Agents)
+	if err != nil {
+		return nil, err
+	}
+	agents, err := decodeStrictObject(agentsRaw)
+	if err != nil {
+		return nil, err
+	}
+	if value, ok := obj["agents"]; ok {
+		inner, err := decodeStrictObject(value)
+		if err != nil || !closed(inner, agentKeys) {
+			return nil, errNotObject
+		}
+		for key, rawValue := range inner {
+			if _, err := decodeStrictBool(rawValue); err != nil {
+				return nil, err
+			}
+			agents[key] = rawValue
+		}
+	}
+	if agentsRaw, err = json.Marshal(agents); err != nil {
+		return nil, err
+	}
+	merged["agents"] = agentsRaw
+	if value, ok := obj["subscriptions"]; ok {
+		inner, err := decodeStrictObject(value)
+		if err != nil || !closed(inner, subscriptionKeys) {
+			return nil, errNotObject
+		}
+		var seed SubscriptionIntegrations
+		if base.Subscriptions != nil {
+			seed = *base.Subscriptions
+		} else {
+			agentValues, err := agentStruct(agents)
+			if err != nil {
+				return nil, err
+			}
+			seed = Integrations{Agents: agentValues}.EffectiveSubscriptions()
+		}
+		for _, key := range subscriptionKeys {
+			rawValue, ok := inner[key]
+			if !ok {
+				continue
+			}
+			value, err := decodeStrictBool(rawValue)
+			if err != nil {
+				return nil, err
+			}
+			switch key {
+			case "claude":
+				seed.Claude = value
+			case "codex":
+				seed.Codex = value
+			case "opencodeGo":
+				seed.OpencodeGo = value
+			case "agy":
+				seed.Agy = value
+			}
+		}
+		subscriptionsRaw, err := json.Marshal(seed)
+		if err != nil {
+			return nil, err
+		}
+		merged["subscriptions"] = subscriptionsRaw
+	}
+	return json.Marshal(merged)
 }
 
 // WriteSettingsFileAtomic writes 2-space pretty JSON + a trailing newline via

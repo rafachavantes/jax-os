@@ -6,16 +6,21 @@ import { join } from "node:path";
 import RawDatabase from "better-sqlite3";
 import { openDb } from "./db";
 import {
+  applySettingsPut,
   parseSettings,
   readGeneralSettings,
   readRawSettings,
+  scanSettingsJson,
   settingsKeyPresence,
   seedAgentsIfFirstRun,
+  updateGeneralSettings,
   writeGeneralSettings,
   SettingsAuditUnavailableError,
   SettingsAuditFailedError,
+  SettingsValidationError,
   type GeneralSettings,
 } from "./settings";
+import { effectiveSubscriptions } from "@/types/settings";
 
 const FIXTURES_DIR = join(fileURLToPath(new URL(".", import.meta.url)), "../../workflow/fixtures");
 const FIXTURE = join(FIXTURES_DIR, "general-settings-v1.json");
@@ -354,5 +359,180 @@ describe("M5 raw settings presence (Task 1)", () => {
     };
     expect(settingsKeyPresence(undefined)).toEqual(none);
     expect(settingsKeyPresence("nope")).toEqual(none);
+  });
+});
+
+describe("Task 4 — recursive duplicate keys, strict UTF-8/BOM, depth and surrogate parity", () => {
+  it("rejects duplicate keys anywhere, including escaped spellings and legacy arrays", () => {
+    expect(scanSettingsJson('{"integrations":{"ttyd":true,"ttyd":false}}')).toEqual({ status: "duplicate", topLevelObject: true });
+    expect(scanSettingsJson('{"integrations":{"agents":{"\\u0063laude":true,"claude":false}}}'))
+      .toEqual({ status: "duplicate", topLevelObject: true });
+    expect(scanSettingsJson('{"integrations":{"agents":{"claude":true,"codex":false,"opencode":false,"agy":false},"subscriptions":[{"\\ud800":1,"\\ud801":2}]}}'))
+      .toEqual({ status: "duplicate", topLevelObject: true });
+  });
+
+  it("enforces the Step 4 -> 5 -> 6 precedence in scanSettingsJson", () => {
+    expect(scanSettingsJson("\uFEFF{\"ownerName\":\"x\"}")).toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson("")).toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson("   ")).toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson("nope")).toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson("{")).toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson("{}{}")).toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson("[".repeat(65) + "]".repeat(65))).toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson('{"a":' + "[".repeat(65) + "]".repeat(65) + "}"))
+      .toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson('{"a":{"x":1,"x":2},"b":' + "[".repeat(64) + "]".repeat(64) + "}"))
+      .toEqual({ status: "invalid-json", topLevelObject: false });
+    expect(scanSettingsJson('{"a":1}')).toEqual({ status: "ok", topLevelObject: true });
+    expect(scanSettingsJson('{"a":1,"a":2}')).toEqual({ status: "duplicate", topLevelObject: true });
+    expect(scanSettingsJson("[]")).toEqual({ status: "ok", topLevelObject: false });
+    expect(scanSettingsJson("[{\"a\":1,\"a\":2}]")).toEqual({ status: "ok", topLevelObject: false });
+    expect(scanSettingsJson('{"a":' + "[".repeat(63) + "]".repeat(63) + "}")).toEqual({ status: "ok", topLevelObject: true });
+  });
+
+  it("readRawSettings rejects invalid UTF-8 bytes, a leading BOM and duplicates inside legacy arrays", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gs-strict-"));
+    const invalid = join(dir, "invalid.json");
+    writeFileSync(invalid, Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]));
+    expect(readRawSettings(invalid)).toEqual({ ok: false, error: "settings-malformed" });
+    const bom = join(dir, "bom.json");
+    writeFileSync(bom, '\uFEFF{"ownerName":"x"}');
+    expect(readRawSettings(bom)).toEqual({ ok: false, error: "settings-malformed" });
+    const dup = join(dir, "dup.json");
+    writeFileSync(dup, '{"integrations":{"agents":{"claude":true,"codex":false,"opencode":false,"agy":false},"subscriptions":[{"a":1,"a":2}]}}');
+    expect(readRawSettings(dup)).toEqual({ ok: false, error: "settings-malformed" });
+  });
+
+  it("normalizes an escaped lone surrogate in a string value to U+FFFD on disk reads", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gs-surrogate-"));
+    const path = join(dir, "settings.json");
+    writeFileSync(path, '{"ownerName":"\\ud800"}');
+    const read = readGeneralSettings(path);
+    expect(read.ok && read.data.ownerName).toBe("\uFFFD");
+  });
+
+  it("accepts a depth <= 64 document and a duplicate-free large-number legacy array", () => {
+    const raw = '{"integrations":{"agents":{"claude":true,"codex":false,"opencode":false,"agy":false},"subscriptions":[1e400]}}';
+    const parsed = parseSettings(JSON.parse(raw));
+    expect(parsed.ok).toBe(true);
+    expect(scanSettingsJson(raw).status).toBe("ok");
+    const nested = '{"ownerName":' + "[".repeat(63) + "]".repeat(63) + "}";
+    expect(scanSettingsJson(nested).status).toBe("ok");
+  });
+});
+
+describe("Task 4 — subscriptions read/write semantics", () => {
+  it("parses agents + an object subscriptions independently, ignoring a non-object value alongside agents", () => {
+    const both = parseSettings({ integrations: {
+      agents: { claude: true, codex: false, opencode: false, agy: false },
+      subscriptions: { claude: false, codex: true, opencodeGo: false, agy: true },
+    } });
+    expect(both.ok && both.data.integrations.subscriptions).toEqual({ claude: false, codex: true, opencodeGo: false, agy: true });
+    const ignored = parseSettings({ integrations: {
+      agents: { claude: true, codex: false, opencode: false, agy: false },
+      subscriptions: "junk",
+    } });
+    expect(ignored.ok && ignored.data.integrations.subscriptions).toBeUndefined();
+  });
+
+  it("effectiveSubscriptions falls back to agents and honours an explicit override", () => {
+    const fallback = parseSettings({ integrations: { agents: { claude: true, codex: false, opencode: true, agy: false } } });
+    expect(fallback.ok && effectiveSubscriptions(fallback.data.integrations)).toEqual({ claude: true, codex: false, opencodeGo: true, agy: false });
+    const explicit = parseSettings({ integrations: {
+      agents: { claude: true, codex: false, opencode: true, agy: false },
+      subscriptions: { claude: false, codex: true, opencodeGo: false, agy: true },
+    } });
+    expect(explicit.ok && effectiveSubscriptions(explicit.data.integrations)).toEqual({ claude: false, codex: true, opencodeGo: false, agy: true });
+  });
+
+  it("a partial subscriptions PUT on an inherited profile seeds all 4 from the post-agent-merge effective values", () => {
+    const base = parseSettings({ integrations: { agents: { claude: true, codex: false, opencode: true, agy: false } } });
+    if (!base.ok) throw new Error("base");
+    const merged = applySettingsPut(base, { integrations: { subscriptions: { claude: false } } });
+    expect(merged.ok && merged.data.integrations.agents).toEqual({ claude: true, codex: false, opencode: true, agy: false });
+    expect(merged.ok && merged.data.integrations.subscriptions).toEqual({ claude: false, codex: false, opencodeGo: true, agy: false });
+  });
+
+  it("rejects non-object / unknown-key / non-boolean subscriptions on write", () => {
+    const base = parseSettings({}) as { ok: true; data: GeneralSettings };
+    for (const bad of [null, [], 1, { nope: true }, { claude: "false" }]) {
+      expect(applySettingsPut(base, { integrations: { subscriptions: bad } })).toEqual({ ok: false, error: "settings-malformed" });
+    }
+  });
+});
+
+describe("Task 4 — merge-write contract on a real SQLite transaction", () => {
+  function freshEnv() {
+    const dir = mkdtempSync(join(tmpdir(), "gs-update-"));
+    const path = join(dir, "settings.json");
+    const db = openDb(join(dir, "jaxos.db"));
+    return { dir, path, db };
+  }
+  const auditRows = (db: ReturnType<typeof openDb>) =>
+    (db.prepare("SELECT kind FROM mutations WHERE kind = 'general-settings-write'").all() as { kind: string }[]).length;
+
+  it("persists per-key monitoredUnits edits from two stale snapshots", () => {
+    const { db, path } = freshEnv();
+    const initial = applySettingsPut(parseSettings({}) as { ok: true; data: GeneralSettings }, {});
+    if (!initial.ok) throw new Error("initial");
+    updateGeneralSettings(db, () => initial, path);
+    const stale = readGeneralSettings(path);
+    if (!stale.ok) throw new Error("stale");
+    updateGeneralSettings(db, (current) => applySettingsPut(current, { monitoredUnits: { user: ["a.service"] } }), path);
+    updateGeneralSettings(db, (current) => applySettingsPut(current, { monitoredUnits: { system: ["b.service"] } }), path);
+    const final = readGeneralSettings(path);
+    expect(final.ok && final.data.monitoredUnits).toEqual({ user: ["a.service"], system: ["b.service"] });
+    expect(auditRows(db)).toBe(3);
+    db.close();
+  });
+
+  it("persists disjoint ttyd and subscriptions edits from the same stale snapshot", () => {
+    const { db, path } = freshEnv();
+    const initial = applySettingsPut(parseSettings({}) as { ok: true; data: GeneralSettings }, {}) as { ok: true; data: GeneralSettings };
+    updateGeneralSettings(db, () => initial, path);
+    updateGeneralSettings(db, (current) => applySettingsPut(current, { integrations: { ttyd: true } }), path);
+    updateGeneralSettings(db, (current) => applySettingsPut(current, { integrations: { subscriptions: { claude: true } } }), path);
+    const final = readGeneralSettings(path);
+    expect(final.ok && final.data.integrations.ttyd).toBe(true);
+    expect(final.ok && final.data.integrations.subscriptions?.claude).toBe(true);
+    db.close();
+  });
+
+  it("refuses a partial PUT against a malformed file, leaving it byte-identical with zero audit rows", () => {
+    const { db, dir, path } = freshEnv();
+    void dir;
+    const malformedRaw = '{"integrations":{"agents":{"claude":true,"codex":false,"opencode":false,"agy":false},"subscriptions":[{"a":1,"a":2}]}}';
+    writeFileSync(path, malformedRaw);
+    expect(() => updateGeneralSettings(db, (current) => applySettingsPut(current, { ownerName: "Ada" }), path))
+      .toThrow(SettingsValidationError);
+    expect(readFileSync(path, "utf8")).toBe(malformedRaw);
+    expect(auditRows(db)).toBe(0);
+    db.close();
+  });
+
+  it("repairs a malformed file from a full 6-key payload", () => {
+    const { db, path } = freshEnv();
+    writeFileSync(path, "{");
+    const repair = applySettingsPut(parseSettings({}) as { ok: true; data: GeneralSettings }, {
+      ownerName: "", locale: "en-US", reposRoot: "/tmp/repos", vaultPath: null,
+      monitoredUnits: { user: [], system: [] },
+      integrations: { linear: false, ttyd: false, webhook: false, classifier: false, github: false, vault: false, agents: { claude: false, codex: false, opencode: false, agy: false } },
+    });
+    expect(repair.ok).toBe(true);
+    updateGeneralSettings(db, () => repair as { ok: true; data: GeneralSettings }, path);
+    const final = readGeneralSettings(path);
+    expect(final.ok && final.data.reposRoot).toBe("/tmp/repos");
+    expect(auditRows(db)).toBe(1);
+    db.close();
+  });
+
+  it("refuses outright when the audit store is unavailable, before touching the file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gs-update-"));
+    const path = join(dir, "settings.json");
+    const rawDb = new RawDatabase(":memory:");
+    expect(() => updateGeneralSettings(rawDb, (current) => applySettingsPut(current, {}) as { ok: true; data: GeneralSettings }, path))
+      .toThrow(SettingsAuditUnavailableError);
+    rawDb.close();
+    expect(existsSync(path)).toBe(false);
   });
 });

@@ -11,6 +11,8 @@ import type Database from "better-sqlite3";
 import { insertMutation } from "./db/mutations";
 import { jaxosHome } from "./env";
 import { isObj } from "./inputLimits";
+import { effectiveSubscriptions, type GeneralSettings, type Locale, type SettingsResult, type SubscriptionIntegrations } from "@/types/settings";
+export type { GeneralSettings, Locale, SettingsResult };
 
 // Round 1 F1: thrown by writeGeneralSettings when the mutations audit store is
 // unavailable -- a named error, checked BEFORE any write to settings.json, never a
@@ -22,10 +24,9 @@ export class SettingsAuditUnavailableError extends Error {
   }
 }
 
-// Round 2 F2 (downgraded HIGH->LOW, accepted at that severity): thrown when the audit
-// insert itself fails AFTER settings.json has already been replaced -- no transaction
-// spans the two, so the file change stands; this error is the caller's only signal that
-// the mutation row never made it in.
+// Round 2 F2: thrown when the audit insert itself fails AFTER settings.json has already
+// been replaced -- no transaction spans the two, so the file change stands; this error is
+// the caller's only signal that the mutation row never made it in.
 export class SettingsAuditFailedError extends Error {
   constructor(cause: unknown) {
     super("settings-audit-failed");
@@ -34,14 +35,14 @@ export class SettingsAuditFailedError extends Error {
   }
 }
 
-import type { GeneralSettings, Locale, SettingsResult } from "@/types/settings";
-export type { GeneralSettings, Locale, SettingsResult };
+export const MAX_SETTINGS_JSON_DEPTH = 64;
 
 const ROOT_KEYS = ["ownerName", "locale", "reposRoot", "vaultPath", "monitoredUnits", "integrations"] as const;
 const MONITORED_KEYS = ["user", "system"] as const;
 const AGENT_KEYS = ["claude", "codex", "opencode", "agy"] as const;
 // the old key is accepted on READ only and mapped into `agents`; it is never written back.
 const LEGACY_SUBSCRIPTION_KEYS = ["claude", "codex", "opencodeGo"] as const;
+const SUBSCRIPTION_KEYS = ["claude", "codex", "opencodeGo", "agy"] as const;
 const BOOL_INTEGRATION_KEYS = ["linear", "ttyd", "webhook", "classifier", "github", "vault"] as const;
 // Legacy: `hermesTokens` was removed; old files still carry it, so it is accepted on read and dropped.
 const INTEGRATION_KEYS = [...BOOL_INTEGRATION_KEYS, "agents", "subscriptions", "hermesTokens"] as const;
@@ -64,6 +65,119 @@ function defaultSettings(): GeneralSettings {
 
 const MALFORMED: SettingsResult = { ok: false, error: "settings-malformed" };
 
+// Go's encoding/json replaces unpaired UTF-16 surrogate escapes with U+FFFD; TS must
+// match 1:1 on both disk reads and PUTs.
+export function normalizeUnpairedSurrogates(s: string): string {
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
+// Object keys are defined with defineProperty so a literal "__proto__" key is never dropped.
+export function normalizeUnpairedSurrogatesDeep(value: unknown): unknown {
+  if (typeof value === "string") return normalizeUnpairedSurrogates(value);
+  if (Array.isArray(value)) return value.map(normalizeUnpairedSurrogatesDeep);
+  if (isObj(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      Object.defineProperty(out, normalizeUnpairedSurrogates(key), {
+        value: normalizeUnpairedSurrogatesDeep(entry), enumerable: true, writable: true, configurable: true,
+      });
+    }
+    return out;
+  }
+  return value;
+}
+
+type ScanResult = { status: "ok" | "duplicate" | "invalid-json"; topLevelObject: boolean };
+
+// Single-pass structural inspection over already-syntax-valid JSON.
+// The JSON string token starting at `start` (which points at the opening quote),
+// decoded; used for duplicate-key comparison.
+function decodeStringAt(text: string, start: number): { value: string; end: number } {
+  let i = start + 1;
+  while (i < text.length) {
+    if (text[i] === "\\") { i += 2; continue; }
+    if (text[i] === '"') break;
+    i++;
+  }
+  return { value: JSON.parse(text.slice(start, i + 1)) as string, end: i + 1 };
+}
+
+function scanTokens(text: string): "ok" | "duplicate" | "invalid-json" {
+  type Context = { kind: "object" | "array"; expectKey: boolean; keys: Set<string> };
+  const stack: Context[] = [];
+  let depth = 0;
+  let duplicate = false;
+  let i = 0;
+  const markValueDone = () => {
+    const top = stack[stack.length - 1];
+    if (top?.kind === "object") top.expectKey = true;
+  };
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      const { value, end } = decodeStringAt(text, i);
+      i = end;
+      const top = stack[stack.length - 1];
+      if (top?.kind === "object" && top.expectKey) {
+        const normalized = normalizeUnpairedSurrogates(value);
+        if (top.keys.has(normalized)) duplicate = true;
+        top.keys.add(normalized);
+        top.expectKey = false;
+      } else {
+        markValueDone();
+      }
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+      if (depth > MAX_SETTINGS_JSON_DEPTH) return "invalid-json";
+      stack.push({ kind: "object", expectKey: true, keys: new Set() });
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      depth += 1;
+      if (depth > MAX_SETTINGS_JSON_DEPTH) return "invalid-json";
+      stack.push({ kind: "array", expectKey: false, keys: new Set() });
+      i += 1;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      depth -= 1;
+      stack.pop();
+      markValueDone();
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      const top = stack[stack.length - 1];
+      if (top?.kind === "object") top.expectKey = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ":" || ch === " " || ch === "\t" || ch === "\n" || ch === "\r") { i += 1; continue; }
+    // number / true / false / null literal: one complete scalar value.
+    while (i < text.length && !/[,}\]\s:]/.test(text[i])) i += 1;
+    markValueDone();
+  }
+  return duplicate ? "duplicate" : "ok";
+}
+
+export function scanSettingsJson(raw: string): ScanResult {
+  if (raw.startsWith("\uFEFF")) return { status: "invalid-json", topLevelObject: false };
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { status: "invalid-json", topLevelObject: false };
+  }
+  const structural = scanTokens(raw);
+  if (structural === "invalid-json") return { status: "invalid-json", topLevelObject: false };
+  const topLevelObject = isObj(value);
+  if (!topLevelObject) return { status: "ok", topLevelObject: false };
+  return { status: structural, topLevelObject: true };
+}
+
 function parseBools<K extends string>(v: unknown, keys: readonly K[]): Record<K, boolean> | null {
   if (!isObj(v) || !closed(v, keys)) return null;
   const out = {} as Record<K, boolean>;
@@ -85,10 +199,14 @@ function parseAgents(v: Obj): GeneralSettings["integrations"]["agents"] | null {
   return { claude: false, codex: false, opencode: false, agy: false };
 }
 
+function parseSubscriptionIntegrations(v: unknown): SubscriptionIntegrations | null {
+  return parseBools(v, SUBSCRIPTION_KEYS);
+}
+
 function parseIntegrations(v: unknown): GeneralSettings["integrations"] | null {
   if (v === undefined) return defaultSettings().integrations;
   if (!isObj(v) || !closed(v, INTEGRATION_KEYS)) return null;
-  const out = {} as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
   for (const k of BOOL_INTEGRATION_KEYS) {
     const val = k in v ? v[k] : false;
     if (typeof val !== "boolean") return null;
@@ -97,6 +215,13 @@ function parseIntegrations(v: unknown): GeneralSettings["integrations"] | null {
   const agents = parseAgents(v);
   if (agents === null) return null;
   out.agents = agents;
+  // A subscriptions OBJECT alongside agents is the independent quota-meter switch and is
+  // validated strictly. A non-object legacy value alongside agents is ignored (Go parity).
+  if ("agents" in v && "subscriptions" in v && isObj(v.subscriptions)) {
+    const subscriptions = parseSubscriptionIntegrations(v.subscriptions);
+    if (subscriptions === null) return null;
+    out.subscriptions = subscriptions;
+  }
   return out as GeneralSettings["integrations"];
 }
 
@@ -112,20 +237,22 @@ function parseMonitoredUnits(v: unknown): GeneralSettings["monitoredUnits"] | nu
 export function parseSettings(raw: unknown): SettingsResult {
   const def = defaultSettings();
   if (raw === undefined) return { ok: true, data: def };
-  if (!isObj(raw) || !closed(raw, ROOT_KEYS)) return MALFORMED;
-  const ownerName = "ownerName" in raw ? raw.ownerName : def.ownerName;
+  const normalized = normalizeUnpairedSurrogatesDeep(raw);
+  if (!isObj(normalized) || !closed(normalized, ROOT_KEYS)) return MALFORMED;
+  const record = normalized;
+  const ownerName = "ownerName" in record ? record.ownerName : def.ownerName;
   if (typeof ownerName !== "string") return MALFORMED;
-  const locale = "locale" in raw ? raw.locale : def.locale;
+  const locale = "locale" in record ? record.locale : def.locale;
   if (locale !== "en-US" && locale !== "pt-BR") return MALFORMED;
-  const reposRoot = "reposRoot" in raw ? raw.reposRoot : def.reposRoot;
+  const reposRoot = "reposRoot" in record ? record.reposRoot : def.reposRoot;
   if (typeof reposRoot !== "string") return MALFORMED;
   let vaultPath: string | null;
-  if (!("vaultPath" in raw)) vaultPath = def.vaultPath;
-  else if (raw.vaultPath === null || typeof raw.vaultPath === "string") vaultPath = raw.vaultPath;
+  if (!("vaultPath" in record)) vaultPath = def.vaultPath;
+  else if (record.vaultPath === null || typeof record.vaultPath === "string") vaultPath = record.vaultPath;
   else return MALFORMED;
-  const monitoredUnits = parseMonitoredUnits(raw.monitoredUnits);
+  const monitoredUnits = parseMonitoredUnits(record.monitoredUnits);
   if (monitoredUnits === null) return MALFORMED;
-  const integrations = parseIntegrations(raw.integrations);
+  const integrations = parseIntegrations(record.integrations);
   if (integrations === null) return MALFORMED;
   return { ok: true, data: { ownerName, locale, reposRoot, vaultPath, monitoredUnits, integrations } };
 }
@@ -142,6 +269,8 @@ export type RawSettingsRead =
   | { ok: true; raw: unknown; file: "absent" | "present" }
   | { ok: false; error: "settings-unreadable" | "settings-malformed" };
 
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 export function readRawSettings(path: string = defaultPath()): RawSettingsRead {
   let stat: ReturnType<typeof statSync>;
   try {
@@ -153,17 +282,21 @@ export function readRawSettings(path: string = defaultPath()): RawSettingsRead {
   if (!stat.isFile()) return { ok: false, error: "settings-unreadable" };
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    // readFileSync(path, "utf8") would silently substitute U+FFFD for invalid bytes.
+    text = STRICT_UTF8.decode(readFileSync(path));
   } catch {
-    return { ok: false, error: "settings-unreadable" };
+    return { ok: false, error: "settings-malformed" };
   }
+  if (text.startsWith("\uFEFF")) return { ok: false, error: "settings-malformed" };
+  const scan = scanSettingsJson(text);
+  if (scan.status !== "ok") return { ok: false, error: "settings-malformed" };
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
     return { ok: false, error: "settings-malformed" };
   }
-  return { ok: true, raw: json, file: "present" };
+  return { ok: true, raw: normalizeUnpairedSurrogatesDeep(json), file: "present" };
 }
 
 export type KeyPresence = {
@@ -211,18 +344,16 @@ type WriteFs = {
 };
 const systemWriteFs: WriteFs = { mkdirSync, writeFileSync, renameSync };
 
+function writeSettingsFile(fs: WriteFs, path: string, data: GeneralSettings): void {
+  fs.mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, path);
+}
+
 // Atomic unique-tmp+rename, mirroring workflow-callbacks.ts's writeAnswerLine. `db` is
 // dependency-injected (never `getDb()` internally) so this module never touches the real
-// ~/.jax-os database from a test. Records the full set of top-level field names as
-// "changed" -- the whole file is written every call, so this is an honest audit, not a
-// diff; a future PATCH-shaped consumer can narrow it at the call site.
-//
-// Round 1 F1: the audit store is checked BEFORE any write to settings.json -- an
-// unavailable mutations table throws SettingsAuditUnavailableError and settings.json is
-// left completely untouched (no tmp file, no rename), never a silent skip.
-// Round 1 F4: the tmp file gets a random suffix, unique per call, in the same directory
-// as `path` -- two concurrent writers never share a temp file, so neither can rename the
-// other's still-in-flight write.
+// ~/.jax-os database from a test.
 export function writeGeneralSettings(
   db: Database.Database,
   data: GeneralSettings,
@@ -234,17 +365,136 @@ export function writeGeneralSettings(
   } catch {
     throw new SettingsAuditUnavailableError();
   }
-  fs.mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, path);
-  // Round 2 F2: no transaction spans the replace above and this insert -- the file change
-  // already stands by the time we get here. A failure here is reported as a distinct named
-  // error, never swallowed, but it is NOT rolled back (KISS; see round 2 triage).
+  writeSettingsFile(fs, path, data);
   try {
     insertMutation(db, { kind: "general-settings-write", ok: true, changed: Object.keys(data) });
   } catch (cause) {
     throw new SettingsAuditFailedError(cause);
+  }
+}
+
+function mergeMonitoredUnits(
+  base: GeneralSettings["monitoredUnits"],
+  incoming: unknown,
+): GeneralSettings["monitoredUnits"] | null {
+  if (!isObj(incoming) || !closed(incoming, MONITORED_KEYS)) return null;
+  const out = { ...base };
+  for (const key of MONITORED_KEYS) {
+    if (!(key in incoming)) continue;
+    const value = incoming[key];
+    if (!isStrArray(value)) return null;
+    out[key] = value;
+  }
+  return out;
+}
+
+// Field-by-field integrations merge (plan Task 4 Step 7): bool flags, then agents
+// key-by-key, then subscriptions provider-by-provider (seeded from the post-agent-merge
+// effective switches when the saved profile is still inherited).
+export function mergeIntegrationsPatch(
+  base: GeneralSettings["integrations"],
+  incoming: unknown,
+): GeneralSettings["integrations"] | null {
+  if (!isObj(incoming) || !closed(incoming, INTEGRATION_KEYS)) return null;
+  const next = { ...base, agents: { ...base.agents } } as GeneralSettings["integrations"];
+  const mutable = next as unknown as Record<string, unknown>;
+  for (const key of BOOL_INTEGRATION_KEYS) {
+    if (!(key in incoming)) continue;
+    const value = incoming[key];
+    if (typeof value !== "boolean") return null;
+    mutable[key] = value;
+  }
+  if ("agents" in incoming) {
+    const agents = incoming.agents;
+    if (!isObj(agents) || !closed(agents, AGENT_KEYS)) return null;
+    const merged = { ...next.agents };
+    for (const key of AGENT_KEYS) {
+      if (!(key in agents)) continue;
+      const value = agents[key];
+      if (typeof value !== "boolean") return null;
+      merged[key] = value;
+    }
+    next.agents = merged;
+  }
+  if ("subscriptions" in incoming) {
+    const subscriptions = incoming.subscriptions;
+    if (!isObj(subscriptions) || !closed(subscriptions, SUBSCRIPTION_KEYS)) return null;
+    const seed: SubscriptionIntegrations = next.subscriptions
+      ? { ...next.subscriptions }
+      : effectiveSubscriptions({ ...next, subscriptions: undefined });
+    for (const key of SUBSCRIPTION_KEYS) {
+      if (!(key in subscriptions)) continue;
+      const value = subscriptions[key];
+      if (typeof value !== "boolean") return null;
+      seed[key] = value;
+    }
+    next.subscriptions = seed;
+  }
+  return next;
+}
+
+// The PUT's merge + malformed-file repair guard. Runs INSIDE updateGeneralSettings'
+// BEGIN IMMEDIATE transaction, so the saved snapshot it merges onto cannot be raced.
+export function applySettingsPut(current: SettingsResult, payload: Record<string, unknown>): SettingsResult {
+  if (!current.ok && current.error === "settings-unreadable") return current;
+  if (!current.ok && !ROOT_KEYS.every((key) => Object.hasOwn(payload, key))) return MALFORMED;
+  const base = current.ok ? current.data : defaultSettings();
+  const merged: Record<string, unknown> = { ...base };
+  for (const key of ROOT_KEYS) {
+    if (!Object.hasOwn(payload, key)) continue;
+    if (key === "integrations") {
+      const integrations = mergeIntegrationsPatch(base.integrations, payload.integrations);
+      if (integrations === null) return MALFORMED;
+      merged.integrations = integrations;
+    } else if (key === "monitoredUnits") {
+      const units = mergeMonitoredUnits(base.monitoredUnits, payload.monitoredUnits);
+      if (units === null) return MALFORMED;
+      merged.monitoredUnits = units;
+    } else {
+      merged[key] = payload[key];
+    }
+  }
+  return parseSettings(merged);
+}
+
+// One serialized cross-process write: probe the audit store, read the saved snapshot,
+// merge/validate via `apply`, atomically write settings.json and insert the audit row —
+// all inside ONE SQLite BEGIN IMMEDIATE transaction (busy_timeout 5000ms). A throw from
+// `apply` (validation) rolls back before the file is touched; an audit failure after the
+// file replace is reported as SettingsAuditFailedError (the file change stands).
+export function updateGeneralSettings(
+  db: Database.Database,
+  apply: (current: SettingsResult) => SettingsResult,
+  path: string = defaultPath(),
+  fs: WriteFs = systemWriteFs,
+): GeneralSettings {
+  let saved: GeneralSettings | null = null;
+  const run = db.transaction(() => {
+    try {
+      db.prepare("SELECT 1 FROM mutations LIMIT 1").get();
+    } catch {
+      throw new SettingsAuditUnavailableError();
+    }
+    const current = readGeneralSettings(path);
+    const applied = apply(current);
+    if (!applied.ok) throw new SettingsValidationError(applied.error);
+    writeSettingsFile(fs, path, applied.data);
+    try {
+      insertMutation(db, { kind: "general-settings-write", ok: true, changed: Object.keys(applied.data) });
+    } catch (cause) {
+      throw new SettingsAuditFailedError(cause);
+    }
+    saved = applied.data;
+  });
+  run.immediate();
+  if (saved === null) throw new Error("settings write did not complete");
+  return saved;
+}
+
+export class SettingsValidationError extends Error {
+  constructor(readonly code: "settings-malformed" | "settings-unreadable") {
+    super(code);
+    this.name = "SettingsValidationError";
   }
 }
 

@@ -71,6 +71,9 @@ type Server struct {
 	pkgObserver           *host.PackageObserver
 	envRuntime            *host.EnvironmentRuntime
 	linearClient          *integrations.LinearClient
+	// settingsAfterReadHook is a test-only pause point inside the BEGIN IMMEDIATE
+	// settings transaction; nil in production.
+	settingsAfterReadHook func()
 	subsCollector         *integrations.SubscriptionCollector
 	openRouterClient      *integrations.OpenRouterClient
 	usageCollector        *usage.Collector

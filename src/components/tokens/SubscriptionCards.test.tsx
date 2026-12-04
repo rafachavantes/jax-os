@@ -8,6 +8,7 @@ const harness = vi.hoisted(() => ({
   codexEnabled: true,
   opencodeGoEnabled: true,
   agyEnabled: false,
+  subscriptions: undefined as { claude: boolean; codex: boolean; opencodeGo: boolean; agy: boolean } | undefined,
 }));
 
 vi.mock("use-intl", () => ({
@@ -35,6 +36,7 @@ vi.mock("@tanstack/react-query", () => ({
                   opencode: harness.opencodeGoEnabled,
                   agy: harness.agyEnabled,
                 },
+                subscriptions: harness.subscriptions,
               },
             },
           },
@@ -225,5 +227,59 @@ describe("mergeHeld (React 19: no ref reads/writes during render)", () => {
     }, 300);
     expect(failure.anthropic?.updatedAt).toBe(200);
     expect(failure.anthropic?.data).toEqual(usage);
+  });
+});
+
+describe("SubscriptionCards — explicit experimental meters override the agent switches", () => {
+  it("enables the query from subscriptions even when every agent switch is off", () => {
+    harness.claudeEnabled = false;
+    harness.codexEnabled = false;
+    harness.opencodeGoEnabled = false;
+    harness.agyEnabled = false;
+    harness.subscriptions = { claude: false, codex: false, opencodeGo: true, agy: false };
+    try {
+      renderToStaticMarkup(createElement(SubscriptionCards));
+      expect(useTokensApiSpy).toHaveBeenCalledWith("subscriptions", 60_000, true);
+    } finally {
+      harness.claudeEnabled = true;
+      harness.codexEnabled = true;
+      harness.opencodeGoEnabled = true;
+      harness.subscriptions = undefined;
+    }
+  });
+
+  it("disables the query when every explicit meter is off even with agents on", () => {
+    harness.subscriptions = { claude: false, codex: false, opencodeGo: false, agy: false };
+    try {
+      renderToStaticMarkup(createElement(SubscriptionCards));
+      expect(useTokensApiSpy).toHaveBeenCalledWith("subscriptions", 60_000, false);
+    } finally {
+      harness.subscriptions = undefined;
+    }
+  });
+
+  it("hides a provider card whose explicit meter is off while its agent stays on", () => {
+    harness.subscriptions = { claude: false, codex: true, opencodeGo: true, agy: false };
+    harness.query = {
+      data: {
+        ok: true,
+        data: {
+          anthropic: { ok: true, data: { provider: "anthropic", plan: "max", fiveHour: null, weekly: null, models: [] } },
+          codex: { ok: true, data: { provider: "codex", plan: "plus", fiveHour: null, weekly: null, models: [] } },
+          opencode: { ok: true, data: { provider: "opencode", plan: null, fiveHour: null, weekly: null, monthly: null, models: [] } },
+          gemini: { ok: false, error: "disabled" },
+        },
+      },
+      isError: false,
+      dataUpdatedAt: 8,
+    };
+    try {
+      const html = renderToStaticMarkup(createElement(SubscriptionCards));
+      expect(html).toContain("OpenAI Codex");
+      expect(html).toContain("OpenCode GO");
+      expect(html).not.toContain(">Anthropic<");
+    } finally {
+      harness.subscriptions = undefined;
+    }
   });
 });

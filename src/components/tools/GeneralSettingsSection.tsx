@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useTranslations } from "use-intl";
-import { useGeneralSettings, useUpdateGeneralSettingsMutation, type GeneralSettings } from "../../lib/settingsQuery";
+import { useGeneralSettings, useUpdateGeneralSettingsMutation, type GeneralSettings, type GeneralSettingsPatch } from "../../lib/settingsQuery";
+import { effectiveSubscriptions } from "../../types/settings";
 import { Switch } from "../Switch";
 import { SourceWarning } from "../mission/SourceWarning";
 import { toolStyles as css } from "./toolStyles";
@@ -22,6 +23,63 @@ const DEFAULT_SETTINGS: GeneralSettings = {
 };
 
 type Integrations = GeneralSettings["integrations"];
+const BOOL_INTEGRATION_KEYS = ["linear", "ttyd", "classifier", "github", "vault"] as const;
+const AGENT_KEYS = ["claude", "codex", "opencode", "agy"] as const;
+const SUBSCRIPTION_KEYS = ["claude", "codex", "opencodeGo", "agy"] as const;
+
+// First toggle on an inherited profile seeds ALL 4 meters from the effective switches and
+// flips only the clicked one, preserving the other 3 inherited values.
+export function toggleSubscription(
+  integrations: Integrations,
+  provider: keyof NonNullable<Integrations["subscriptions"]>,
+): Integrations {
+  const effective = effectiveSubscriptions(integrations);
+  return { ...integrations, subscriptions: { ...effective, [provider]: !effective[provider] } };
+}
+
+const sameList = (a: string[], b: string[]): boolean => a.length === b.length && a.every((value, index) => value === b[index]);
+
+// A normal save sends ONLY the dirty field(s), so two stale UI snapshots editing different
+// keys both survive the server's per-key merge. A malformed-file repair sends the full
+// 6-key object instead.
+export function buildGeneralSettingsPatch(
+  current: GeneralSettings,
+  server: GeneralSettings | null,
+  malformed: boolean,
+): GeneralSettingsPatch {
+  if (malformed || !server) return current;
+  const patch: GeneralSettingsPatch = {};
+  if (current.ownerName !== server.ownerName) patch.ownerName = current.ownerName;
+  if (current.locale !== server.locale) patch.locale = current.locale;
+  if (current.reposRoot !== server.reposRoot) patch.reposRoot = current.reposRoot;
+  if (current.vaultPath !== server.vaultPath) patch.vaultPath = current.vaultPath;
+  const units: Partial<GeneralSettings["monitoredUnits"]> = {};
+  if (!sameList(current.monitoredUnits.user, server.monitoredUnits.user)) units.user = current.monitoredUnits.user;
+  if (!sameList(current.monitoredUnits.system, server.monitoredUnits.system)) units.system = current.monitoredUnits.system;
+  if (Object.keys(units).length > 0) patch.monitoredUnits = units;
+  const integrations: NonNullable<GeneralSettingsPatch["integrations"]> = {};
+  for (const key of BOOL_INTEGRATION_KEYS) {
+    if (current.integrations[key] !== server.integrations[key]) integrations[key] = current.integrations[key];
+  }
+  const agents: Partial<GeneralSettings["integrations"]["agents"]> = {};
+  for (const key of AGENT_KEYS) {
+    if (current.integrations.agents[key] !== server.integrations.agents[key]) agents[key] = current.integrations.agents[key];
+  }
+  if (Object.keys(agents).length > 0) integrations.agents = agents;
+  // Never infer a dirty meter from an agent toggle: only diff subscriptions when the draft
+  // carries an explicit toggle or the saved profile already has explicit meters.
+  if (current.integrations.subscriptions !== undefined || server.integrations.subscriptions !== undefined) {
+    const currentSubs = effectiveSubscriptions(current.integrations);
+    const serverSubs = effectiveSubscriptions(server.integrations);
+    const subscriptions: Partial<GeneralSettings["integrations"]["subscriptions"]> = {};
+    for (const key of SUBSCRIPTION_KEYS) {
+      if (currentSubs[key] !== serverSubs[key]) subscriptions[key] = currentSubs[key];
+    }
+    if (Object.keys(subscriptions).length > 0) integrations.subscriptions = subscriptions;
+  }
+  if (Object.keys(integrations).length > 0) patch.integrations = integrations;
+  return patch;
+}
 
 // one switch per agent. `credentialKey` is the read-only meter status field of the
 // settings route (its API field names did not change: the OpenCode GO field is still `opencodeGo`).
@@ -44,6 +102,16 @@ const INTEGRATION_ROWS: {
   { flag: "classifier", labelKey: "general.classifierLabel", get: (i) => i.classifier, set: (i, v) => ({ ...i, classifier: v }) },
   { flag: "github", labelKey: "general.githubLabel", get: (i) => i.github, set: (i, v) => ({ ...i, github: v }) },
   { flag: "vault", labelKey: "general.vaultLabel", get: (i) => i.vault, set: (i, v) => ({ ...i, vault: v }) },
+];
+
+// Experimental quota meters, independent from the agent switches (Go's
+// Integrations.Subscriptions). Toggling one seeds all 4 from effectiveSubscriptions so the
+// other 3 inherited values are preserved.
+const SUBSCRIPTION_ROWS: { flag: string; labelKey: string; provider: keyof NonNullable<GeneralSettings["integrations"]["subscriptions"]> }[] = [
+  { flag: "subsClaude", labelKey: "general.subsClaudeLabel", provider: "claude" },
+  { flag: "subsCodex", labelKey: "general.subsCodexLabel", provider: "codex" },
+  { flag: "subsOpenCode", labelKey: "general.subsOpenCodeLabel", provider: "opencodeGo" },
+  { flag: "subsAgy", labelKey: "general.subsAgyLabel", provider: "agy" },
 ];
 
 export function GeneralSettingsSection() {
@@ -70,7 +138,8 @@ export function GeneralSettingsSection() {
     if (!current || pending) return;
     setPending(true);
     setFailed(false);
-    update.mutate(current, {
+    const patch = buildGeneralSettingsPatch(current, server, malformed);
+    update.mutate(patch, {
       onSuccess: (res) => { if (res.ok) setDraft(null); else setFailed(true); },
       onError: () => setFailed(true),
       onSettled: () => setPending(false),
@@ -158,6 +227,18 @@ export function GeneralSettingsSection() {
             </span>
             <Switch checked={on} aria-label={t(row.labelKey)}
               onChange={() => setDraft({ ...current, integrations: { ...current.integrations, agents: { ...current.integrations.agents, [row.agent]: !on } } })} />
+          </div>
+        );
+      })}
+      <div className={`${css.sectionHeading} ${css.sectionHeadingGap}`}><h2>{t("general.subsHeading")}</h2></div>
+      <p className={css.hint}>{t("general.subsHint")}</p>
+      {SUBSCRIPTION_ROWS.map((row) => {
+        const effective = effectiveSubscriptions(current.integrations);
+        return (
+          <div key={row.flag} className={css.integrationRow} data-integration={row.flag}>
+            <span>{t(row.labelKey)}</span>
+            <Switch checked={effective[row.provider]} aria-label={t(row.labelKey)}
+              onChange={() => setDraft({ ...current, integrations: toggleSubscription(current.integrations, row.provider) })} />
           </div>
         );
       })}
