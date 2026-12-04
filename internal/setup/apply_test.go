@@ -463,3 +463,53 @@ func TestApplyValidatesHomeAndWiringBeforeAnyWrite(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyOverrideFailedHardPrereqsHonorsPortConflict(t *testing.T) {
+	missingRGOpts := func(t *testing.T) Options {
+		t.Helper()
+		opts := testOptions(t)
+		bin := filepath.Join(opts.UserHome, "bin")
+		for _, name := range []string{"git", "tmux", "claude"} {
+			makeExecutable(t, filepath.Join(bin, name))
+		}
+		opts.PathEnv = bin
+		makeExecutable(t, filepath.Join(opts.UserHome, "jaxos"))
+		return opts
+	}
+
+	t.Run("refuses failed hard prereq without override", func(t *testing.T) {
+		opts := missingRGOpts(t)
+		cfg := DefaultConfig(opts.UserHome)
+		err := Apply(context.Background(), &Plan{}, opts, cfg)
+		if err == nil || !strings.Contains(err.Error(), "cli:rg") {
+			t.Fatalf("expected cli:rg refusal, got %v", err)
+		}
+		if _, statErr := os.Lstat(opts.JaxosHome); !os.IsNotExist(statErr) {
+			t.Fatalf("wrote home on failed prereq: %v", statErr)
+		}
+	})
+
+	t.Run("proceeds on failed hard prereq when override is set", func(t *testing.T) {
+		opts := missingRGOpts(t)
+		opts.OverrideFailedPrereqs = true
+		cfg := DefaultConfig(opts.UserHome)
+		if err := Apply(context.Background(), &Plan{}, opts, cfg); err != nil {
+			t.Fatalf("Apply with OverrideFailedPrereqs failed: %v", err)
+		}
+	})
+
+	t.Run("still refuses unrelated port conflict even when override is set", func(t *testing.T) {
+		opts := missingRGOpts(t)
+		opts.OverrideFailedPrereqs = true
+		opts.PortAvailable = func(string, int) bool { return false }
+		opts.Health = func(string) (int, []byte, error) { return 404, []byte("other"), nil }
+		cfg := DefaultConfig(opts.UserHome)
+		err := Apply(context.Background(), &Plan{}, opts, cfg)
+		if err == nil || !strings.Contains(err.Error(), "port") {
+			t.Fatalf("expected port-conflict refusal even with override, got %v", err)
+		}
+		if _, statErr := os.Lstat(opts.JaxosHome); !os.IsNotExist(statErr) {
+			t.Fatalf("wrote home despite port conflict: %v", statErr)
+		}
+	})
+}

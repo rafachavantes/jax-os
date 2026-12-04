@@ -119,6 +119,13 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch m.step {
 		case 0:
+			if len(m.preflight.HardPrereqFailures()) > 0 {
+				if msg.String() == "o" || msg.String() == "O" {
+					m.opts.OverrideFailedPrereqs = true
+					return m, m.enterStep(1)
+				}
+				return m, nil
+			}
 			if msg.Type == tea.KeyEnter {
 				return m, m.enterStep(1)
 			}
@@ -253,7 +260,16 @@ func (m *TUI) View() string {
 		for _, check := range m.preflight.Checks {
 			lines = append(lines, m.theme.status(check))
 		}
-		lines = append(lines, m.help("enter continue · esc cancel"))
+		if failures := m.preflight.HardPrereqFailures(); len(failures) > 0 {
+			names := make([]string, 0, len(failures))
+			for _, failure := range failures {
+				names = append(names, failure.Name)
+			}
+			lines = append(lines, m.theme.fail.Render("Required prerequisites failed ("+strings.Join(names, ", ")+"). Fix them and re-run, or press 'o' to override and proceed anyway."))
+			lines = append(lines, m.help("o override & continue · esc cancel"))
+		} else {
+			lines = append(lines, m.help("enter continue · esc cancel"))
+		}
 	case 1:
 		lines = append(lines, m.theme.title.Render("Identity & Workspace"))
 		lines = append(lines, m.form.View())

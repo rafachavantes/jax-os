@@ -37,9 +37,14 @@ func Apply(ctx context.Context, plan *Plan, opts Options, cfg Config) error {
 	}
 	if !plan.DryRun {
 		report := RunPreflight(ctx, opts, cfg)
-		if failures := report.RequiredFailures(); len(failures) > 0 {
-			failure := failures[0]
-			return fmt.Errorf("setup-refused: preflight %s failed: %s", failure.Name, failure.Detail)
+		if portFail, failed := report.PortFailure(); failed {
+			return fmt.Errorf("setup-refused: preflight %s failed: %s", portFail.Name, portFail.Detail)
+		}
+		if !opts.OverrideFailedPrereqs {
+			if failures := report.HardPrereqFailures(); len(failures) > 0 {
+				failure := failures[0]
+				return fmt.Errorf("setup-refused: preflight %s failed: %s", failure.Name, failure.Detail)
+			}
 		}
 	}
 

@@ -40,10 +40,11 @@ type Options struct {
 	Health        func(url string) (int, []byte, error)
 	Now           func() time.Time
 
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
-	IsTTY  bool
+	Stdin                 io.Reader
+	Stdout                io.Writer
+	Stderr                io.Writer
+	IsTTY                 bool
+	OverrideFailedPrereqs bool
 }
 
 // DefaultOptions wires the real host.

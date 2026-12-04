@@ -46,6 +46,28 @@ func (p Preflight) RequiredFailures() []Check {
 	return failures
 }
 
+// HardPrereqFailures returns failed required host prerequisites (OS and CLI
+// tools), excluding the non-overridable port-conflict check.
+func (p Preflight) HardPrereqFailures() []Check {
+	failures := []Check{}
+	for _, check := range p.Checks {
+		if check.Required && check.Status == StatusFail && check.Name != "port" {
+			failures = append(failures, check)
+		}
+	}
+	return failures
+}
+
+// PortFailure returns the failed port-conflict check, if any.
+func (p Preflight) PortFailure() (Check, bool) {
+	for _, check := range p.Checks {
+		if check.Name == "port" && check.Status == StatusFail {
+			return check, true
+		}
+	}
+	return Check{}, false
+}
+
 // ExitCode is 0 iff every required check passed.
 func (p Preflight) ExitCode() int {
 	if len(p.RequiredFailures()) > 0 {

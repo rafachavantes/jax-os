@@ -148,3 +148,37 @@ func TestTUIExpandsAndValidatesEditedWorkspacePaths(t *testing.T) {
 		t.Fatalf("Step 4 review plan leaked unexpanded tilde path:\n%s", planText)
 	}
 }
+
+func TestTUIGatesFailedHardPrerequisitesWithExplicitOverride(t *testing.T) {
+	opts := testOptions(t)
+	bin := filepath.Join(opts.UserHome, "bin")
+	for _, name := range []string{"git", "tmux", "claude"} {
+		makeExecutable(t, filepath.Join(bin, name))
+	}
+	opts.PathEnv = bin
+	makeExecutable(t, filepath.Join(opts.UserHome, "jaxos"))
+
+	model := NewTUI(opts, tuiConfig(t, opts))
+	if view := model.View(); !strings.Contains(view, "press 'o' to override") || !strings.Contains(view, "cli:rg") {
+		t.Fatalf("expected failed prerequisite override hint in view:\n%s", view)
+	}
+
+	// Ordinary Enter must NOT advance past a failed hard prerequisite.
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(*TUI)
+	if model.step != 0 || model.opts.OverrideFailedPrereqs {
+		t.Fatalf("enter bypassed failed hard prerequisite: step=%d override=%v", model.step, model.opts.OverrideFailedPrereqs)
+	}
+
+	// Explicit override ('o') advances and lets Apply proceed.
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	model = updated.(*TUI)
+	if model.step != 1 || model.form == nil || !model.opts.OverrideFailedPrereqs {
+		t.Fatalf("explicit override did not advance: step=%d override=%v", model.step, model.opts.OverrideFailedPrereqs)
+	}
+	msg := model.applyCmd()()
+	done, ok := msg.(applyMsg)
+	if !ok || done.err != nil {
+		t.Fatalf("apply with explicit override failed: %+v", msg)
+	}
+}
