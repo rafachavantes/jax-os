@@ -3,17 +3,19 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
@@ -476,150 +478,191 @@ func TestSettingsPutSerializesIntraProcess(t *testing.T) {
 	}
 }
 
-func TestSettingsPutSerializesCrossProcessWithNodeTS(t *testing.T) {
-	env := newTestEnv(t, nil)
-	if err := os.MkdirAll(env.jaxosHome, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fileHandle, err := db.OpenFile(context.Background(), filepath.Join(env.jaxosHome, "jaxos.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fileHandle.Close() }()
-	env.srv.opts.DB = fileHandle
-	writeSettingsFile(t, env.jaxosHome, `{"integrations":{"agents":{"claude":false,"codex":false,"opencode":false,"agy":false}}}`)
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
 
-	readStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	env.srv.settingsAfterReadHook = func() {
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+func writeSignalFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("1"), 0o600); err != nil {
+		t.Fatalf("write signal %s: %v", path, err)
+	}
+}
+
+func waitSignalForTest(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+}
+
+func waitSignalOrChildExit(t *testing.T, path string, timeout time.Duration, childDone <-chan struct{}, childErr *error, childOut *lockedBuffer) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
 		select {
-		case <-readStarted:
+		case <-childDone:
+			t.Fatalf("child exited before %s: %v\n%s", path, *childErr, childOut.String())
 		default:
-			close(readStarted)
 		}
-		<-releaseFirst
+		time.Sleep(5 * time.Millisecond)
 	}
+	t.Fatalf("timed out waiting for %s", path)
+}
 
-	firstDone := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		firstDone <- env.do(t, "PUT", "/api/settings", `{"integrations":{"ttyd":true}}`, nil)
-	}()
-	select {
-	case <-readStarted:
-	case <-time.After(10 * time.Second):
-		t.Fatal("go request never held the lock")
-	}
+func doSettingsPut(handler http.Handler, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, request(http.MethodPut, "/api/settings", body))
+	return rec
+}
 
-	_, file, _, _ := runtime.Caller(0)
-	repoRoot := filepath.Dir(filepath.Dir(filepath.Dir(file)))
-	scratchRoot := filepath.Join(repoRoot, ".local", "scratch")
-	if err := os.MkdirAll(scratchRoot, 0o755); err != nil {
-		t.Fatal(err)
+func TestSettingsPutSerializesCrossProcess(t *testing.T) {
+	root := t.TempDir()
+	jaxosHome := filepath.Join(root, "jaxos")
+	userHome := filepath.Join(root, "home")
+	signalDir := filepath.Join(root, "signals")
+	for _, dir := range []string{jaxosHome, userHome, signalDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	scratch, err := os.MkdirTemp(scratchRoot, "settings-crossproc-")
+	dbPath := filepath.Join(jaxosHome, "jaxos.db")
+	fileHandle, err := db.OpenFile(context.Background(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	child := `import { writeFileSync } from "node:fs";
-import Database from "better-sqlite3";
-import { it } from "vitest";
-import { PUT } from "@/app/api/settings/route";
-import { getDb } from "@/server/db";
+	writeSettingsFile(t, jaxosHome, `{"integrations":{"agents":{"claude":false,"codex":false,"opencode":false,"agy":false}}}`)
 
-it("races the Go settings writer across processes via real Next.js PUT handler", async () => {
-  const home = process.env.JAXOS_HOME!;
-  const signal = process.env.CHILD_SIGNAL_DIR!;
-  const probe = new Database(home + "/jaxos.db");
-  probe.pragma("busy_timeout = 50");
-  let busy = false;
-  try {
-    probe.exec("BEGIN IMMEDIATE");
-    probe.exec("ROLLBACK");
-  } catch (error) {
-    busy = (error as { code?: string }).code === "SQLITE_BUSY";
-  }
-  probe.close();
-  if (!busy) throw new Error("expected SQLITE_BUSY while Go holds the lock");
-  writeFileSync(signal + "/contended", "1");
-  try {
-    const req = new Request("http://127.0.0.1:3100/api/settings", {
-      method: "PUT",
-      headers: { "content-type": "application/json", origin: "http://127.0.0.1:3100" },
-      body: JSON.stringify({ integrations: { subscriptions: { claude: true } } }),
-    });
-    const res = await PUT(req);
-    const body = await res.json() as { ok?: boolean; data?: { integrations?: { ttyd?: boolean; subscriptions?: { claude?: boolean } } }; error?: string };
-    if (body.ok !== true || body.data?.integrations?.ttyd !== true || body.data?.integrations?.subscriptions?.claude !== true) {
-      throw new Error("unexpected PUT response: " + JSON.stringify(body));
-    }
-    writeFileSync(signal + "/done", "1");
-  } finally {
-    try { getDb().close(); } catch { /* ignore */ }
-  }
-});
-`
-	if err := os.WriteFile(filepath.Join(scratch, "child.test.ts"), []byte(child), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rel, err := filepath.Rel(repoRoot, scratch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("pnpm", "exec", "vitest", "run", "--dir", rel)
-	cmd.Dir = repoRoot
-	var childEnv []string
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "JAXOS_HOME=") || strings.HasPrefix(kv, "CHILD_SIGNAL_DIR=") {
-			continue
+	ctx, cancel := context.WithCancel(context.Background())
+	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+
+	childOut := &lockedBuffer{}
+	var cmd *exec.Cmd
+	var childErr error
+	var childStarted bool
+	childDone := make(chan struct{})
+
+	var firstRec *httptest.ResponseRecorder
+	var firstStarted bool
+	firstDone := make(chan struct{})
+
+	t.Cleanup(func() {
+		release()
+		cancel()
+		if childStarted {
+			select {
+			case <-childDone:
+			default:
+				_ = cmd.Process.Kill()
+			}
+			<-childDone
 		}
-		childEnv = append(childEnv, kv)
-	}
-	cmd.Env = append(childEnv, "HOME="+env.userHome, "JAXOS_HOME="+env.jaxosHome, "CHILD_SIGNAL_DIR="+scratch)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+		if firstStarted {
+			<-firstDone
+		}
+		_ = fileHandle.Close()
+	})
+
+	cmd = exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSettingsPutCrossProcessChild$")
+	cmd.Env = append(os.Environ(),
+		"JAXOS_TEST_SETTINGS_CHILD=1",
+		"JAXOS_TEST_SETTINGS_JAXOS_HOME="+jaxosHome,
+		"JAXOS_TEST_SETTINGS_USER_HOME="+userHome,
+		"JAXOS_TEST_SETTINGS_DB="+dbPath,
+		"JAXOS_TEST_SETTINGS_SIGNAL_DIR="+signalDir,
+	)
+	cmd.Stdout = childOut
+	cmd.Stderr = childOut
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(scratch, "contended")); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			t.Fatalf("child never reported contention: %s", output.String())
-		}
-		time.Sleep(20 * time.Millisecond)
+	childStarted = true
+	go func() {
+		childErr = cmd.Wait()
+		close(childDone)
+	}()
+
+	waitSignalOrChildExit(t, filepath.Join(signalDir, "ready"), 10*time.Second, childDone, &childErr, childOut)
+
+	parentSrv := New(Options{
+		DB:        fileHandle,
+		JaxosHome: jaxosHome,
+		UserHome:  userHome,
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Now:       time.Now,
+	})
+	parentSrv.settingsAfterReadHook = func() {
+		writeSignalFile(t, filepath.Join(signalDir, "parent_locked"))
+		<-releaseFirst
 	}
-	// Give the child time to enter its real PUT and block on the held lock.
-	time.Sleep(300 * time.Millisecond)
-	close(releaseFirst)
+	firstStarted = true
+	go func() {
+		firstRec = doSettingsPut(parentSrv.Handler(), `{"integrations":{"ttyd":true}}`)
+		close(firstDone)
+	}()
+	waitSignalOrChildExit(t, filepath.Join(signalDir, "parent_locked"), 10*time.Second, childDone, &childErr, childOut)
+
+	waitSignalOrChildExit(t, filepath.Join(signalDir, "child_default_entering"), 10*time.Second, childDone, &childErr, childOut)
+	select {
+	case <-childDone:
+		t.Fatalf("child exited during lock hold: %v\n%s", childErr, childOut.String())
+	case <-time.After(250 * time.Millisecond):
+	}
+	release()
 
 	select {
-	case rec := <-firstDone:
-		if body := decodeBody(t, rec); body["ok"] != true {
-			t.Fatalf("go response = %v", body)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("go request timed out")
+	case <-firstDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("parent PUT 1 timed out")
 	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("child failed: %v\n%s", err, output.String())
+	if body := decodeBody(t, firstRec); body["ok"] != true {
+		t.Fatalf("parent PUT 1 = %v", body)
 	}
-	if _, err := os.Stat(filepath.Join(scratch, "done")); err != nil {
-		t.Fatalf("child never completed its write: %s", output.String())
+	writeSignalFile(t, filepath.Join(signalDir, "parent_committed"))
+
+	select {
+	case <-childDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("child did not finish")
 	}
-	stored, err := core.ReadGeneralSettings(env.jaxosHome, env.userHome)
+	if childErr != nil {
+		t.Fatalf("child failed: %v\n%s", childErr, childOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(signalDir, "done")); err != nil {
+		t.Fatalf("child never completed its write: %s", childOut.String())
+	}
+	stored, err := core.ReadGeneralSettings(jaxosHome, userHome)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !stored.Integrations.Ttyd {
-		t.Fatalf("go edit lost: %+v", stored.Integrations)
+		t.Fatalf("parent edit lost: %+v", stored.Integrations)
 	}
 	if stored.Integrations.Subscriptions == nil || !stored.Integrations.Subscriptions.Claude {
-		t.Fatalf("ts edit lost: %+v", stored.Integrations.Subscriptions)
+		t.Fatalf("child edit lost: %+v", stored.Integrations.Subscriptions)
 	}
 	var auditRows int
 	if err := fileHandle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
@@ -630,4 +673,99 @@ it("races the Go settings writer across processes via real Next.js PUT handler",
 	if auditRows != 2 {
 		t.Fatalf("audit rows = %d", auditRows)
 	}
+}
+
+func TestSettingsPutCrossProcessChild(t *testing.T) {
+	if os.Getenv("JAXOS_TEST_SETTINGS_CHILD") != "1" {
+		t.Skip("helper subprocess for TestSettingsPutSerializesCrossProcess")
+	}
+	jaxosHome := os.Getenv("JAXOS_TEST_SETTINGS_JAXOS_HOME")
+	userHome := os.Getenv("JAXOS_TEST_SETTINGS_USER_HOME")
+	dbPath := os.Getenv("JAXOS_TEST_SETTINGS_DB")
+	signalDir := os.Getenv("JAXOS_TEST_SETTINGS_SIGNAL_DIR")
+	if jaxosHome == "" || userHome == "" || dbPath == "" || signalDir == "" {
+		t.Fatal("missing child environment")
+	}
+	ctx := context.Background()
+	shortDB, err := db.OpenFileWithBusyTimeout(ctx, dbPath, 150*time.Millisecond)
+	if err != nil {
+		t.Fatalf("open short db: %v", err)
+	}
+	defer func() { _ = shortDB.Close() }()
+	normalDB, err := db.OpenFile(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("open normal db: %v", err)
+	}
+	defer func() { _ = normalDB.Close() }()
+
+	var busyTimeout int
+	if err := normalDB.Writer().WriteTx(ctx, func(tx *db.Tx) error {
+		return tx.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeout)
+	}); err != nil {
+		t.Fatalf("read busy_timeout: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Fatalf("busy_timeout = %d, want 5000", busyTimeout)
+	}
+	writeSignalFile(t, filepath.Join(signalDir, "ready"))
+	waitSignalForTest(t, filepath.Join(signalDir, "parent_locked"), 10*time.Second)
+
+	shortSrv := New(Options{
+		DB:        shortDB,
+		JaxosHome: jaxosHome,
+		UserHome:  userHome,
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Now:       time.Now,
+	})
+	var capturedErr error
+	shortSrv.settingsUpdateErrHook = func(err error) { capturedErr = err }
+	rec := doSettingsPut(shortSrv.Handler(), `{"integrations":{"subscriptions":{"claude":true}}}`)
+	body := decodeBody(t, rec)
+	if body["ok"] != false || body["error"] != "settings-audit-unavailable" {
+		t.Fatalf("short-timeout PUT = %v", body)
+	}
+	var sqliteErr *sqlite.Error
+	if !errors.As(capturedErr, &sqliteErr) || sqliteErr.Code()&0xff != 5 {
+		t.Fatalf("captured error = %v, want SQLITE_BUSY", capturedErr)
+	}
+
+	normalSrv := New(Options{
+		DB:        normalDB,
+		JaxosHome: jaxosHome,
+		UserHome:  userHome,
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Now:       time.Now,
+	})
+	normalDB.Writer().BeforeBeginImmediate = func() {
+		writeSignalFile(t, filepath.Join(signalDir, "child_default_entering"))
+	}
+	var sawTtyd bool
+	normalSrv.settingsAfterReadHook = func() {
+		settings, err := core.ReadGeneralSettings(jaxosHome, userHome)
+		if err == nil {
+			sawTtyd = settings.Integrations.Ttyd
+		}
+	}
+	rec = doSettingsPut(normalSrv.Handler(), `{"integrations":{"subscriptions":{"claude":true}}}`)
+	body = decodeBody(t, rec)
+	if body["ok"] != true {
+		t.Fatalf("default-timeout PUT = %v", body)
+	}
+	data, ok := body["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("PUT data = %v", body)
+	}
+	integrations, ok := data["integrations"].(map[string]any)
+	if !ok || integrations["ttyd"] != true {
+		t.Fatalf("PUT integrations = %v", data["integrations"])
+	}
+	subscriptions, ok := integrations["subscriptions"].(map[string]any)
+	if !ok || subscriptions["claude"] != true {
+		t.Fatalf("PUT subscriptions = %v", integrations["subscriptions"])
+	}
+	if !sawTtyd {
+		t.Fatal("PUT 2 did not observe the parent's committed ttyd edit")
+	}
+	waitSignalForTest(t, filepath.Join(signalDir, "parent_committed"), 10*time.Second)
+	writeSignalFile(t, filepath.Join(signalDir, "done"))
 }

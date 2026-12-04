@@ -34,6 +34,9 @@ func (s *Server) settingsResponse(data core.GeneralSettings) settingsOKResponse 
 func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	data, err := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
 	if err != nil {
+		if s.settingsUpdateErrHook != nil {
+			s.settingsUpdateErrHook(err)
+		}
 		switch {
 		case errors.Is(err, core.ErrSettingsUnreadable):
 			writeErr(w, http.StatusOK, "settings-unreadable")
@@ -108,6 +111,9 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			return core.MergeSettingsPutBody(base, body, s.opts.UserHome)
 		})
 	if err != nil {
+		if s.settingsUpdateErrHook != nil {
+			s.settingsUpdateErrHook(err)
+		}
 		switch {
 		case errors.Is(err, core.ErrSettingsUnreadable):
 			writeErr(w, http.StatusOK, "settings-unreadable")

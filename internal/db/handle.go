@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,8 +38,9 @@ func (t *Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 // DbWriter serializes every write through one connection and an explicit
 // BEGIN IMMEDIATE transaction.
 type DbWriter struct {
-	mu sync.Mutex
-	db *sql.DB
+	mu                   sync.Mutex
+	db                   *sql.DB
+	BeforeBeginImmediate func()
 }
 
 func (w *DbWriter) WriteTx(ctx context.Context, fn func(*Tx) error) error {
@@ -51,6 +53,9 @@ func (w *DbWriter) WriteTx(ctx context.Context, fn func(*Tx) error) error {
 	}
 	defer func() { _ = conn.Close() }()
 
+	if w.BeforeBeginImmediate != nil {
+		w.BeforeBeginImmediate()
+	}
 	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -180,11 +185,19 @@ func openWriter(dsn string) (*DbWriter, error) {
 // OpenFile opens (and migrates) a file-backed database, then opens the
 // readonly reader pool.
 func OpenFile(ctx context.Context, path string) (*DbHandle, error) {
+	return OpenFileWithBusyTimeout(ctx, path, 5*time.Second)
+}
+
+// OpenFileWithBusyTimeout is OpenFile with an explicit SQLite busy timeout on
+// both the writer and the readonly reader pool.
+func OpenFileWithBusyTimeout(ctx context.Context, path string, timeout time.Duration) (*DbHandle, error) {
+	ms := max(timeout.Milliseconds(), 0)
+	busyPragma := fmt.Sprintf("_pragma=busy_timeout(%d)", ms)
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	writer, err := openWriter(fileDSN(absPath, "_pragma=busy_timeout(5000)"))
+	writer, err := openWriter(fileDSN(absPath, busyPragma))
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +209,7 @@ func OpenFile(ctx context.Context, path string) (*DbHandle, error) {
 		_ = writer.db.Close()
 		return nil, err
 	}
-	pool, err := sql.Open("sqlite", fileDSN(absPath, "mode=ro&_pragma=busy_timeout(5000)"))
+	pool, err := sql.Open("sqlite", fileDSN(absPath, "mode=ro&"+busyPragma))
 	if err != nil {
 		_ = writer.db.Close()
 		return nil, err

@@ -84,7 +84,7 @@ func UpdateGeneralSettings(
 		return out, nil
 	}
 	if !fnRan {
-		return core.GeneralSettings{}, ErrSettingsAuditUnavailable
+		return core.GeneralSettings{}, fmt.Errorf("%w: %w", ErrSettingsAuditUnavailable, err)
 	}
 	if errors.Is(err, ErrSettingsAuditUnavailable) || errors.Is(err, ErrSettingsAuditFailed) {
 		return out, err
