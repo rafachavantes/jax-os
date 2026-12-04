@@ -1,0 +1,103 @@
+package executions
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func artifactFixture(t *testing.T) (root, project, runID string) {
+	t.Helper()
+	root = t.TempDir()
+	project = filepath.Join(root, "proj")
+	runID = "111111111111"
+	writeFile(t, filepath.Join(project, ".jax-os", "status.md"), "---\nproject: proj\nstage: build\n---\n\n## Now\nx\n")
+	manifest := `{"run_id":"111111111111","project":"proj","repo":"` + project + `","kind":"build","role":"builder","branch":"feat/x"}`
+	writeFile(t, filepath.Join(project, ".local", "runs", runID, "manifest.json"), manifest)
+	writeFile(t, filepath.Join(project, ".local", "reports", runID+".md"), "report")
+	writeFile(t, filepath.Join(project, ".local", "reports", runID+".tests.txt"), "tests")
+	return root, project, runID
+}
+
+func artifactDeps(root string) ArtifactDeps {
+	return ArtifactDeps{
+		ReposRoot: root,
+		Now:       time.Now,
+		GitProbe:  defaultGitProbe,
+	}
+}
+
+func TestInspectArtifactsManifestAndReports(t *testing.T) {
+	root, _, runID := artifactFixture(t)
+	rows := []struct{ Destination, RunID string }{{"proj", runID}}
+	facts, internal := InspectArtifactsDetailed(context.Background(), rows, artifactDeps(root))
+	if len(facts) != 1 {
+		t.Fatalf("unexpected facts %+v", facts)
+	}
+	fact := facts[0]
+	if fact.Report == nil || fact.Tests == nil || fact.Branch == nil || *fact.Branch != "feat/x" {
+		t.Fatalf("unexpected fact %+v", fact)
+	}
+	if internal[ArtifactKey("proj", runID)].ManifestPath == nil {
+		t.Fatalf("expected manifest path")
+	}
+}
+
+func TestInspectArtifactsRejectsSymlinkedReports(t *testing.T) {
+	root, project, runID := artifactFixture(t)
+	outside := t.TempDir()
+	if err := os.RemoveAll(filepath.Join(project, ".local", "reports")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(project, ".local", "reports")); err != nil {
+		t.Fatal(err)
+	}
+	facts, _ := InspectArtifactsDetailed(context.Background(),
+		[]struct{ Destination, RunID string }{{"proj", runID}}, artifactDeps(root))
+	if facts[0].Report != nil || facts[0].Tests != nil {
+		t.Fatalf("symlinked reports must not link: %+v", facts[0])
+	}
+}
+
+func TestInspectArtifactsManifestMismatch(t *testing.T) {
+	root, project, runID := artifactFixture(t)
+	manifest := `{"run_id":"111111111111","project":"other","repo":"` + project + `","kind":"build","role":"builder"}`
+	writeFile(t, filepath.Join(project, ".local", "runs", runID, "manifest.json"), manifest)
+	facts, internal := InspectArtifactsDetailed(context.Background(),
+		[]struct{ Destination, RunID string }{{"proj", runID}}, artifactDeps(root))
+	found := false
+	for _, warning := range facts[0].Warnings {
+		if warning == "manifest-invalid" {
+			found = true
+		}
+	}
+	if !found || internal[ArtifactKey("proj", runID)].ManifestPath != nil {
+		t.Fatalf("expected manifest-invalid, got %+v", facts[0])
+	}
+}
+
+func TestInspectArtifactsAmbiguousRoot(t *testing.T) {
+	root := t.TempDir()
+	runID := "111111111111"
+	for _, parent := range []string{"a", "b"} {
+		project := filepath.Join(root, parent, "proj")
+		writeFile(t, filepath.Join(project, ".jax-os", "status.md"), "---\nproject: proj\nstage: build\n---\n")
+	}
+	facts, _ := InspectArtifactsDetailed(context.Background(),
+		[]struct{ Destination, RunID string }{{"proj", runID}}, ArtifactDeps{ReposRoot: root, Now: time.Now})
+	if len(facts[0].Warnings) != 1 || facts[0].Warnings[0] != "root-unavailable" {
+		t.Fatalf("expected root-unavailable, got %+v", facts[0])
+	}
+}
