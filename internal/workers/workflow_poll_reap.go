@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -235,16 +236,25 @@ func readManifest(repo, runDir string) map[string]any {
 	return manifest
 }
 
-// streamStageDiagnostic mirrors jaxflow_run's row 1a/1b reaper parser: redact
-// first, then inspect only the last non-empty physical line.
+const childLogTailCap = 256 * 1024
+
+// streamStageDiagnostic mirrors jaxflow_run's row 1a/1b reaper parser using a
+// bounded tail read: redact first, then inspect only the last non-empty line.
 func (w *workflowPoll) streamStageDiagnostic(repo, runDir string) (string, string) {
 	path, ok := safeRegularFile(repo, runDir, "child.log")
 	if !ok {
 		return "worker", "worker interrupted — no cause emitted"
 	}
-	raw, ok := readNoFollow(path)
+	raw, truncated, ok := readTailNoFollow(path, childLogTailCap)
 	if !ok {
 		return "worker", "worker interrupted — no cause emitted"
+	}
+	if truncated {
+		nl := bytes.IndexByte(raw, '\n')
+		if nl < 0 {
+			return "worker", "worker interrupted — no cause emitted"
+		}
+		raw = raw[nl+1:]
 	}
 	text := core.RedactSecrets(string(raw))
 	lastLine := ""
@@ -274,15 +284,13 @@ func streamTerminalError(lastLine string) (map[string]any, bool) {
 }
 
 func flattenDiagnostic(text string) string {
-	var builder strings.Builder
-	for _, r := range text {
+	cleaned := strings.Map(func(r rune) rune {
 		if r < 32 {
-			builder.WriteRune(' ')
-		} else {
-			builder.WriteRune(r)
+			return ' '
 		}
-	}
-	return strings.Join(strings.Fields(builder.String()), " ")
+		return r
+	}, text)
+	return strings.Join(strings.Fields(cleaned), " ")
 }
 
 func runtimeStreamDiagnostic(event map[string]any) string {
@@ -337,7 +345,7 @@ func (w *workflowPoll) builderHeadSHA(ctx context.Context, manifest map[string]a
 	if !sha40Re.MatchString(base) || base == head {
 		return nil
 	}
-	if !w.gitOK(ctx, worktree, "merge-base", "--is-ancestor", base, head) {
+	if _, ok := w.gitOutput(ctx, worktree, "merge-base", "--is-ancestor", base, head); !ok {
 		return nil
 	}
 	return &head
@@ -353,9 +361,4 @@ func (w *workflowPoll) gitOutput(ctx context.Context, dir string, args ...string
 		return "", false
 	}
 	return strings.TrimSpace(result.Stdout), true
-}
-
-func (w *workflowPoll) gitOK(ctx context.Context, dir string, args ...string) bool {
-	_, ok := w.gitOutput(ctx, dir, args...)
-	return ok
 }

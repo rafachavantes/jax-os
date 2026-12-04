@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -137,4 +138,33 @@ func writeAtomicNoFollow(dir, name string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// readTailNoFollow opens path without following symlinks or blocking on FIFOs,
+// verifies it is a regular file via Fstat, and reads at most the final capBytes
+// bytes. truncated is true when the read started past byte 0.
+func readTailNoFollow(path string, capBytes int64) ([]byte, bool, bool) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, false, false
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return nil, false, false
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer func() { _ = file.Close() }()
+	offset := int64(0)
+	if st.Size > capBytes {
+		offset = st.Size - capBytes
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			return nil, false, false
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(file, capBytes))
+	if err != nil {
+		return nil, false, false
+	}
+	return data, offset > 0, true
 }

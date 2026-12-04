@@ -1118,3 +1118,75 @@ func TestWorkflowPollReapCancellationStopsBacklog(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowPollChildLogBoundedTail(t *testing.T) {
+	const secret = "sk-1234567890abcdefghijklmnop"
+
+	t.Run("multi-MB log extracts and redacts final runtime error", func(t *testing.T) {
+		ph := newPollHarness(t)
+		runID := "aaaaaaaaaaaa"
+		dir := ph.runDir(runID)
+		ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+
+		var content strings.Builder
+		paddingLine := "{\"type\":\"text\",\"part\":{\"text\":\"" + strings.Repeat("x", 1024) + "\"}}\n"
+		for content.Len() < 1536*1024 {
+			content.WriteString(paddingLine)
+		}
+		content.WriteString(`{"type":"error","error":{"name":"APIError","data":{"statusCode":401,"message":"bad key ` + secret + `"}}}` + "\n")
+		logPath := filepath.Join(dir, "child.log")
+		ph.writeFile(logPath, content.String())
+
+		tail, truncated, ok := readTailNoFollow(logPath, childLogTailCap)
+		if !ok || !truncated || len(tail) != childLogTailCap {
+			t.Fatalf("readTailNoFollow = (len=%d, truncated=%v, ok=%v)", len(tail), truncated, ok)
+		}
+
+		ph.runStarted(runID, nil)
+		ph.now = ph.now.Add(time.Minute)
+		ph.tick()
+
+		payload := ph.finishedPayload(runID)
+		if payload == nil {
+			t.Fatal("run was not reaped")
+		}
+		diagnostic, _ := payload["diagnostic"].(string)
+		if payload["stage"] != "runtime" || diagnostic != "APIError 401 bad key [REDACTED]" {
+			t.Fatalf("payload = %+v", payload)
+		}
+		if strings.Contains(diagnostic, secret) {
+			t.Fatalf("secret leaked into diagnostic: %q", diagnostic)
+		}
+	})
+
+	t.Run("oversized final line falls back safely", func(t *testing.T) {
+		for _, trailingNL := range []bool{true, false} {
+			ph := newPollHarness(t)
+			runID := "bbbbbbbbbbbb"
+			dir := ph.runDir(runID)
+			ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+
+			oversized := `{"type":"error","error":{"name":"APIError","data":{"statusCode":500,"message":"` +
+				strings.Repeat("a", childLogTailCap+32*1024) + " " + secret + `"}}}`
+			if trailingNL {
+				oversized += "\n"
+			}
+			logPath := filepath.Join(dir, "child.log")
+			ph.writeFile(logPath, "{\"type\":\"text\"}\n"+oversized)
+
+			tail, truncated, ok := readTailNoFollow(logPath, childLogTailCap)
+			if !ok || !truncated || len(tail) > childLogTailCap {
+				t.Fatalf("readTailNoFollow = (len=%d, truncated=%v, ok=%v)", len(tail), truncated, ok)
+			}
+
+			worker := &workflowPoll{opts: ph.opts()}
+			stage, diagnostic := worker.streamStageDiagnostic(ph.repo, dir)
+			if stage != "worker" || diagnostic != "worker interrupted — no cause emitted" {
+				t.Fatalf("trailingNL=%v got (%q, %q)", trailingNL, stage, diagnostic)
+			}
+			if strings.Contains(diagnostic, secret) {
+				t.Fatalf("secret leaked into fallback diagnostic: %q", diagnostic)
+			}
+		}
+	})
+}
