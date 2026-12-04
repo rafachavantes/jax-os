@@ -456,6 +456,104 @@ func TestStalenessPossiblyStuckWaiting(t *testing.T) {
 	}
 }
 
+func TestStalenessCodexExcludesPendingAttentionAndRunInFlight(t *testing.T) {
+	threadID := "0191f0aa-dddd-7000-8000-0000000000cd"
+	snap := &core.CodexSnapshot{
+		Ok:      true,
+		Threads: []core.CodexThread{{ThreadID: threadID, Status: "idle"}},
+	}
+	insertOldCodexStop := func(t *testing.T, h *DbHandle) {
+		t.Helper()
+		err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
+			_, err := tx.ExecContext(testCtx(),
+				`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, harness_session)
+				 VALUES (?, ?, 'lead', 'turn-stopped', 'deterministic', 'codex-stop', ?, 'local', ?)`,
+				FormatTS(baseNow.Add(-3*time.Hour)), testProject,
+				`{"capsule_status":"unknown","capsule_rule":"abandoned"}`, threadID)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("pendingAttention suppresses evaluate and insert revalidation", func(t *testing.T) {
+		h := openMemory(t)
+		setAfkAllForward(t, h)
+		insertOldCodexStop(t, h)
+
+		// Baseline candidate before permission attention arrives.
+		baseRes, err := EvaluateStaleness(testCtx(), h.Writer(), baseNow, nil, nil, snap, true, true, true)
+		if err != nil || len(baseRes.Candidates) != 1 || baseRes.Candidates[0].Reason != "no-signal" {
+			t.Fatalf("baseline = %#v err=%v", baseRes, err)
+		}
+
+		// Record codex-permission attention with no later turn-started.
+		err = h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
+			_, err := tx.ExecContext(testCtx(),
+				`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, harness_session)
+				 VALUES (?, ?, 'lead', 'attention-needed', 'deterministic', 'codex-permission', '{"reason":"approval"}', 'local', ?)`,
+				FormatTS(baseNow.Add(-3*time.Hour+time.Second)), testProject, threadID)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := EvaluateStaleness(testCtx(), h.Writer(), baseNow, nil, nil, snap, true, true, true)
+		if err != nil || len(res.Candidates) != 0 {
+			t.Fatalf("expected 0 candidates with pendingAttention, got %#v err=%v", res, err)
+		}
+		inserted, err := MaybeInsertStalenessAlert(testCtx(), h.Writer(), baseRes.Candidates[0], baseNow, true, true)
+		if err != nil || inserted {
+			t.Fatalf("revalidation should suppress alert: inserted=%v err=%v", inserted, err)
+		}
+	})
+
+	t.Run("runInFlight suppresses evaluate and insert revalidation until run-finished", func(t *testing.T) {
+		h := openMemory(t)
+		setAfkAllForward(t, h)
+		insertOldCodexStop(t, h)
+
+		baseRes, err := EvaluateStaleness(testCtx(), h.Writer(), baseNow, nil, nil, snap, true, true, true)
+		if err != nil || len(baseRes.Candidates) != 1 || baseRes.Candidates[0].Reason != "no-signal" {
+			t.Fatalf("baseline = %#v err=%v", baseRes, err)
+		}
+
+		runStarted := runEvent("bbbbbbbbbbbb", "run-started", map[string]any{"caller": "codex"})
+		runStarted.HarnessSession = strPtr(threadID)
+		if _, err := InsertWorkflowEvent(testCtx(), h.Writer(), runStarted, true, true, baseNow); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := EvaluateStaleness(testCtx(), h.Writer(), baseNow, nil, nil, snap, true, true, true)
+		if err != nil || len(res.Candidates) != 0 {
+			t.Fatalf("expected 0 candidates with runInFlight, got %#v err=%v", res, err)
+		}
+		inserted, err := MaybeInsertStalenessAlert(testCtx(), h.Writer(), baseRes.Candidates[0], baseNow, true, true)
+		if err != nil || inserted {
+			t.Fatalf("revalidation should suppress alert: inserted=%v err=%v", inserted, err)
+		}
+
+		fin := runEvent("bbbbbbbbbbbb", "run-finished", map[string]any{
+			"phase": "p", "exit_code": 0, "contract_status": "ok", "report_path": "/r",
+			"summary": "ok", "head_sha": nil, "result": "success",
+		})
+		if _, err := InsertWorkflowEvent(testCtx(), h.Writer(), fin, true, true, baseNow); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err = EvaluateStaleness(testCtx(), h.Writer(), baseNow, nil, nil, snap, true, true, true)
+		if err != nil || len(res.Candidates) != 1 {
+			t.Fatalf("expected 1 candidate after run-finished, got %#v err=%v", res, err)
+		}
+		inserted, err = MaybeInsertStalenessAlert(testCtx(), h.Writer(), res.Candidates[0], baseNow, true, true)
+		if err != nil || !inserted {
+			t.Fatalf("expected alert after run-finished: inserted=%v err=%v", inserted, err)
+		}
+	})
+}
+
 func TestReadSessionNames(t *testing.T) {
 	home := t.TempDir()
 	write := func(rel, content string) {

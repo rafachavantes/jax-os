@@ -151,6 +151,13 @@ func EvaluateStaleness(ctx context.Context, writer *DbWriter, now time.Time, liv
 				if !ok || thread.Status != "idle" {
 					continue
 				}
+				pendingAttention, runInFlight, err := codexCurrentCorrelationTx(ctx, tx, row.Project, row.Session)
+				if err != nil {
+					return err
+				}
+				if pendingAttention || runInFlight {
+					continue
+				}
 				var tsID int64
 				var tsRaw string
 				var payloadRaw sql.NullString
@@ -217,6 +224,13 @@ func maybeInsertStalenessAlertTx(ctx context.Context, tx *Tx, c StalenessCandida
 		return false, err
 	}
 	if c.Transport == "codex" {
+		pendingAttention, runInFlight, err := codexCurrentCorrelationTx(ctx, tx, c.Project, c.ThreadID)
+		if err != nil {
+			return false, err
+		}
+		if pendingAttention || runInFlight {
+			return false, nil
+		}
 		if c.Reason == "no-signal" {
 			var stillLast int64
 			err := tx.QueryRowContext(ctx,
@@ -311,6 +325,34 @@ func maybeInsertStalenessAlertTx(ctx context.Context, tx *Tx, c StalenessCandida
 		Role: c.Role, Project: c.Project, Payload: c.Payload, Pane: &pane, TmuxIncarnation: &incarnation,
 	}, webhookEnabled, classifierEnabled, now)
 	return err == nil, err
+}
+
+func codexCurrentCorrelationTx(ctx context.Context, tx *Tx, project, threadID string) (pendingAttention, runInFlight bool, err error) {
+	var found int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1 FROM workflow_events a
+		 WHERE a.project = ? AND a.harness_session = ? AND a.type = 'attention-needed' AND a.emitter = 'codex-permission'
+		   AND NOT EXISTS (
+		     SELECT 1 FROM workflow_events t
+		     WHERE t.project = ? AND t.harness_session = ? AND t.type = 'turn-started' AND t.id > a.id)
+		 LIMIT 1`, project, threadID, project, threadID).Scan(&found)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, false, err
+	}
+	pendingAttention = err == nil
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1 FROM workflow_events s
+		 WHERE s.project = ? AND s.type = 'run-started' AND s.harness_session = ?
+		   AND json_extract(s.payload, '$.caller') = 'codex'
+		   AND NOT EXISTS (
+		     SELECT 1 FROM workflow_events f WHERE f.type = 'run-finished' AND f.run_id = s.run_id)
+		 LIMIT 1`, project, threadID).Scan(&found)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, false, err
+	}
+	runInFlight = err == nil
+	return pendingAttention, runInFlight, nil
 }
 
 func hasStalenessAlertTx(ctx context.Context, tx *Tx, where, value, reason string, referenceID int64) (bool, error) {
