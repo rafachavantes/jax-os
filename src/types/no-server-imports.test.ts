@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const SRC_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-const SCANNED_DIRS = ["components", "lib", "api", "spa", "app"];
+const SCANNED_DIRS = ["components", "lib", "api", "spa", "app", "features"];
 
 function isExcludedPath(relPath: string): boolean {
   return /\.test\.tsx?$/.test(relPath) || relPath.startsWith("app/api/") || relPath === "app/layout.tsx";
