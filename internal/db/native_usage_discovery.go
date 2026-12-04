@@ -629,16 +629,19 @@ func parseCursorState(raw []byte) OpenCodeCursorState {
 func GetOpenCodeCursor(ctx context.Context, reader *DbReader) (OpenCodeCursorState, error) {
 	cursor := freshOpenCodeCursor()
 	err := reader.query(ctx, func(conn *sql.Conn) error {
-		var progress string
+		var progress sql.NullString
 		err := conn.QueryRowContext(ctx,
-			"SELECT progress FROM native_usage_sources WHERE source = 'opencode'").Scan(&progress)
+			"SELECT COALESCE(progress, '') FROM native_usage_sources WHERE source = 'opencode'").Scan(&progress)
 		if err == sql.ErrNoRows {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		cursor = parseCursorState([]byte(progress))
+		if !progress.Valid || progress.String == "" {
+			return nil
+		}
+		cursor = parseCursorState([]byte(progress.String))
 		return nil
 	})
 	return cursor, err

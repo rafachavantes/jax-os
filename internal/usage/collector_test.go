@@ -443,3 +443,40 @@ func TestDiscoveryAdvancesPast64EntriesDirectory(t *testing.T) {
 		t.Fatalf("tokens = %d want %d", snapshot.TotalTokens, wantTokens)
 	}
 }
+
+func TestOpenCodeRecoversFromNullProgress(t *testing.T) {
+	env := newUsageTestEnv(t)
+	opencodeEnabled := false
+	env.collector.opts.Settings = func() (core.GeneralSettings, error) {
+		settings := core.DefaultSettings("/home/test")
+		settings.Integrations.Agents = core.AgentIntegrations{Claude: false, Codex: false, Opencode: opencodeEnabled, Agy: false}
+		return settings, nil
+	}
+	if err := env.collector.RunPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	status := findStatus(t, env.handle, "opencode")
+	if status == nil || status.State != "disabled" {
+		t.Fatalf("initial status = %+v", status)
+	}
+
+	// Re-enable OpenCode with a valid DB; the persisted row still has NULL progress.
+	createOpenCodeDB(t, env.roots.OpenCodeDB, true)
+	opencodeEnabled = true
+	env.advance(61)
+	if err := env.collector.RunPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	status = findStatus(t, env.handle, "opencode")
+	if status == nil || status.State != "available" || len(status.Warnings) != 0 {
+		t.Fatalf("recovered status = %+v", status)
+	}
+	snapshot, err := db.QueryTokensUsage(context.Background(), env.handle.Reader(), db.UsageQueryParams{Range: 30}, env.now.Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// OpenCode v1 153 + v2 19 = 172.
+	if snapshot.TotalTokens != 172 {
+		t.Fatalf("tokens = %d want 172", snapshot.TotalTokens)
+	}
+}

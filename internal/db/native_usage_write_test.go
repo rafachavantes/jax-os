@@ -319,6 +319,30 @@ func TestOpenCodeCursorFailClosed(t *testing.T) {
 	}
 }
 
+func TestOpenCodeCursorNullAndEmptyProgress(t *testing.T) {
+	handle := openMemory(t)
+	if err := SetNativeSourceStatus(usageCtx(), handle.Writer(), SourceCoverage{
+		Source: "opencode", State: "disabled", Warnings: []string{},
+	}, 1); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := GetOpenCodeCursor(usageCtx(), handle.Reader())
+	if err != nil || cursor != (OpenCodeCursorState{V: 1}) {
+		t.Fatalf("null progress cursor = %+v err = %v", cursor, err)
+	}
+	if err := handle.Writer().WriteTx(usageCtx(), func(tx *Tx) error {
+		_, err := tx.ExecContext(usageCtx(),
+			"UPDATE native_usage_sources SET progress = '' WHERE source = 'opencode'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err = GetOpenCodeCursor(usageCtx(), handle.Reader())
+	if err != nil || cursor != (OpenCodeCursorState{V: 1}) {
+		t.Fatalf("empty progress cursor = %+v err = %v", cursor, err)
+	}
+}
+
 func TestRecomputeCanonicalizesOpenCodeV2OverV1(t *testing.T) {
 	handle := openMemory(t)
 	for _, item := range []NativeUsageItem{
