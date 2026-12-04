@@ -777,7 +777,15 @@ func TestDispatchFallsBackToLookPathWhenExecutableInvalid(t *testing.T) {
 			h := newDispatchHarness(t)
 			badPath, badErr := tc.path(t, h.root)
 			h.e.Executable = func() (string, error) { return badPath, badErr }
-			fallback := writeDispatchExecutable(t, filepath.Join(h.root, "path-bin", "jaxos"))
+			fallback := filepath.Join(h.root, "path-bin", "jaxos")
+			capturePath := filepath.Join(h.root, "fallback-invoked.txt")
+			if err := os.MkdirAll(filepath.Dir(fallback), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n%%s\\n%%s\\n%%s\\n' \"$JAXFLOW_ONESHOT\" \"$1\" \"$2\" \"$3\" > %s\n", shellQuote(capturePath))
+			if err := os.WriteFile(fallback, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			h.e.LookPath = func(name string) (string, error) {
 				if name != "jaxos" {
 					t.Fatalf("lookPath name = %q", name)
@@ -793,6 +801,20 @@ func TestDispatchFallsBackToLookPathWhenExecutableInvalid(t *testing.T) {
 			command := calls[len(calls)-1]
 			if !strings.Contains(command, shellQuote(fallback)+" flow --run-worker ") {
 				t.Fatalf("dispatch command = %q", command)
+			}
+			execCmd := exec.Command("sh", "-c", command)
+			execCmd.Dir = h.repo
+			if out, err := execCmd.CombinedOutput(); err != nil {
+				t.Fatalf("execute fallback worker command %q: %v\n%s", command, err, out)
+			}
+			captured, err := os.ReadFile(capturePath)
+			if err != nil {
+				t.Fatalf("read fallback capture: %v", err)
+			}
+			wantManifest := filepath.Join(manifestDir(h.repo, "aaaaaaaaaaaa"), "manifest.json")
+			wantCapture := strings.Join([]string{"1", "flow", "--run-worker", wantManifest}, "\n") + "\n"
+			if string(captured) != wantCapture {
+				t.Fatalf("fallback invocation = %q, want %q", string(captured), wantCapture)
 			}
 		})
 	}

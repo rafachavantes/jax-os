@@ -167,7 +167,8 @@ func TestResolveJaxosExecutableRejectsInvalidExplicitWithoutFallback(t *testing.
 
 func TestResolveJaxosExecutableFallsThroughExecutableFn(t *testing.T) {
 	root := t.TempDir()
-	valid := writeCandidate(t, filepath.Join(root, "fallback", "jaxos"), 0o755)
+	errExe := writeCandidate(t, filepath.Join(root, "errored", "jaxos"), 0o755)
+	fallbackExe := writeCandidate(t, filepath.Join(root, "fallback", "jaxos"), 0o755)
 
 	cases := []struct {
 		name string
@@ -175,7 +176,7 @@ func TestResolveJaxosExecutableFallsThroughExecutableFn(t *testing.T) {
 		err  error
 		skip bool
 	}{
-		{"non-empty-path-with-error", valid, os.ErrNotExist, false},
+		{"non-empty-path-with-error", errExe, os.ErrNotExist, false},
 		{"empty-path", "", nil, false},
 		{"missing", filepath.Join(root, "missing"), nil, false},
 		{"directory", root, nil, false},
@@ -189,12 +190,12 @@ func TestResolveJaxosExecutableFallsThroughExecutableFn(t *testing.T) {
 			if tc.skip {
 				t.Skip("root bypasses execute-permission checks")
 			}
-			got, err := ResolveJaxosExecutable("", fixedExecutableFn(tc.path, tc.err), fixedLookPathFn(valid, nil))
+			got, err := ResolveJaxosExecutable("", fixedExecutableFn(tc.path, tc.err), fixedLookPathFn(fallbackExe, nil))
 			if err != nil {
 				t.Fatalf("resolve: %v", err)
 			}
-			if got != valid {
-				t.Fatalf("got %q, want LookPath fallback %q", got, valid)
+			if got != fallbackExe {
+				t.Fatalf("got %q, want LookPath fallback %q", got, fallbackExe)
 			}
 		})
 	}
@@ -226,26 +227,32 @@ func TestResolveJaxosExecutableWhitespaceConfiguredFallsThrough(t *testing.T) {
 
 func TestResolveJaxosExecutableRejectsInvalidLookPath(t *testing.T) {
 	root := t.TempDir()
+	dotDir := filepath.Join(root, "dotwd")
+	writeCandidate(t, filepath.Join(dotDir, "jaxos"), 0o755)
 	notExecutable := writeCandidate(t, filepath.Join(root, "jaxos-600"), 0o600)
 	groupOnly := writeCandidate(t, filepath.Join(root, "jaxos-055"), 0o055)
 	reserved := writeCandidate(t, filepath.Join(root, "jax-init"), 0o755)
 	cases := []struct {
-		name string
-		path string
-		err  error
-		skip bool
+		name  string
+		path  string
+		err   error
+		chdir string
+		skip  bool
 	}{
-		{"dot-relative-err", "./jaxos", exec.ErrDot, false},
-		{"empty", "", nil, false},
-		{"missing", filepath.Join(root, "missing"), nil, false},
-		{"not-executable", notExecutable, nil, false},
-		{"group-only-execute", groupOnly, nil, os.Geteuid() == 0},
-		{"reserved", reserved, nil, false},
+		{"dot-relative-err", "./jaxos", exec.ErrDot, dotDir, false},
+		{"empty", "", nil, "", false},
+		{"missing", filepath.Join(root, "missing"), nil, "", false},
+		{"not-executable", notExecutable, nil, "", false},
+		{"group-only-execute", groupOnly, nil, "", os.Geteuid() == 0},
+		{"reserved", reserved, nil, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.skip {
 				t.Skip("root bypasses execute-permission checks")
+			}
+			if tc.chdir != "" {
+				t.Chdir(tc.chdir)
 			}
 			if _, err := ResolveJaxosExecutable("", fixedExecutableFn("", exec.ErrNotFound), fixedLookPathFn(tc.path, tc.err)); err == nil {
 				t.Fatalf("expected error for lookPath %q", tc.path)

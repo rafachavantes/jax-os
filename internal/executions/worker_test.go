@@ -316,6 +316,14 @@ func TestMatchWrapperLayouts(t *testing.T) {
 		})
 	}
 
+	initAlias := filepath.Join(filepath.Dir(launcher), "jax-init")
+	if err := os.Symlink(launcher, initAlias); err != nil {
+		t.Fatal(err)
+	}
+	hookAlias := filepath.Join(filepath.Dir(launcher), "jaxflow-hook")
+	if err := os.Symlink(launcher, hookAlias); err != nil {
+		t.Fatal(err)
+	}
 	otherExe := filepath.Join(filepath.Dir(launcher), "other")
 	writeFile(t, otherExe, "#!/bin/sh\n")
 	if err := os.Chmod(otherExe, 0o755); err != nil {
@@ -329,8 +337,10 @@ func TestMatchWrapperLayouts(t *testing.T) {
 	}{
 		{"jaxos without flow", []string{launcher, "--run-worker", manifest}, launcher, repo},
 		{"jaxflow with flow", []string{alias, "flow", "--run-worker", manifest}, launcher, repo},
-		{"reserved init", []string{filepath.Join(filepath.Dir(launcher), "jax-init"), "--run-worker", manifest}, launcher, repo},
-		{"reserved hook", []string{filepath.Join(filepath.Dir(launcher), "jaxflow-hook"), "flow", "--run-worker", manifest}, launcher, repo},
+		{"reserved init 3-arg", []string{initAlias, "--run-worker", manifest}, launcher, repo},
+		{"reserved init 4-arg", []string{initAlias, "flow", "--run-worker", manifest}, launcher, repo},
+		{"reserved hook 3-arg", []string{hookAlias, "--run-worker", manifest}, launcher, repo},
+		{"reserved hook 4-arg", []string{hookAlias, "flow", "--run-worker", manifest}, launcher, repo},
 		{"wrong manifest", []string{launcher, "flow", "--run-worker", filepath.Join(filepath.Dir(manifest), "other.json")}, launcher, repo},
 		{"wrong cwd", []string{launcher, "flow", "--run-worker", manifest}, launcher, filepath.Dir(repo)},
 		{"mismatched proc exe", []string{launcher, "flow", "--run-worker", manifest}, otherExe, repo},

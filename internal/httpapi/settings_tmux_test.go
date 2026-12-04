@@ -96,6 +96,9 @@ func TestSettingsGetExplicitEmptySecretWins(t *testing.T) {
 
 func TestSettingsGetMalformedHasNoSiblings(t *testing.T) {
 	env := newTestEnv(t, nil)
+	env.srv.settingsUpdateErrHook = func(err error) {
+		t.Fatalf("settingsUpdateErrHook must not fire on GET: %v", err)
+	}
 	writeSettingsFile(t, env.jaxosHome, "{")
 	body := decodeBody(t, env.do(t, "GET", "/api/settings", "", nil))
 	if body["ok"] != false || body["error"] != "settings-malformed" || len(body) != 2 {
@@ -614,16 +617,41 @@ func TestSettingsPutSerializesCrossProcess(t *testing.T) {
 		LookupEnv: func(string) (string, bool) { return "", false },
 		Now:       time.Now,
 	})
+	var firstHookErr error
 	parentSrv.settingsAfterReadHook = func() {
-		writeSignalFile(t, filepath.Join(signalDir, "parent_locked"))
+		if err := os.WriteFile(filepath.Join(signalDir, "parent_locked"), []byte("1"), 0o600); err != nil {
+			firstHookErr = err
+			release()
+			return
+		}
 		<-releaseFirst
 	}
 	firstStarted = true
 	go func() {
+		defer close(firstDone)
 		firstRec = doSettingsPut(parentSrv.Handler(), `{"integrations":{"ttyd":true}}`)
-		close(firstDone)
 	}()
-	waitSignalOrChildExit(t, filepath.Join(signalDir, "parent_locked"), 10*time.Second, childDone, &childErr, childOut)
+	parentLockedPath := filepath.Join(signalDir, "parent_locked")
+	lockDeadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(parentLockedPath); err == nil {
+			break
+		}
+		select {
+		case <-firstDone:
+			if firstHookErr != nil {
+				t.Fatalf("write signal %s: %v", parentLockedPath, firstHookErr)
+			}
+			t.Fatal("parent PUT 1 exited before writing parent_locked")
+		case <-childDone:
+			t.Fatalf("child exited before %s: %v\n%s", parentLockedPath, childErr, childOut.String())
+		default:
+		}
+		if time.Now().After(lockDeadline) {
+			t.Fatalf("timed out waiting for %s", parentLockedPath)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	waitSignalOrChildExit(t, filepath.Join(signalDir, "child_default_entering"), 10*time.Second, childDone, &childErr, childOut)
 	select {
@@ -637,6 +665,9 @@ func TestSettingsPutSerializesCrossProcess(t *testing.T) {
 	case <-firstDone:
 	case <-time.After(10 * time.Second):
 		t.Fatal("parent PUT 1 timed out")
+	}
+	if firstHookErr != nil {
+		t.Fatalf("write signal %s: %v", parentLockedPath, firstHookErr)
 	}
 	if body := decodeBody(t, firstRec); body["ok"] != true {
 		t.Fatalf("parent PUT 1 = %v", body)
