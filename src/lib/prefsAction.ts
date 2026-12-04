@@ -22,6 +22,7 @@ type PrefsState = {
   inFlight: number;
   confirmed: Map<string, ConfirmedEntry>;
   pending: Map<string, PendingPatch[]>;
+  dirQueues: Map<string, Promise<unknown>>;
 };
 
 const states = new WeakMap<QueryClient, PrefsState>();
@@ -29,10 +30,24 @@ const states = new WeakMap<QueryClient, PrefsState>();
 function stateOf(queryClient: QueryClient): PrefsState {
   let state = states.get(queryClient);
   if (!state) {
-    state = { gen: 0, seq: 0, inFlight: 0, confirmed: new Map(), pending: new Map() };
+    state = { gen: 0, seq: 0, inFlight: 0, confirmed: new Map(), pending: new Map(), dirQueues: new Map() };
     states.set(queryClient, state);
   }
   return state;
+}
+
+// Serializes POST execution per project dir so Request 2 never starts on the
+// wire until Request 1 settles, while optimistic UI updates stay immediate.
+function enqueueDirPost<T>(queryClient: QueryClient, dir: string, task: () => Promise<T>): Promise<T> {
+  const state = stateOf(queryClient);
+  const prev = state.dirQueues.get(dir);
+  const next = prev ? prev.then(task, task) : task();
+  const tail = next.then(
+    () => { if (state.dirQueues.get(dir) === tail) state.dirQueues.delete(dir); },
+    () => { if (state.dirQueues.get(dir) === tail) state.dirQueues.delete(dir); },
+  );
+  state.dirQueues.set(dir, tail);
+  return next;
 }
 
 // Mirrors setProjectPrefs' own patch semantics (src/server/db/workflows.ts) so the
@@ -157,6 +172,13 @@ export function reconcileHubEnvelope(
     if (confirmed.commitGen > fetchGen) {
       if (confirmed.entry === undefined) delete prefs[dir];
       else prefs[dir] = confirmed.entry;
+    } else if (state.pending.has(dir)) {
+      // Keep the confirmed baseline alive while writes for this dir are still
+      // pending, refreshing it from the newer poll so a later rollback restores
+      // the true server baseline instead of leaving the optimistic value stuck.
+      state.confirmed.set(dir, { entry: env.data.prefs[dir], commitGen: fetchGen });
+    } else {
+      state.confirmed.delete(dir);
     }
   }
   for (const [dir, patches] of state.pending) {
@@ -165,9 +187,6 @@ export function reconcileHubEnvelope(
     const entry = applyPatches(confirmed ? confirmed.entry : prefs[dir], patches);
     if (entry === undefined) delete prefs[dir];
     else prefs[dir] = entry;
-  }
-  for (const [dir, confirmed] of state.confirmed) {
-    if (confirmed.commitGen <= fetchGen) state.confirmed.delete(dir);
   }
   return { ok: true, data: { ...env.data, prefs } };
 }
@@ -191,7 +210,7 @@ export function prefsMutationOptions(
 ): UseMutationOptions<ProjectPrefs, Error, PrefsPatch, PrefsMutationContext> {
   return {
     mutationKey: [...PREFS_MUTATION_KEY, dir],
-    mutationFn: (patch) => postPrefs(dir, patch, post),
+    mutationFn: (patch) => enqueueDirPost(queryClient, dir, () => postPrefs(dir, patch, post)),
     onMutate: (patch) => beginPrefsMutation(queryClient, dir, patch),
     onSuccess: (entry, _patch, context) => {
       if (context) commitPrefsMutation(queryClient, context, entry);
@@ -223,7 +242,7 @@ export async function postPrefsPatch(
 ): Promise<Envelope<ProjectPrefs>> {
   const context = await beginPrefsMutation(queryClient, dir, patch);
   try {
-    const entry = await postPrefs(dir, patch, post);
+    const entry = await enqueueDirPost(queryClient, dir, () => postPrefs(dir, patch, post));
     commitPrefsMutation(queryClient, context, entry);
     return { ok: true, data: entry };
   } catch (error) {

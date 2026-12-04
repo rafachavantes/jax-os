@@ -21,18 +21,20 @@ function listSourceFiles(root: string): string[] {
 }
 
 // Matches `from "@/server/..."`, `from "../server/..."` and any deeper relative
-// `.../server/...` import. Type-only imports are covered too: the boundary is the same.
-const SERVER_IMPORT_RE = /from\s+["'][^"']*server\//;
+// `.../server/...` import across single or multiple lines. Type-only imports are
+// covered too: the boundary is the same.
+const SERVER_IMPORT_RE = /from\s+["'](?:@|\.{1,2}(?:\/\.\.)*)\/server\//g;
 
 export function findServerImports(root: string): string[] {
   const violations: string[] = [];
   for (const rel of listSourceFiles(root)) {
     const content = readFileSync(`${root}/${rel}`, "utf-8");
-    content.split("\n").forEach((line, i) => {
-      if (SERVER_IMPORT_RE.test(line)) violations.push(`${rel}:${i + 1}`);
-    });
+    for (const match of content.matchAll(SERVER_IMPORT_RE)) {
+      const line = content.slice(0, match.index).split("\n").length;
+      violations.push(`${rel}:${line}`);
+    }
   }
-  return violations;
+  return violations.sort();
 }
 
 describe("frontend has zero @/server type imports", () => {
@@ -40,13 +42,17 @@ describe("frontend has zero @/server type imports", () => {
     expect(findServerImports(SRC_ROOT)).toEqual([]);
   });
 
-  it("the scanner catches an @/server import in a synthetic fixture", () => {
+  it("the scanner catches single-line and multiline @/server and relative server imports in synthetic fixtures (F10)", () => {
     const dir = mkdtempSync(join(tmpdir(), "no-server-imports-fixture-"));
     try {
       mkdirSync(join(dir, "lib"), { recursive: true });
       writeFileSync(join(dir, "lib", "leaky.ts"), 'import type { Project } from "@/server/collectors/projects";\n');
+      writeFileSync(
+        join(dir, "lib", "multiline.ts"),
+        'import type {\n  Project,\n}\nfrom\n  "@/server/collectors/projects";\nimport type { Hub }\nfrom\n  "../../server/db/workflows";\n',
+      );
       writeFileSync(join(dir, "lib", "clean.ts"), 'import type { Project } from "@/types/mission";\n');
-      expect(findServerImports(dir)).toEqual(["lib/leaky.ts:1"]);
+      expect(findServerImports(dir)).toEqual(["lib/leaky.ts:1", "lib/multiline.ts:4", "lib/multiline.ts:7"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -136,6 +136,49 @@ describe("fetchAfkSettings", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("throws on structured {ok:false} poll failure so TanStack retains cached optimistic fields and merges settlement cleanly (F5)", async () => {
+    const client = seededClient({ enabled: false, forwardTypes: [] });
+    const enabledPost = deferred();
+    const mut = observer(client, () => enabledPost.promise);
+
+    const pendingWrite = mut.mutate({ enabled: true });
+    await vi.waitFor(() => expect(cached(client)).toEqual({ enabled: true, forwardTypes: [] }));
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: false, error: "unavailable" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const queryObs = new QueryObserver(client, {
+      queryKey: AFK_QUERY_KEY,
+      queryFn: ({ signal }) => fetchAfkSettings(client, signal),
+      retry: false,
+    });
+    const unsub = queryObs.subscribe(() => {});
+    try {
+      await queryObs.refetch();
+      expect(queryObs.getCurrentResult().isError).toBe(true);
+      expect(queryObs.getCurrentResult().error?.message).toBe("unavailable");
+      // Cached optimistic fields stay intact instead of being replaced with {ok:false}
+      expect(cached(client)).toEqual({ enabled: true, forwardTypes: [] });
+
+      // Now settle the deferred write (stub fetch to succeed for any post-settle invalidation)
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, data: { enabled: true, forwardTypes: ["question"] } }),
+      });
+      enabledPost.resolve({ ok: true, data: { enabled: true, forwardTypes: ["question"] } });
+      await pendingWrite;
+      expect(cached(client)?.enabled).toBe(true);
+    } finally {
+      unsub();
+      client.clear();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("general settings query options (no 10s polling)", () => {

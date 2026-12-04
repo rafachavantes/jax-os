@@ -9,6 +9,7 @@ import {
   apiUrl,
   getApiBaseUrl,
   normalizeApiBaseUrl,
+  resetApiBaseUrl,
   setApiBaseUrl,
 } from "./client";
 
@@ -19,7 +20,7 @@ function jsonResponse(body: unknown, ok = true, status = ok ? 200 : 500) {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  setApiBaseUrl("");
+  resetApiBaseUrl();
 });
 
 describe("normalizeApiBaseUrl", () => {
@@ -50,26 +51,43 @@ describe("normalizeApiBaseUrl", () => {
     expect(getApiBaseUrl()).toBe("http://127.0.0.1:3101");
   });
 
-  it("prefers an explicitly set value over the window preload", () => {
+  it("prefers an explicitly set value over the window preload, including explicit empty-string same-origin override (F4)", () => {
     vi.stubGlobal("window", { __JAXOS_API_BASE__: "http://127.0.0.1:9999" });
     setApiBaseUrl("http://127.0.0.1:3101");
+    expect(getApiBaseUrl()).toBe("http://127.0.0.1:3101");
+
+    vi.stubGlobal("window", { __JAXOS_API_BASE__: "http://127.0.0.1:3101" });
+    setApiBaseUrl("");
+    expect(getApiBaseUrl()).toBe("");
+    expect(apiUrl("/api/health")).toBe("/api/health");
+
+    resetApiBaseUrl();
+    expect(getApiBaseUrl()).toBe("http://127.0.0.1:3101");
+
+    setApiBaseUrl("");
+    expect(getApiBaseUrl()).toBe("");
+    setApiBaseUrl(undefined);
     expect(getApiBaseUrl()).toBe("http://127.0.0.1:3101");
   });
 });
 
 describe("apiUrl", () => {
-  it("prefixes paths with the active baseUrl", () => {
+  it("prefixes paths with the active baseUrl and reconstructs from validated pathname/search/hash", () => {
     setApiBaseUrl("");
-    expect(apiUrl("/api/x")).toBe("/api/x");
+    expect(apiUrl("/api/x?a=1#h")).toBe("/api/x?a=1#h");
     setApiBaseUrl("http://127.0.0.1:3101");
-    expect(apiUrl("/api/x")).toBe("http://127.0.0.1:3101/api/x");
+    expect(apiUrl("/api/x?a=1#h")).toBe("http://127.0.0.1:3101/api/x?a=1#h");
   });
 
-  it("rejects protocol-relative, external, dot-segment and backslash authority tricks", () => {
+  it("rejects authority-bearing, protocol-relative, external, dot-segment and backslash tricks in both modes (F3)", () => {
     for (const base of ["", "http://127.0.0.1:3101"]) {
       setApiBaseUrl(base);
+      expect(() => apiUrl("//jaxos.invalid/api/x")).toThrow(TypeError);
+      expect(() => apiUrl("http://jaxos.invalid/api/x")).toThrow(TypeError);
+      expect(() => apiUrl("/\\evil.com/api/x")).toThrow(TypeError);
+      expect(() => apiUrl("/\\jaxos.invalid/api/x")).toThrow(TypeError);
+      expect(() => apiUrl("/\t/jaxos.invalid/api/x")).toThrow(TypeError);
       expect(() => apiUrl("//evil/api")).toThrow(TypeError);
-      expect(() => apiUrl("/\\evil.com/api")).toThrow(TypeError);
       expect(() => apiUrl("/api/../etc/passwd")).toThrow(TypeError);
       expect(() => apiUrl("/api/foo/../../bar")).toThrow(TypeError);
       expect(() => apiUrl("api/no-slash")).toThrow(TypeError);

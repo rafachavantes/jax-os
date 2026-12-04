@@ -37,15 +37,22 @@ export function normalizeApiBaseUrl(raw: unknown): string {
   return url.origin;
 }
 
-let explicitBaseUrl: string | null = null;
+let explicitBaseUrl: string | undefined = undefined;
 
-export function setApiBaseUrl(url: string): void {
-  const normalized = normalizeApiBaseUrl(url);
-  explicitBaseUrl = normalized === "" ? null : normalized;
+export function setApiBaseUrl(url: string | undefined): void {
+  if (url === undefined) {
+    explicitBaseUrl = undefined;
+    return;
+  }
+  explicitBaseUrl = normalizeApiBaseUrl(url);
+}
+
+export function resetApiBaseUrl(): void {
+  explicitBaseUrl = undefined;
 }
 
 export function getApiBaseUrl(): string {
-  if (explicitBaseUrl !== null) return explicitBaseUrl;
+  if (explicitBaseUrl !== undefined) return explicitBaseUrl;
   if (typeof window !== "undefined" && "__JAXOS_API_BASE__" in window) {
     try {
       return normalizeApiBaseUrl(window.__JAXOS_API_BASE__);
@@ -58,9 +65,13 @@ export function getApiBaseUrl(): string {
 
 // Validates a relative /api/... path against a throwaway origin, then prefixes
 // the active baseUrl. Rejects protocol-relative/external URLs, backslash
-// authority tricks and dot-segment escapes.
+// authority tricks, control characters and dot-segment escapes, and reconstructs
+// the output from the validated pathname/search/hash.
 export function apiUrl(path: string): string {
   if (typeof path !== "string" || !path.startsWith("/")) throw new TypeError("api path must start with /");
+  if (path.startsWith("//") || path.startsWith("/\\") || /[\u0000-\u001f\u007f]/.test(path)) {
+    throw new TypeError("api path must not contain authority or control characters");
+  }
   let resolved: URL;
   try {
     resolved = new URL(path, PLACEHOLDER_ORIGIN);
@@ -71,7 +82,7 @@ export function apiUrl(path: string): string {
   if (resolved.pathname !== "/api" && !resolved.pathname.startsWith("/api/")) {
     throw new TypeError("api path must stay under /api");
   }
-  return `${getApiBaseUrl()}${path}`;
+  return `${getApiBaseUrl()}${resolved.pathname}${resolved.search}${resolved.hash}`;
 }
 
 export function apiFetch(path: string, init?: RequestInit, fetchImpl?: typeof fetch): Promise<Response> {

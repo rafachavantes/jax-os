@@ -150,10 +150,10 @@ export function beginAfkFetch(queryClient: QueryClient): number {
 export async function fetchAfkSettings(
   queryClient: QueryClient,
   signal?: AbortSignal,
-): Promise<Envelope<AfkSettings>> {
+): Promise<{ ok: true; data: AfkSettings }> {
   const fetchGen = beginAfkFetch(queryClient);
   const env = await apiGetJson<Envelope<AfkSettings>>("/api/workflow/afk", { signal });
-  if (!env.ok) return env;
+  if (!env.ok) throw new Error(env.error || "afk-unavailable");
   return { ok: true, data: reconcileAfkFetch(queryClient, fetchGen, env.data) };
 }
 

@@ -200,4 +200,118 @@ describe("prefsAction reconciliation (Wave 4B Task 3)", () => {
     await Promise.all([pa, pb]);
     expect(invalidate).toHaveBeenCalledTimes(1);
   });
+
+  it("serializes same-project writes so Request 2 never fires until Request 1 settles and 2nd write wins (F1)", async () => {
+    const client = new QueryClient();
+    client.setQueryData(HUB_QUERY_KEY, hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+    const first = deferredProjectPrefs();
+    const second = deferredProjectPrefs();
+    const postedOrder: unknown[] = [];
+    const post = vi.fn((_url: string, body: unknown) => {
+      postedOrder.push(body);
+      return postedOrder.length === 1 ? first.promise : second.promise;
+    });
+
+    const p1 = observer(client, "p1", post).mutate({ pinned: true });
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(1));
+
+    // Queue 2nd write to same dir while 1st write's network call is still paused
+    const p2 = observer(client, "p1", post).mutate({ pinned: false });
+    await vi.waitFor(() => {
+      // Optimistic UI immediately reflects the latest user intent (pinned: false)
+      const env = client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY);
+      expect(env?.ok && env.data.prefs.p1.pinned).toBe(false);
+    });
+    // Flush microtasks and prove Request 2 has NOT started while Request 1 is paused
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postedOrder).toHaveLength(1);
+
+    // Settle Request 1 -> only now should Request 2 fire
+    first.resolve({ ok: true, data: { pinned: true, hiddenAt: null } });
+    await p1;
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(2));
+    expect(postedOrder).toEqual([
+      { project: "p1", pinned: true },
+      { project: "p1", pinned: false },
+    ]);
+    // Optimistic UI still shows the 2nd write while Request 2 is in flight
+    expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
+      .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+
+    second.resolve({ ok: true, data: { pinned: false, hiddenAt: null } });
+    await p2;
+    expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
+      .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+  });
+
+  it("also serializes same-project writes through postPrefsPatch (F1)", async () => {
+    const client = new QueryClient();
+    client.setQueryData(HUB_QUERY_KEY, hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+    const first = deferredProjectPrefs();
+    const second = deferredProjectPrefs();
+    const postedOrder: unknown[] = [];
+    const post = vi.fn((_url: string, body: unknown) => {
+      postedOrder.push(body);
+      return postedOrder.length === 1 ? first.promise : second.promise;
+    });
+
+    const p1 = postPrefsPatch(client, "p1", { pinned: true }, post);
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(1));
+
+    const p2 = postPrefsPatch(client, "p1", { pinned: false }, post);
+    await vi.waitFor(() => {
+      const env = client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY);
+      expect(env?.ok && env.data.prefs.p1.pinned).toBe(false);
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postedOrder).toHaveLength(1);
+
+    first.resolve({ ok: true, data: { pinned: true, hiddenAt: null } });
+    await p1;
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(2));
+
+    second.resolve({ ok: true, data: { pinned: false, hiddenAt: null } });
+    await p2;
+    expect(postedOrder).toEqual([
+      { project: "p1", pinned: true },
+      { project: "p1", pinned: false },
+    ]);
+    expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
+      .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+  });
+
+  it("retains confirmed baseline across a normal hub poll while a write is pending so rollback works on failure (F2)", async () => {
+    const client = new QueryClient();
+    const baseline = { pinned: false, hiddenAt: null };
+    client.setQueryData(HUB_QUERY_KEY, hubFixture({ p1: baseline }));
+
+    const pendingWrite = deferredProjectPrefs();
+    const writePromise = observer(client, "p1", () => pendingWrite.promise)
+      .mutate({ pinned: true })
+      .catch(() => undefined);
+
+    await vi.waitFor(() => {
+      const env = client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY);
+      expect(env?.ok && env.data.prefs.p1.pinned).toBe(true);
+    });
+
+    // Normal hub poll starts AFTER beginPrefsMutation (fetchGen > commitGen=0)
+    const fetchGen = beginHubFetch(client);
+    const pollBaseline = { pinned: false, hiddenAt: "2026-03-01T00:00:00.000Z" };
+    const reconciled = reconcileHubEnvelope(
+      client,
+      fetchGen,
+      hubFixture({ p1: pollBaseline }) as Extract<Envelope<HubEnvelopeData>, { ok: true }>,
+    );
+    client.setQueryData(HUB_QUERY_KEY, reconciled);
+    // While pending, optimistic pinned:true stays overlaid on top of the updated poll baseline
+    expect(reconciled.data.prefs.p1).toEqual({ pinned: true, hiddenAt: "2026-03-01T00:00:00.000Z" });
+
+    // Now the pending write fails: must roll back cleanly to the confirmed poll baseline!
+    pendingWrite.resolve({ ok: false, error: "server-error" });
+    await writePromise;
+    expect(client.getQueryData(HUB_QUERY_KEY)).toEqual(hubFixture({ p1: pollBaseline }));
+  });
 });
