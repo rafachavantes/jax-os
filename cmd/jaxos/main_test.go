@@ -150,7 +150,39 @@ func TestAliasDispatchAndSubcommands(t *testing.T) {
 		t.Fatalf("unknown subcommand exit = %d", code)
 	}
 	if code, _, _ := runBinary(t, filepath.Join(dir, "jaxflow"), env, ""); code != 2 {
-		t.Fatalf("jaxflow placeholder exit = %d", code)
+		t.Fatalf("jaxflow with no command exit = %d", code)
+	}
+}
+
+func TestFlowAliasAndSubcommandWithoutPython(t *testing.T) {
+	bin := ensureBinary(t)
+	dir := t.TempDir()
+	flowLink := filepath.Join(dir, "jaxflow")
+	if err := os.Symlink(bin, flowLink); err != nil {
+		t.Fatal(err)
+	}
+	env := replaceEnv(baseEnv(), "PATH", restrictedPATH(t))
+	env = replaceEnv(env, "JAXOS_HOME", t.TempDir())
+	env = replaceEnv(env, "JAXOS_API_URL", "http://127.0.0.1:1")
+
+	code, stdout, stderr := runBinary(t, flowLink, env, "", "doctor")
+	if code != 1 {
+		t.Fatalf("jaxflow doctor exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "checks passed") || strings.Contains(stdout, "python3") {
+		t.Fatalf("doctor stdout = %s", stdout)
+	}
+	code, stdout, _ = runBinary(t, bin, env, "", "flow", "doctor")
+	if code != 1 || !strings.Contains(stdout, "checks passed") {
+		t.Fatalf("jaxos flow doctor = %d %q", code, stdout)
+	}
+	code, _, stderr = runBinary(t, flowLink, env, "", "mission", "show")
+	if code != 2 || !strings.Contains(stderr, "mission-hub-unreachable") {
+		t.Fatalf("mission show = %d %q", code, stderr)
+	}
+	code, _, stderr = runBinary(t, bin, env, "", "flow", "mission", "show")
+	if code != 2 || !strings.Contains(stderr, "mission-hub-unreachable") {
+		t.Fatalf("jaxos flow mission show = %d %q", code, stderr)
 	}
 }
 
