@@ -314,4 +314,74 @@ describe("prefsAction reconciliation (Wave 4B Task 3)", () => {
     await writePromise;
     expect(client.getQueryData(HUB_QUERY_KEY)).toEqual(hubFixture({ p1: pollBaseline }));
   });
+
+  it("reserves FIFO slot synchronously at submission across mixed entry points so a write blocked in cancelQueries is never overtaken (F1)", async () => {
+    const client = new QueryClient();
+    client.setQueryData(HUB_QUERY_KEY, hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+
+    let releaseCancel1!: () => void;
+    let cancelCalls = 0;
+    const originalCancel = client.cancelQueries.bind(client);
+    vi.spyOn(client, "cancelQueries").mockImplementation((...args) => {
+      cancelCalls += 1;
+      void originalCancel(...args);
+      if (cancelCalls === 1) {
+        return new Promise<void>((resolve) => { releaseCancel1 = resolve; });
+      }
+      return Promise.resolve();
+    });
+
+    const first = deferredProjectPrefs();
+    const second = deferredProjectPrefs();
+    const postedOrder: unknown[] = [];
+    let serverState: ProjectPrefs = { pinned: false, hiddenAt: null };
+    const post = vi.fn((_url: string, body: unknown) => {
+      postedOrder.push(body);
+      const patch = body as { pinned?: boolean };
+      if (patch.pinned !== undefined) {
+        serverState = { ...serverState, pinned: patch.pinned };
+      }
+      return postedOrder.length === 1 ? first.promise : second.promise;
+    });
+
+    // Write 1 enters via prefsMutationOptions (MutationObserver) and pauses inside cancelQueries
+    const p1 = observer(client, "p1", post).mutate({ pinned: true });
+    // While Write 1 is STILL blocked in cancelQueries, Write 2 enters via postPrefsPatch
+    const p2 = postPrefsPatch(client, "p1", { pinned: false }, post);
+
+    // Flush microtasks: Write 2's cancelQueries already resolved, yet it MUST wait behind Write 1
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postedOrder).toHaveLength(0);
+
+    // Unblock Write 1's cancelQueries -> Write 1's POST must fire FIRST
+    releaseCancel1();
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(1));
+    expect(postedOrder[0]).toEqual({ project: "p1", pinned: true });
+
+    // Write 2 must STILL wait until Write 1 settles on the wire and in cache
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postedOrder).toHaveLength(1);
+    // Optimistic cache keeps Write 2's newer intent (pinned: false)
+    expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
+      .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+
+    // Settle Write 1 -> Write 2's POST fires SECOND
+    first.resolve({ ok: true, data: { pinned: true, hiddenAt: null } });
+    await p1;
+    await vi.waitFor(() => expect(postedOrder).toHaveLength(2));
+    expect(postedOrder).toEqual([
+      { project: "p1", pinned: true },
+      { project: "p1", pinned: false },
+    ]);
+
+    second.resolve({ ok: true, data: { pinned: false, hiddenAt: null } });
+    await p2;
+    // Write 2's value wins on BOTH the server and the hub cache
+    expect(serverState).toEqual({ pinned: false, hiddenAt: null });
+    expect(client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY))
+      .toEqual(hubFixture({ p1: { pinned: false, hiddenAt: null } }));
+  });
 });

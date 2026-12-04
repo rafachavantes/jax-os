@@ -34,28 +34,162 @@ function lineAt(source: string, index: number): number {
   return source.slice(0, index).split("\n").length;
 }
 
+// Finds the matching closing `}` or `)` for the delimiter at `openIndex`,
+// skipping string literals and template literals (including nested `${...}`).
+function findBalancedEnd(source: string, openIndex: number, openChar: "{" | "(", closeChar: "}" | ")"): number {
+  let targetDepth = 0;
+  let braceDepth = 0;
+  const templateBraceDepths: number[] = [];
+
+  const scanTemplateTail = (start: number): number => {
+    let j = start;
+    while (j < source.length) {
+      if (source[j] === "\\") { j += 2; continue; }
+      if (source[j] === "`") return j + 1;
+      if (source[j] === "$" && source[j + 1] === "{") {
+        templateBraceDepths.push(braceDepth);
+        braceDepth += 1;
+        if (openChar === "{") targetDepth += 1;
+        return j + 2;
+      }
+      j += 1;
+    }
+    return j;
+  };
+
+  let i = openIndex;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\"" || ch === "'") {
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") { i += 2; continue; }
+        if (source[i] === ch) { i += 1; break; }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      i = scanTemplateTail(i + 1);
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+      if (openChar === "{") targetDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth -= 1;
+      if (openChar === "{") {
+        targetDepth -= 1;
+        if (targetDepth === 0) return i;
+      }
+      if (templateBraceDepths.length > 0 && braceDepth === templateBraceDepths[templateBraceDepths.length - 1]) {
+        templateBraceDepths.pop();
+        i = scanTemplateTail(i + 1);
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === openChar) targetDepth += 1;
+    else if (ch === closeChar) {
+      targetDepth -= 1;
+      if (targetDepth === 0) return i;
+    }
+    i += 1;
+  }
+  return source.length - 1;
+}
+
+// Returns true if `expr` contains any string or template literal starting with
+// `/api/` that is NOT wrapped inside an `apiUrl(...)` call within `expr`.
+function hasUnwrappedApiLiteral(expr: string): boolean {
+  const apiUrlRanges: Array<[number, number]> = [];
+  for (const match of expr.matchAll(/(?<![A-Za-z0-9_$])apiUrl\s*\(/g)) {
+    const openIdx = match.index + match[0].length - 1;
+    const closeIdx = findBalancedEnd(expr, openIdx, "(", ")");
+    apiUrlRanges.push([openIdx, closeIdx]);
+  }
+  const insideApiUrl = (idx: number) => apiUrlRanges.some(([start, end]) => idx > start && idx < end);
+
+  const templateBraceDepths: number[] = [];
+  let braceDepth = 0;
+
+  const scanTemplateTail = (start: number): number => {
+    let j = start;
+    while (j < expr.length) {
+      if (expr[j] === "\\") { j += 2; continue; }
+      if (expr[j] === "`") return j + 1;
+      if (expr[j] === "$" && expr[j + 1] === "{") {
+        templateBraceDepths.push(braceDepth);
+        braceDepth += 1;
+        return j + 2;
+      }
+      j += 1;
+    }
+    return j;
+  };
+
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (ch === "\"" || ch === "'") {
+      if (expr.slice(i + 1, i + 6) === "/api/" && !insideApiUrl(i)) return true;
+      i += 1;
+      while (i < expr.length) {
+        if (expr[i] === "\\") { i += 2; continue; }
+        if (expr[i] === ch) { i += 1; break; }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      if (expr.slice(i + 1, i + 6) === "/api/" && !insideApiUrl(i)) return true;
+      i = scanTemplateTail(i + 1);
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth -= 1;
+      if (templateBraceDepths.length > 0 && braceDepth === templateBraceDepths[templateBraceDepths.length - 1]) {
+        templateBraceDepths.pop();
+        i = scanTemplateTail(i + 1);
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
 // A bare call, never apiFetch(/refetch(/prefetch(/useMutation( — the identifier
 // must not be preceded by another identifier character.
 const RAW_FETCH_RE = /(?<![A-Za-z0-9_$])fetch(?:Impl)?\s*\(/g;
 // Quoted JSX/HTML attributes: src="/api/..." or href='/api/...'
 const QUOTED_ATTR_RE = /(?<![A-Za-z0-9_$])(?:src|href)\s*=\s*["']\/api\//g;
-// JSX expression attributes: src={`/api/...`} or href={"/api/..."} (not wrapped in apiUrl)
-const JSX_EXPR_ATTR_RE = /(?<![A-Za-z0-9_$])(?:src|href)\s*=\s*\{\s*(?!apiUrl\s*\()["'`]\/api\//g;
+// JSX expression attributes: inspect full balanced `{ ... }` for any unwrapped /api/ literal
+const JSX_EXPR_ATTR_OPEN_RE = /(?<![A-Za-z0-9_$])(?:src|href)\s*=\s*\{/g;
 // Variable assignments to rawSrc / downloadHref (single or multiline, not wrapped in apiUrl)
 const VAR_SINK_RE = /\b(?:rawSrc|downloadHref)\s*=\s*(?!apiUrl\s*\()["'`]\/api\//g;
-// Navigation / browser API sinks (single or multiline, not wrapped in apiUrl)
+// Navigation / browser API sinks
 const NAV_ASSIGN_RE = /\b(?:window\.)?location(?:\.href)?\s*=\s*(?!apiUrl\s*\()["'`]\/api\//g;
-const NAV_CALL_RE = /\b(?:(?:window\.)?location\.(?:assign|replace)|window\.open|new\s+EventSource|(?:navigator\.)?sendBeacon)\s*\(\s*(?!apiUrl\s*\()["'`]\/api\//g;
+const NAV_CALL_OPEN_RE = /\b(?:(?:window\.)?location\.(?:assign|replace)|window\.open|new\s+EventSource|(?:navigator\.)?sendBeacon)\s*\(/g;
 // Direct media/download URL literals anywhere outside apiUrl(...)
 const MEDIA_LITERAL_RE = /["'`]\/api\/files\/(?:raw|download)/g;
 
 const FULL_SOURCE_PATTERNS = [
   RAW_FETCH_RE,
   QUOTED_ATTR_RE,
-  JSX_EXPR_ATTR_RE,
   VAR_SINK_RE,
   NAV_ASSIGN_RE,
-  NAV_CALL_RE,
 ];
 
 export function findRawNetworkCalls(root: string): string[] {
@@ -67,6 +201,20 @@ export function findRawNetworkCalls(root: string): string[] {
 
     for (const pattern of FULL_SOURCE_PATTERNS) {
       for (const match of cleaned.matchAll(pattern)) {
+        lines.add(lineAt(cleaned, match.index));
+      }
+    }
+    for (const match of cleaned.matchAll(JSX_EXPR_ATTR_OPEN_RE)) {
+      const openIdx = match.index + match[0].length - 1;
+      const closeIdx = findBalancedEnd(cleaned, openIdx, "{", "}");
+      if (hasUnwrappedApiLiteral(cleaned.slice(openIdx + 1, closeIdx))) {
+        lines.add(lineAt(cleaned, match.index));
+      }
+    }
+    for (const match of cleaned.matchAll(NAV_CALL_OPEN_RE)) {
+      const openIdx = match.index + match[0].length - 1;
+      const closeIdx = findBalancedEnd(cleaned, openIdx, "(", ")");
+      if (hasUnwrappedApiLiteral(cleaned.slice(openIdx + 1, closeIdx))) {
         lines.add(lineAt(cleaned, match.index));
       }
     }
@@ -89,7 +237,7 @@ describe("no raw fetch or unwrapped /api/ DOM URL outside src/api", () => {
     expect(findRawNetworkCalls(SRC_ROOT)).toEqual([]);
   });
 
-  it("catches indirect fetch(url), injected fetchImpl(...), JSX attributes, var sinks and multiline navigation calls (F6)", () => {
+  it("catches indirect fetch(url), injected fetchImpl(...), JSX attributes (including ternaries), var sinks and multiline/parenthesized navigation calls (F6/F3)", () => {
     const dir = mkdtempSync(join(tmpdir(), "no-raw-fetch-fixture-"));
     try {
       mkdirSync(join(dir, "lib"), { recursive: true });
@@ -97,8 +245,14 @@ describe("no raw fetch or unwrapped /api/ DOM URL outside src/api", () => {
       writeFileSync(join(dir, "lib", "b-fetchImpl.ts"), "function f(fetchImpl: typeof fetch) {\n  return fetchImpl(\n    \"/api/x\"\n  );\n}\n");
       writeFileSync(join(dir, "lib", "c-vars.tsx"), "const rawSrc = `/api/files/raw?x=1`;\nconst downloadHref =\n  \"/api/export\";\n");
       writeFileSync(join(dir, "lib", "d-jsx-quoted.tsx"), "export const x = <img src=\"/api/files/raw?x=1\" />;\nexport const y = <a href=\"/api/export\">dl</a>;\n");
-      writeFileSync(join(dir, "lib", "e-jsx-expr.tsx"), "export const x = <img src={`/api/files/raw?x=1`} />;\nexport const y = <a href={\n  \"/api/export\"\n}>dl</a>;\n");
-      writeFileSync(join(dir, "lib", "f-nav-multiline.ts"), "window.location.href =\n  \"/api/files/download?x=1\";\nwindow.open(\n  \"/api/export\"\n);\n");
+      writeFileSync(
+        join(dir, "lib", "e-jsx-expr.tsx"),
+        "export const x = <img src={`/api/files/raw?x=1`} />;\nexport const y = <a href={\n  \"/api/export\"\n}>dl</a>;\nexport const z = <a href={enabled ? \"/api/export\" : undefined}>dl</a>;\n",
+      );
+      writeFileSync(
+        join(dir, "lib", "f-nav-multiline.ts"),
+        "window.location.href =\n  \"/api/files/download?x=1\";\nwindow.open(\n  \"/api/export\"\n);\nwindow.open((\"/api/export\"));\n",
+      );
       writeFileSync(join(dir, "lib", "clean.ts"), "import { apiFetch } from \"@/api/client\";\napiFetch(\"/api/x\");\n");
       expect(findRawNetworkCalls(dir)).toEqual([
         "lib/a-fetch.ts:2",
@@ -109,9 +263,11 @@ describe("no raw fetch or unwrapped /api/ DOM URL outside src/api", () => {
         "lib/d-jsx-quoted.tsx:2",
         "lib/e-jsx-expr.tsx:1",
         "lib/e-jsx-expr.tsx:2",
+        "lib/e-jsx-expr.tsx:5",
         "lib/f-nav-multiline.ts:1",
         "lib/f-nav-multiline.ts:2",
         "lib/f-nav-multiline.ts:3",
+        "lib/f-nav-multiline.ts:6",
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -128,7 +284,9 @@ describe("no raw fetch or unwrapped /api/ DOM URL outside src/api", () => {
         "const rawSrc = apiUrl(`/api/files/raw?x=1`);",
         "const downloadHref = apiUrl(\"/api/files/download?x=1\");",
         "window.location.href = apiUrl(\"/api/files/download?x=1\");",
+        "window.open((apiUrl(\"/api/export\")));",
         "export const img = <img src={apiUrl(`/api/files/raw?x=1`)} />;",
+        "export const link = <a href={enabled ? apiUrl(\"/api/export\") : undefined}>dl</a>;",
         "// fetch(\"/api/commented-out\")",
       ].join("\n"));
       expect(findRawNetworkCalls(dir)).toEqual([]);

@@ -39,11 +39,8 @@ export function normalizeApiBaseUrl(raw: unknown): string {
 
 let explicitBaseUrl: string | undefined = undefined;
 
-export function setApiBaseUrl(url: string | undefined): void {
-  if (url === undefined) {
-    explicitBaseUrl = undefined;
-    return;
-  }
+export function setApiBaseUrl(url: string): void {
+  if (typeof url !== "string") throw new TypeError("invalid api base url");
   explicitBaseUrl = normalizeApiBaseUrl(url);
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -14,24 +14,45 @@ function isExcludedPath(relPath: string): boolean {
 
 function listSourceFiles(root: string): string[] {
   return (readdirSync(root, { recursive: true }) as string[])
+    .map((p) => p.replace(/\\/g, "/"))
     .filter((p) => /\.(ts|tsx)$/.test(p))
     .filter((p) => !isExcludedPath(p))
     .filter((p) => SCANNED_DIRS.some((dir) => p.startsWith(`${dir}/`)))
     .filter((p) => statSync(`${root}/${p}`).isFile());
 }
 
-// Matches `from "@/server/..."`, `from "../server/..."` and any deeper relative
-// `.../server/...` import across single or multiple lines. Type-only imports are
-// covered too: the boundary is the same.
-const SERVER_IMPORT_RE = /from\s+["'](?:@|\.{1,2}(?:\/\.\.)*)\/server\//g;
+function stripCommentsPreserveLines(source: string): string {
+  return source.replace(
+    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g,
+    (match, literal, comment) => (literal ? literal : comment.replace(/[^\n]/g, " ")),
+  );
+}
+
+// Extracts every `from "..."` / `from '...'` specifier (single or multiline,
+// value or type-only) so relative traversals like `../lib/../server/...` are
+// normalized against the importing file's directory.
+const FROM_SPECIFIER_RE = /\bfrom\s+["']([^"']+)["']/g;
+
+function resolveImportToSrc(relFile: string, specifier: string): string | null {
+  if (specifier.startsWith("@/")) {
+    return posix.normalize(specifier.slice(2));
+  }
+  if (specifier.startsWith("./") || specifier.startsWith("../")) {
+    return posix.normalize(posix.join(posix.dirname(relFile), specifier));
+  }
+  return null;
+}
 
 export function findServerImports(root: string): string[] {
   const violations: string[] = [];
   for (const rel of listSourceFiles(root)) {
-    const content = readFileSync(`${root}/${rel}`, "utf-8");
-    for (const match of content.matchAll(SERVER_IMPORT_RE)) {
-      const line = content.slice(0, match.index).split("\n").length;
-      violations.push(`${rel}:${line}`);
+    const content = stripCommentsPreserveLines(readFileSync(`${root}/${rel}`, "utf-8"));
+    for (const match of content.matchAll(FROM_SPECIFIER_RE)) {
+      const resolved = resolveImportToSrc(rel, match[1]);
+      if (resolved && (resolved === "server" || resolved.startsWith("server/"))) {
+        const line = content.slice(0, match.index).split("\n").length;
+        violations.push(`${rel}:${line}`);
+      }
     }
   }
   return violations.sort();
@@ -42,17 +63,31 @@ describe("frontend has zero @/server type imports", () => {
     expect(findServerImports(SRC_ROOT)).toEqual([]);
   });
 
-  it("the scanner catches single-line and multiline @/server and relative server imports in synthetic fixtures (F10)", () => {
+  it("the scanner catches single-line, multiline, nested relative and normalized traversal server imports in synthetic fixtures (F10/F6)", () => {
     const dir = mkdtempSync(join(tmpdir(), "no-server-imports-fixture-"));
     try {
-      mkdirSync(join(dir, "lib"), { recursive: true });
+      mkdirSync(join(dir, "lib", "sub"), { recursive: true });
       writeFileSync(join(dir, "lib", "leaky.ts"), 'import type { Project } from "@/server/collectors/projects";\n');
       writeFileSync(
         join(dir, "lib", "multiline.ts"),
-        'import type {\n  Project,\n}\nfrom\n  "@/server/collectors/projects";\nimport type { Hub }\nfrom\n  "../../server/db/workflows";\n',
+        'import type {\n  Project,\n}\nfrom\n  "@/server/collectors/projects";\nimport type { Hub }\nfrom\n  "../server/db/workflows";\n',
+      );
+      writeFileSync(
+        join(dir, "lib", "sub", "deep.ts"),
+        'import type { Hub }\nfrom\n  "../../server/db/workflows";\n',
+      );
+      writeFileSync(
+        join(dir, "lib", "foo.ts"),
+        'import type { Project } from "../lib/../server/collectors/projects";\n',
       );
       writeFileSync(join(dir, "lib", "clean.ts"), 'import type { Project } from "@/types/mission";\n');
-      expect(findServerImports(dir)).toEqual(["lib/leaky.ts:1", "lib/multiline.ts:4", "lib/multiline.ts:7"]);
+      expect(findServerImports(dir)).toEqual([
+        "lib/foo.ts:1",
+        "lib/leaky.ts:1",
+        "lib/multiline.ts:4",
+        "lib/multiline.ts:7",
+        "lib/sub/deep.ts:2",
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

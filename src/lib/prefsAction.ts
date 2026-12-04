@@ -22,10 +22,17 @@ type PrefsState = {
   inFlight: number;
   confirmed: Map<string, ConfirmedEntry>;
   pending: Map<string, PendingPatch[]>;
-  dirQueues: Map<string, Promise<unknown>>;
+  dirQueues: Map<string, Promise<void>>;
+};
+
+export type DirSlot = {
+  seq: number;
+  waitTurn: () => Promise<void>;
+  release: () => void;
 };
 
 const states = new WeakMap<QueryClient, PrefsState>();
+const executionSlots = new WeakMap<object, DirSlot>();
 
 function stateOf(queryClient: QueryClient): PrefsState {
   let state = states.get(queryClient);
@@ -36,18 +43,31 @@ function stateOf(queryClient: QueryClient): PrefsState {
   return state;
 }
 
-// Serializes POST execution per project dir so Request 2 never starts on the
-// wire until Request 1 settles, while optimistic UI updates stay immediate.
-function enqueueDirPost<T>(queryClient: QueryClient, dir: string, task: () => Promise<T>): Promise<T> {
+// Reserves a per-project FIFO slot synchronously at mutation submission (before
+// any await such as cancelQueries) so a later write can never overtake an earlier
+// one on the wire, while optimistic UI updates stay immediate.
+function reserveDirSlot(queryClient: QueryClient, dir: string): DirSlot {
   const state = stateOf(queryClient);
-  const prev = state.dirQueues.get(dir);
-  const next = prev ? prev.then(task, task) : task();
-  const tail = next.then(
-    () => { if (state.dirQueues.get(dir) === tail) state.dirQueues.delete(dir); },
-    () => { if (state.dirQueues.get(dir) === tail) state.dirQueues.delete(dir); },
-  );
+  const seq = ++state.seq;
+  const prev = state.dirQueues.get(dir) ?? Promise.resolve();
+  let releaseFn!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseFn = resolve;
+  });
+  const tail: Promise<void> = prev.then(() => gate).then(() => {
+    if (state.dirQueues.get(dir) === tail) state.dirQueues.delete(dir);
+  });
   state.dirQueues.set(dir, tail);
-  return next;
+  let released = false;
+  return {
+    seq,
+    waitTurn: () => prev,
+    release: () => {
+      if (released) return;
+      released = true;
+      releaseFn();
+    },
+  };
 }
 
 // Mirrors setProjectPrefs' own patch semantics (src/server/db/workflows.ts) so the
@@ -98,28 +118,35 @@ function dropPending(state: PrefsState, dir: string, seq: number): void {
   else state.pending.set(dir, remaining);
 }
 
-export type PrefsMutationContext = { dir: string; seq: number };
+export type PrefsMutationContext = { dir: string; seq: number; slot: DirSlot };
 
 export async function beginPrefsMutation(
   queryClient: QueryClient,
   dir: string,
   patch: PrefsPatch,
+  slot: DirSlot = reserveDirSlot(queryClient, dir),
 ): Promise<PrefsMutationContext> {
   const state = stateOf(queryClient);
   state.inFlight += 1;
-  await queryClient.cancelQueries({ queryKey: HUB_QUERY_KEY });
+  try {
+    await queryClient.cancelQueries({ queryKey: HUB_QUERY_KEY });
+  } catch (error) {
+    state.inFlight = Math.max(0, state.inFlight - 1);
+    slot.release();
+    throw error;
+  }
   // Seed from the confirmed cache state, NEVER from another project's pending
   // optimistic write. commitGen 0 means "known before any in-flight GET".
   if (!state.confirmed.has(dir)) {
     const env = cacheEnvelope(queryClient);
     state.confirmed.set(dir, { entry: env?.ok ? env.data.prefs[dir] : undefined, commitGen: 0 });
   }
-  const seq = ++state.seq;
   const patches = state.pending.get(dir) ?? [];
-  patches.push({ seq, patch });
+  patches.push({ seq: slot.seq, patch });
+  patches.sort((a, b) => a.seq - b.seq);
   state.pending.set(dir, patches);
   writeDir(queryClient, dir);
-  return { dir, seq };
+  return { dir, seq: slot.seq, slot };
 }
 
 export function commitPrefsMutation(
@@ -152,6 +179,7 @@ export function settlePrefsMutation(
   if (state.inFlight === 0 && state.pending.size === 0) {
     void queryClient.invalidateQueries({ queryKey: HUB_QUERY_KEY });
   }
+  context.slot.release();
 }
 
 // Record when a hub GET started so a write committed after it can win over the stale
@@ -210,16 +238,28 @@ export function prefsMutationOptions(
 ): UseMutationOptions<ProjectPrefs, Error, PrefsPatch, PrefsMutationContext> {
   return {
     mutationKey: [...PREFS_MUTATION_KEY, dir],
-    mutationFn: (patch) => enqueueDirPost(queryClient, dir, () => postPrefs(dir, patch, post)),
-    onMutate: (patch) => beginPrefsMutation(queryClient, dir, patch),
+    onMutate: (patch, mutationCtx) => {
+      const slot = reserveDirSlot(queryClient, dir);
+      executionSlots.set(mutationCtx, slot);
+      return beginPrefsMutation(queryClient, dir, patch, slot);
+    },
+    mutationFn: async (patch, mutationCtx) => {
+      const slot = executionSlots.get(mutationCtx) ?? reserveDirSlot(queryClient, dir);
+      executionSlots.set(mutationCtx, slot);
+      await slot.waitTurn();
+      return postPrefs(dir, patch, post);
+    },
     onSuccess: (entry, _patch, context) => {
       if (context) commitPrefsMutation(queryClient, context, entry);
     },
     onError: (_error, _patch, context) => {
       if (context) failPrefsMutation(queryClient, context);
     },
-    onSettled: (_data, _error, _patch, context) => {
+    onSettled: (_data, _error, _patch, context, mutationCtx) => {
       if (context) settlePrefsMutation(queryClient, context);
+      const slot = context?.slot ?? executionSlots.get(mutationCtx);
+      slot?.release();
+      executionSlots.delete(mutationCtx);
     },
   };
 }
@@ -240,9 +280,11 @@ export async function postPrefsPatch(
   patch: PrefsPatch,
   post: PrefsPost = postWorkflowAction,
 ): Promise<Envelope<ProjectPrefs>> {
-  const context = await beginPrefsMutation(queryClient, dir, patch);
+  const slot = reserveDirSlot(queryClient, dir);
+  const context = await beginPrefsMutation(queryClient, dir, patch, slot);
   try {
-    const entry = await enqueueDirPost(queryClient, dir, () => postPrefs(dir, patch, post));
+    await slot.waitTurn();
+    const entry = await postPrefs(dir, patch, post);
     commitPrefsMutation(queryClient, context, entry);
     return { ok: true, data: entry };
   } catch (error) {
@@ -250,5 +292,6 @@ export async function postPrefsPatch(
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   } finally {
     settlePrefsMutation(queryClient, context);
+    slot.release();
   }
 }

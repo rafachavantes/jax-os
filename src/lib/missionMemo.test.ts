@@ -1,8 +1,9 @@
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installTestDom } from "@/spa/testDom";
 import { SETTINGS_QUERY_KEY } from "@/lib/settingsQuery";
+import { missionQueryKey } from "@/lib/useMission";
 
 const spyHarness = vi.hoisted(() => ({
   buildMissionCalls: [] as unknown[][],
@@ -28,6 +29,7 @@ vi.mock("use-intl", () => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(spyHarness.tmuxSearch),
+  usePathname: () => "/",
 }));
 
 vi.mock("next/link", () => ({
@@ -35,12 +37,16 @@ vi.mock("next/link", () => ({
     createElement("a", { href, ...rest }, children as never),
 }));
 
-// Lightweight child stubs so mounted HomeCockpit exercises its REAL hooks,
+// Lightweight child stubs so mounted HomeCockpit / Topbar exercise their REAL hooks,
 // queries, useMemo deps and UI state updates without unrelated child polling.
 vi.mock("@/components/mission/MissionBlock", () => ({ MissionBlock: () => null }));
 vi.mock("@/components/mission/ServerPanel", () => ({ ServerPanel: () => null }));
 vi.mock("@/components/mission/InboxStrip", () => ({ InboxStrip: () => null }));
 vi.mock("@/components/mission/EventTicker", () => ({ EventTicker: () => null }));
+vi.mock("@/components/mission/AfkToggle", () => ({ AfkToggle: () => null }));
+vi.mock("@/components/MobileNav", () => ({ MobileNav: () => null }));
+vi.mock("@/components/LanguageSelector", () => ({ LanguageSelector: () => null }));
+vi.mock("@/components/ThemeToggle", () => ({ ThemeToggle: () => null }));
 vi.mock("@/components/mission/ProjectsColumn", () => ({
   ProjectsColumn: ({
     filter,
@@ -63,6 +69,7 @@ vi.mock("@/components/mission/ProjectsColumn", () => ({
 
 import MissionPage from "@/app/page";
 import TmuxPage from "@/app/tmux/page";
+import { Topbar } from "@/components/Topbar";
 
 function jsonResponse(body: unknown, ok = true, status = ok ? 200 : 500) {
   return { ok, status, json: async () => body } as unknown as Response;
@@ -200,6 +207,64 @@ describe("buildMission memoization (real mounted renders, F8)", () => {
         expect(dom.findByTag("iframe")).toHaveLength(1);
       });
       expect(spyHarness.buildMissionCalls.length).toBe(0);
+    } finally {
+      dom.unmount();
+      client.clear();
+    }
+  });
+
+  it("memoizes buildMission inside mounted Topbar across unrelated rerenders when projects/hub data and dataUpdatedAt are unchanged (F5)", async () => {
+    spyHarness.buildMissionCalls.length = 0;
+    const dom = installTestDom();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000, gcTime: Infinity } },
+    });
+    client.setQueryData(missionQueryKey("projects"), PROJECTS_PAYLOAD);
+    client.setQueryData(missionQueryKey("hub"), HUB_PAYLOAD);
+    client.setQueryData(["tokens", "subscriptions"], { ok: true, data: {} });
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse({ ok: true, data: {} }))));
+
+    function TopbarHarness() {
+      const [sidebar, setSidebar] = useState<"expanded" | "hidden">("expanded");
+      return createElement(
+        "div",
+        null,
+        createElement(Topbar, {
+          initialTheme: "dark",
+          sidebar,
+          onToggleSidebar: () => setSidebar((prev) => (prev === "expanded" ? "hidden" : "expanded")),
+        }),
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "toggle-sidebar-prop",
+            onClick: () => setSidebar((prev) => (prev === "expanded" ? "hidden" : "expanded")),
+          },
+          "toggle",
+        ),
+      );
+    }
+
+    const findExpandBtn = () =>
+      dom.findAll((el) => el.tagName === "BUTTON" && el.getAttribute("aria-label") === "expand");
+
+    try {
+      await dom.mountAsync(createElement(QueryClientProvider, { client }, createElement(TopbarHarness)));
+      expect(spyHarness.buildMissionCalls).toHaveLength(1);
+      expect(findExpandBtn()).toHaveLength(0);
+
+      // Trigger unrelated prop/state rerender on Topbar (sidebar: expanded -> hidden)
+      const toggleBtn = dom.findByTestId("toggle-sidebar-prop");
+      expect(toggleBtn).not.toBeNull();
+      dom.click(toggleBtn!);
+      expect(findExpandBtn()).toHaveLength(1);
+      expect(spyHarness.buildMissionCalls).toHaveLength(1);
+
+      // Toggle back (sidebar: hidden -> expanded)
+      dom.click(toggleBtn!);
+      expect(findExpandBtn()).toHaveLength(0);
+      expect(spyHarness.buildMissionCalls).toHaveLength(1);
     } finally {
       dom.unmount();
       client.clear();

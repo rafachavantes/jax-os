@@ -172,6 +172,10 @@ describe("mounted TmuxPage focused validation & remount lifecycle (F7)", () => {
         expect(iframes).toHaveLength(1);
         expect(iframes[0].getAttribute("src")).toBe("https://ttyd.test/ro?arg=alpha-2");
       });
+
+      // Flush effects and prove recording `expected` after remount does NOT trigger a duplicate 4th request
+      await new Promise((r) => setTimeout(r, 30));
+      expect(targetUrls).toHaveLength(3);
     } finally {
       dom.unmount();
       client.clear();

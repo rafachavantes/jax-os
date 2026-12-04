@@ -64,9 +64,8 @@ describe("normalizeApiBaseUrl", () => {
     resetApiBaseUrl();
     expect(getApiBaseUrl()).toBe("http://127.0.0.1:3101");
 
-    setApiBaseUrl("");
-    expect(getApiBaseUrl()).toBe("");
-    setApiBaseUrl(undefined);
+    expect(() => setApiBaseUrl(undefined as unknown as string)).toThrow(TypeError);
+    expect(() => setApiBaseUrl(null as unknown as string)).toThrow(TypeError);
     expect(getApiBaseUrl()).toBe("http://127.0.0.1:3101");
   });
 });
