@@ -4,10 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
@@ -134,8 +137,102 @@ func noCallback(argsNoCallback bool, caller string) bool {
 	return argsNoCallback || caller == "jaxos"
 }
 
+var errCallbackPathUnsafe = errors.New("path-unsafe")
+
+func ensureNonSymlinkDir(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		if mkErr := os.Mkdir(path, 0o700); mkErr != nil && !os.IsExist(mkErr) {
+			return mkErr
+		}
+		info, err = os.Lstat(path)
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errCallbackPathUnsafe
+	}
+	return nil
+}
+
+func openValidatedCallbackSessionDir(e *Env, callerSession string) (int, string, error) {
+	if e.CallbacksRoot == "" {
+		return -1, "", errCallbackPathUnsafe
+	}
+	if e.JaxosHome != "" {
+		if err := os.MkdirAll(filepath.Dir(e.JaxosHome), 0o700); err != nil {
+			return -1, "", err
+		}
+		if err := ensureNonSymlinkDir(e.JaxosHome); err != nil {
+			return -1, "", err
+		}
+	}
+	if parent := filepath.Dir(e.CallbacksRoot); parent != e.JaxosHome {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return -1, "", err
+		}
+	}
+	if err := ensureNonSymlinkDir(e.CallbacksRoot); err != nil {
+		return -1, "", err
+	}
+	canonCallbacks, err := filepath.EvalSymlinks(e.CallbacksRoot)
+	if err != nil {
+		return -1, "", errCallbackPathUnsafe
+	}
+	canonCallbacks, err = filepath.Abs(canonCallbacks)
+	if err != nil {
+		return -1, "", errCallbackPathUnsafe
+	}
+	if e.JaxosHome != "" {
+		canonHome, homeErr := filepath.EvalSymlinks(e.JaxosHome)
+		if homeErr != nil {
+			return -1, "", errCallbackPathUnsafe
+		}
+		canonHome, homeErr = filepath.Abs(canonHome)
+		if homeErr != nil || !isWithinCanonical(canonCallbacks, canonHome) {
+			return -1, "", errCallbackPathUnsafe
+		}
+	}
+	rootFD, err := unix.Open(e.CallbacksRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			return -1, "", errCallbackPathUnsafe
+		}
+		return -1, "", err
+	}
+	defer func() { _ = unix.Close(rootFD) }()
+
+	var st unix.Stat_t
+	if err := unix.Fstatat(rootFD, callerSession, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
+		if mkErr := unix.Mkdirat(rootFD, callerSession, 0o700); mkErr != nil && !errors.Is(mkErr, unix.EEXIST) {
+			return -1, "", mkErr
+		}
+	} else if err != nil {
+		return -1, "", err
+	} else if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return -1, "", errCallbackPathUnsafe
+	}
+
+	sessionDir := filepath.Join(e.CallbacksRoot, callerSession)
+	dirFD, err := unix.Openat(rootFD, callerSession, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			return -1, "", errCallbackPathUnsafe
+		}
+		return -1, "", err
+	}
+	canonSession, ok := canonicalWithin(sessionDir, canonCallbacks)
+	if !ok || canonSession == canonCallbacks {
+		_ = unix.Close(dirFD)
+		return -1, "", errCallbackPathUnsafe
+	}
+	return dirFD, sessionDir, nil
+}
+
 func writeCallbackFile(e *Env, callerSession, runID, suffix, content, context string) bool {
-	if !core.UUIDRe.MatchString(callerSession) || !core.RunIDRe.MatchString(runID) {
+	if !core.UUIDRe.MatchString(callerSession) || !core.RunIDRe.MatchString(runID) ||
+		suffix == "" || strings.ContainsAny(suffix, "/\\") {
 		label := runID
 		if label == "" {
 			label = "-"
@@ -143,21 +240,60 @@ func writeCallbackFile(e *Env, callerSession, runID, suffix, content, context st
 		e.printErr("%s failed: %s path-unsafe; use jaxflow status/result\n", context, bound(label, 80))
 		return false
 	}
-	sessionDir := filepath.Join(e.CallbacksRoot, callerSession)
-	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+	dirFD, sessionDir, err := openValidatedCallbackSessionDir(e, callerSession)
+	if err != nil {
+		reason := "write-error"
+		if errors.Is(err, errCallbackPathUnsafe) {
+			reason = "path-unsafe"
+		}
+		e.printErr("%s failed: %s %s; use jaxflow status/result\n", context, runID, reason)
+		return false
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+
+	targetName := runID + suffix
+	var targetStat unix.Stat_t
+	if statErr := unix.Fstatat(dirFD, targetName, &targetStat, unix.AT_SYMLINK_NOFOLLOW); statErr == nil {
+		if targetStat.Mode&unix.S_IFMT != unix.S_IFREG {
+			e.printErr("%s failed: %s path-unsafe; use jaxflow status/result\n", context, runID)
+			return false
+		}
+	} else if !errors.Is(statErr, unix.ENOENT) {
 		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
 		return false
 	}
-	dest := filepath.Join(sessionDir, runID+suffix)
+
 	var random [8]byte
-	_, _ = rand.Read(random[:])
-	tmp := filepath.Join(sessionDir, "."+runID+suffix+"."+hex.EncodeToString(random[:])+".tmp")
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+	if _, randErr := rand.Read(random[:]); randErr != nil {
 		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
 		return false
 	}
-	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
+	tmpName := "." + targetName + "." + hex.EncodeToString(random[:]) + ".tmp"
+	fd, openErr := unix.Openat(dirFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if openErr != nil {
+		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
+		return false
+	}
+	file := os.NewFile(uintptr(fd), filepath.Join(sessionDir, tmpName))
+	if _, writeErr := file.Write([]byte(content)); writeErr != nil {
+		_ = file.Close()
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
+		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
+		return false
+	}
+	if syncErr := file.Sync(); syncErr != nil {
+		_ = file.Close()
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
+		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
+		return false
+	}
+	if closeErr := file.Close(); closeErr != nil {
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
+		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
+		return false
+	}
+	if renameErr := unix.Renameat(dirFD, tmpName, dirFD, targetName); renameErr != nil {
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
 		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
 		return false
 	}

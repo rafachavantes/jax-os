@@ -494,3 +494,112 @@ func TestWorktreeClaimRetrySucceedsAfterContention(t *testing.T) {
 	}
 	_ = claim.Close()
 }
+
+func TestWriteCallbackFileRefusesSymlinks(t *testing.T) {
+	sessionID := "11111111-1111-4111-8111-111111111111"
+	runID := "aaaaaaaaaaaa"
+
+	t.Run("symlinked session dir", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		outside := t.TempDir()
+		if err := os.MkdirAll(h.e.CallbacksRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(h.e.CallbacksRoot, sessionID)); err != nil {
+			t.Fatal(err)
+		}
+		manifest := map[string]any{
+			"caller": "claude", "caller_session": sessionID, "run_id": runID, "kind": "build", "no_callback": false,
+		}
+		writeCallbackPointer(h.e, manifest)
+		sendCallback(h.e, manifest, "build", "success", nil, nil, nil, "ok", false)
+
+		entries, err := os.ReadDir(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("external dir was modified via symlinked session dir: %v", entries)
+		}
+		if !strings.Contains(h.errb.String(), "path-unsafe") {
+			t.Fatalf("expected path-unsafe on stderr, got %q", h.errb.String())
+		}
+	})
+
+	t.Run("symlinked callbacks root", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		outside := t.TempDir()
+		if err := os.Symlink(outside, h.e.CallbacksRoot); err != nil {
+			t.Fatal(err)
+		}
+		manifest := map[string]any{
+			"caller": "claude", "caller_session": sessionID, "run_id": runID, "kind": "spec", "no_callback": false,
+		}
+		writeCallbackPointer(h.e, manifest)
+		sendCallback(h.e, manifest, "spec", "approve", nil, nil, nil, "ok", false)
+
+		entries, err := os.ReadDir(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("external dir was modified via symlinked callbacks root: %v", entries)
+		}
+		if !strings.Contains(h.errb.String(), "path-unsafe") {
+			t.Fatalf("expected path-unsafe on stderr, got %q", h.errb.String())
+		}
+	})
+
+	t.Run("symlinked target files", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		outside := t.TempDir()
+		sentinelJSON := filepath.Join(outside, "sentinel.json")
+		sentinelLine := filepath.Join(outside, "sentinel.line")
+		if err := os.WriteFile(sentinelJSON, []byte("untouched-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sentinelLine, []byte("untouched-line"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sessionDir := filepath.Join(h.e.CallbacksRoot, sessionID)
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(sentinelJSON, filepath.Join(sessionDir, runID+".json")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(sentinelLine, filepath.Join(sessionDir, runID+".line")); err != nil {
+			t.Fatal(err)
+		}
+		manifest := map[string]any{
+			"caller": "claude", "caller_session": sessionID, "run_id": runID, "kind": "build", "no_callback": false,
+		}
+		writeCallbackPointer(h.e, manifest)
+		sendCallback(h.e, manifest, "build", "success", nil, nil, nil, "ok", false)
+
+		gotJSON, _ := os.ReadFile(sentinelJSON)
+		gotLine, _ := os.ReadFile(sentinelLine)
+		if string(gotJSON) != "untouched-json" || string(gotLine) != "untouched-line" {
+			t.Fatalf("symlink targets clobbered: json=%q line=%q", gotJSON, gotLine)
+		}
+	})
+
+	t.Run("safe regular write succeeds", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		manifest := map[string]any{
+			"caller": "claude", "caller_session": sessionID, "run_id": runID, "kind": "build", "no_callback": false,
+		}
+		writeCallbackPointer(h.e, manifest)
+		sendCallback(h.e, manifest, "build", "success", nil, nil, nil, "ok", false)
+
+		sessionDir := filepath.Join(h.e.CallbacksRoot, sessionID)
+		jsonRaw, err := os.ReadFile(filepath.Join(sessionDir, runID+".json"))
+		if err != nil || !strings.Contains(string(jsonRaw), runID) {
+			t.Fatalf("pointer json = %q, %v", jsonRaw, err)
+		}
+		lineRaw, err := os.ReadFile(filepath.Join(sessionDir, runID+".line"))
+		if err != nil || !strings.Contains(string(lineRaw), "[JAXFLOW] build "+runID) {
+			t.Fatalf("callback line = %q, %v", lineRaw, err)
+		}
+	})
+}
