@@ -49,7 +49,7 @@ describe("agentsOf (fail OPEN)", () => {
 
 // ---- Save-cache discipline (Task 4) ----
 import { createElement } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { installTestDom, type MountedHarness } from "@/spa/testDom";
 import { SETTINGS_QUERY_KEY, useGeneralSettings, useUpdateGeneralSettingsMutation } from "./settingsQuery";
 
@@ -79,9 +79,19 @@ const settingsResult = (ownerName: string, subscriptions: { claude: boolean; cod
 
 describe("useUpdateGeneralSettingsMutation — ordering, cancellation and convergence", () => {
   let dom: MountedHarness | null = null;
-  afterEach(() => { dom?.unmount(); dom = null; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  let activeQc: QueryClient | null = null;
+  afterEach(async () => {
+    activeQc?.clear();
+    activeQc = null;
+    dom?.unmount();
+    dom = null;
+    await flush();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   async function mountProbe(qc: QueryClient): Promise<{ mutate: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"] }> {
+    activeQc = qc;
     const ref: { mutate: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"] | null } = { mutate: null };
     function Probe() {
       useGeneralSettings();
@@ -159,5 +169,130 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
     await save;
     await flush();
     expect(cancelSpy).not.toHaveBeenCalledWith({ queryKey: ["tokens", "subscriptions"] });
+  });
+
+  it("F8: shares write sequencing and in-flight burst state across TWO separate hook instances on one QueryClient", async () => {
+    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
+      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
+      requests.push(entry);
+      return entry.deferred.promise;
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    qc.setQueryData(SETTINGS_QUERY_KEY, settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never);
+
+    let mutateA!: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"];
+    let mutateB!: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"];
+    function ProbeA() {
+      useGeneralSettings();
+      mutateA = useUpdateGeneralSettingsMutation().mutateAsync;
+      return null;
+    }
+    function ProbeB() {
+      mutateB = useUpdateGeneralSettingsMutation().mutateAsync;
+      return null;
+    }
+    dom = installTestDom();
+    await dom.mountAsync(createElement(QueryClientProvider, { client: qc }, createElement(ProbeA), createElement(ProbeB)));
+    await flush();
+
+    // Instance A initiates the older save; Instance B initiates the newer save.
+    const first = mutateA({ ownerName: "FromA" });
+    const second = mutateB({ ownerName: "FromB" });
+    await flush();
+    const puts = requests.filter((r) => r.method === "PUT");
+    expect(puts).toHaveLength(2);
+
+    // Resolve B (newer) first, then A (older): A must NOT overwrite B in the shared cache,
+    // and authoritative GET refetch must only run once BOTH instances have settled.
+    puts[1].deferred.resolve({ json: async () => settingsResult("FromB", { claude: true, codex: false, opencodeGo: false, agy: false }) });
+    await flush();
+    expect((qc.getQueryData(SETTINGS_QUERY_KEY) as { data: { ownerName: string } }).data.ownerName).toBe("FromB");
+    expect(requests.filter((r) => r.method === "GET")).toHaveLength(0);
+
+    puts[0].deferred.resolve({ json: async () => settingsResult("FromA", { claude: true, codex: false, opencodeGo: false, agy: false }) });
+    await flush();
+    expect((qc.getQueryData(SETTINGS_QUERY_KEY) as { data: { ownerName: string } }).data.ownerName).toBe("FromB");
+    expect(requests.filter((r) => r.method === "GET")).toHaveLength(1);
+
+    requests.find((r) => r.method === "GET")!.deferred.resolve({
+      json: async () => settingsResult("Converged", { claude: true, codex: false, opencodeGo: false, agy: false }),
+    });
+    await flush();
+    expect((qc.getQueryData(SETTINGS_QUERY_KEY) as { data: { ownerName: string } }).data.ownerName).toBe("Converged");
+    await first;
+    await second;
+  });
+
+  it("F8: cancels an actual in-flight ['tokens', 'subscriptions'] fetch before invalidation runs", async () => {
+    type FetchReq = {
+      url: string;
+      method: string;
+      signal?: AbortSignal;
+      deferred: Deferred<{ json: () => Promise<unknown> }>;
+    };
+    const requests: FetchReq[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string; signal?: AbortSignal }) => {
+      const entry: FetchReq = {
+        url: String(url),
+        method: opts?.method ?? "GET",
+        signal: opts?.signal,
+        deferred: deferred<{ json: () => Promise<unknown> }>(),
+      };
+      requests.push(entry);
+      return entry.deferred.promise;
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    qc.setQueryData(SETTINGS_QUERY_KEY, settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never);
+
+    let mutate!: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"];
+    function Probe() {
+      useGeneralSettings();
+      useQuery({
+        queryKey: ["tokens", "subscriptions"],
+        queryFn: async ({ signal }) => {
+          const res = await fetch("/api/tokens/subscriptions", { signal });
+          return res.json();
+        },
+      });
+      mutate = useUpdateGeneralSettingsMutation().mutateAsync;
+      return null;
+    }
+    dom = installTestDom();
+    await dom.mountAsync(createElement(QueryClientProvider, { client: qc }, createElement(Probe)));
+    await flush();
+
+    // Verify a real in-flight subscriptions fetch is open and not yet aborted.
+    const initialSubFetch = requests.find((r) => r.url === "/api/tokens/subscriptions");
+    expect(initialSubFetch).toBeTruthy();
+    expect(initialSubFetch!.signal?.aborted).toBe(false);
+
+    // Save a change to effective subscriptions.
+    const save = mutate({ integrations: { subscriptions: { claude: false, codex: true } } });
+    await flush();
+    const put = requests.find((r) => r.method === "PUT");
+    expect(put).toBeTruthy();
+    put!.deferred.resolve({
+      json: async () => settingsResult("Updated", { claude: false, codex: true, opencodeGo: false, agy: false }),
+    });
+    await save;
+    await flush();
+
+    // The pre-save in-flight subscriptions fetch MUST be aborted, and a fresh refetch triggered by invalidation.
+    expect(initialSubFetch!.signal?.aborted).toBe(true);
+    const subFetches = requests.filter((r) => r.url === "/api/tokens/subscriptions");
+    expect(subFetches.length).toBeGreaterThanOrEqual(2);
+
+    // Even if the canceled pre-save fetch resolves late with stale data, it must not overwrite the cache.
+    initialSubFetch!.deferred.resolve({ json: async () => ({ ok: true, stale: true }) });
+    subFetches[subFetches.length - 1].deferred.resolve({ json: async () => ({ ok: true, stale: false }) });
+    const settingsGet = requests.find((r) => r.url === "/api/settings" && r.method === "GET");
+    settingsGet?.deferred.resolve({
+      json: async () => settingsResult("Updated", { claude: false, codex: true, opencodeGo: false, agy: false }),
+    });
+    await flush();
+    expect(qc.getQueryData(["tokens", "subscriptions"])).toEqual({ ok: true, stale: false });
   });
 });

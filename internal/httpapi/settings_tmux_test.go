@@ -524,10 +524,10 @@ func TestSettingsPutSerializesCrossProcessWithNodeTS(t *testing.T) {
 	child := `import { writeFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { it } from "vitest";
-import { openDb } from "@/server/db";
-import { applySettingsPut, updateGeneralSettings } from "@/server/settings";
+import { PUT } from "@/app/api/settings/route";
+import { getDb } from "@/server/db";
 
-it("races the Go settings writer across processes", () => {
+it("races the Go settings writer across processes via real Next.js PUT handler", async () => {
   const home = process.env.JAXOS_HOME!;
   const signal = process.env.CHILD_SIGNAL_DIR!;
   const probe = new Database(home + "/jaxos.db");
@@ -542,10 +542,21 @@ it("races the Go settings writer across processes", () => {
   probe.close();
   if (!busy) throw new Error("expected SQLITE_BUSY while Go holds the lock");
   writeFileSync(signal + "/contended", "1");
-  const db = openDb(home + "/jaxos.db");
-  updateGeneralSettings(db, (current) => applySettingsPut(current, { integrations: { subscriptions: { claude: true } } }), home + "/settings.json");
-  db.close();
-  writeFileSync(signal + "/done", "1");
+  try {
+    const req = new Request("http://127.0.0.1:3100/api/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json", origin: "http://127.0.0.1:3100" },
+      body: JSON.stringify({ integrations: { subscriptions: { claude: true } } }),
+    });
+    const res = await PUT(req);
+    const body = await res.json() as { ok?: boolean; data?: { integrations?: { ttyd?: boolean; subscriptions?: { claude?: boolean } } }; error?: string };
+    if (body.ok !== true || body.data?.integrations?.ttyd !== true || body.data?.integrations?.subscriptions?.claude !== true) {
+      throw new Error("unexpected PUT response: " + JSON.stringify(body));
+    }
+    writeFileSync(signal + "/done", "1");
+  } finally {
+    try { getDb().close(); } catch { /* ignore */ }
+  }
 });
 `
 	if err := os.WriteFile(filepath.Join(scratch, "child.test.ts"), []byte(child), 0o600); err != nil {
@@ -557,7 +568,14 @@ it("races the Go settings writer across processes", () => {
 	}
 	cmd := exec.Command("pnpm", "exec", "vitest", "run", "--dir", rel)
 	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "JAXOS_HOME="+env.jaxosHome, "CHILD_SIGNAL_DIR="+scratch)
+	var childEnv []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "JAXOS_HOME=") || strings.HasPrefix(kv, "CHILD_SIGNAL_DIR=") {
+			continue
+		}
+		childEnv = append(childEnv, kv)
+	}
+	cmd.Env = append(childEnv, "HOME="+env.userHome, "JAXOS_HOME="+env.jaxosHome, "CHILD_SIGNAL_DIR="+scratch)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output

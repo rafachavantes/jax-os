@@ -280,10 +280,16 @@ export function readRawSettings(path: string = defaultPath()): RawSettingsRead {
     return { ok: false, error: "settings-unreadable" };
   }
   if (!stat.isFile()) return { ok: false, error: "settings-unreadable" };
+  let buf: Buffer;
+  try {
+    buf = readFileSync(path);
+  } catch {
+    return { ok: false, error: "settings-unreadable" };
+  }
   let text: string;
   try {
     // readFileSync(path, "utf8") would silently substitute U+FFFD for invalid bytes.
-    text = STRICT_UTF8.decode(readFileSync(path));
+    text = STRICT_UTF8.decode(buf);
   } catch {
     return { ok: false, error: "settings-malformed" };
   }
@@ -469,6 +475,8 @@ export function updateGeneralSettings(
   fs: WriteFs = systemWriteFs,
 ): GeneralSettings {
   let saved: GeneralSettings | null = null;
+  let wroteFile = false;
+  let fsError: unknown = null;
   const run = db.transaction(() => {
     try {
       db.prepare("SELECT 1 FROM mutations LIMIT 1").get();
@@ -478,7 +486,13 @@ export function updateGeneralSettings(
     const current = readGeneralSettings(path);
     const applied = apply(current);
     if (!applied.ok) throw new SettingsValidationError(applied.error);
-    writeSettingsFile(fs, path, applied.data);
+    try {
+      writeSettingsFile(fs, path, applied.data);
+    } catch (err) {
+      fsError = err;
+      throw err;
+    }
+    wroteFile = true;
     try {
       insertMutation(db, { kind: "general-settings-write", ok: true, changed: Object.keys(applied.data) });
     } catch (cause) {
@@ -486,7 +500,20 @@ export function updateGeneralSettings(
     }
     saved = applied.data;
   });
-  run.immediate();
+  try {
+    run.immediate();
+  } catch (err) {
+    if (
+      err instanceof SettingsValidationError
+      || err instanceof SettingsAuditUnavailableError
+      || err instanceof SettingsAuditFailedError
+    ) {
+      throw err;
+    }
+    if (fsError !== null && err === fsError) throw err;
+    if (wroteFile) throw new SettingsAuditFailedError(err);
+    throw new SettingsAuditUnavailableError();
+  }
   if (saved === null) throw new Error("settings write did not complete");
   return saved;
 }

@@ -26,12 +26,22 @@ const state = vi.hoisted(() => ({
 
 vi.mock("monaco-editor", () => {
   const models = new Map<string, FakeModel>();
+  const editorListeners = new Map<object, (() => void)[]>();
   const keyOf = (uri: { toString(): string }) => uri.toString();
+  const notifyModel = (model: FakeModel) => {
+    for (const editor of state.editors) {
+      if (editor.disposed || editor.model !== model) continue;
+      for (const listener of editorListeners.get(editor) ?? []) listener();
+    }
+  };
   const createModel = (value: string, language: string, uri: { toString(): string }): FakeModel => {
     const model: FakeModel = {
       uri, value, language, disposed: false,
       getValue: () => model.value,
-      setValue: (next: string) => { model.value = next; },
+      setValue: (next: string) => {
+        model.value = next;
+        notifyModel(model);
+      },
       dispose: () => {
         model.disposed = true;
         models.delete(keyOf(uri));
@@ -65,13 +75,13 @@ vi.mock("monaco-editor", () => {
           getValue: () => editor.model?.getValue() ?? "",
           type(value: string) {
             editor.model?.setValue(value);
-            for (const listener of listeners) listener();
           },
           revealLineInCenter: vi.fn(),
           setPosition: vi.fn(),
           updateOptions: vi.fn(),
           dispose: vi.fn(() => { editor.disposed = true; }),
         };
+        editorListeners.set(editor, listeners);
         state.editors.push(editor);
         return editor;
       },
@@ -175,6 +185,21 @@ describe("MonacoEditors — MonacoEditor wiring", () => {
     expect(onChange).toHaveBeenCalledWith("const b = 2;");
     editor.command?.();
     expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("F7: suppresses onChange during controlled value prop sync while still forwarding user typing", () => {
+    const onChange = vi.fn();
+    renderEditor({ value: "const a = 1;", onChange });
+    const editor = state.editors[0];
+    dom.rerender(createElement(MonacoEditor, {
+      value: "const a = 2;", language: "typescript", path: "repos/demo/a.ts", onChange,
+    }));
+    expect(editor.model?.getValue()).toBe("const a = 2;");
+    expect(onChange).not.toHaveBeenCalled();
+
+    editor.type("const a = 3;");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith("const a = 3;");
   });
 
   it("creates distinct monaco.Uri.file models for #, ? and %20 names and disposes only retired ones", () => {

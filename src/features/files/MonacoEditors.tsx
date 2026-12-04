@@ -77,6 +77,7 @@ export function MonacoEditor({ value, language, path, readOnly = false, onChange
   });
   const callbacks = useRef({ onChange, onSave });
   const createdPath = useRef<string | null>(null);
+  const syncingRef = useRef(false);
 
   useLayoutEffect(() => {
     okayRef.current = { value, language, readOnly, path };
@@ -101,7 +102,10 @@ export function MonacoEditor({ value, language, path, readOnly = false, onChange
     editorRef.current = editor;
     editor.setModel(model);
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => callbacks.current.onSave?.());
-    const contentSub = editor.onDidChangeModelContent(() => callbacks.current.onChange?.(editor.getValue()));
+    const contentSub = editor.onDidChangeModelContent(() => {
+      if (syncingRef.current) return;
+      callbacks.current.onChange?.(editor.getValue());
+    });
     onMount?.(editor, monaco);
     return () => {
       contentSub.dispose();
@@ -125,7 +129,13 @@ export function MonacoEditor({ value, language, path, readOnly = false, onChange
 
   useEffect(() => {
     const model = modelRef.current;
-    if (model && model.getValue() !== value) model.setValue(value);
+    if (!model || model.getValue() === value) return;
+    syncingRef.current = true;
+    try {
+      model.setValue(value);
+    } finally {
+      syncingRef.current = false;
+    }
   }, [value]);
 
   useEffect(() => {

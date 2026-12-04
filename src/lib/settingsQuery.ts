@@ -1,6 +1,5 @@
-import { useRef } from "react";
 import { apiFetch } from "@/api/client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { GeneralSettings, SubscriptionIntegrations } from "@/types/settings";
 import type { EnvFileState } from "@/types/settings"; // type-only — erased at build, no runtime fs import in client code
 import { effectiveSubscriptions } from "@/types/settings";
@@ -76,6 +75,26 @@ export function useGeneralSettings() {
 const sameSubscriptions = (a: SubscriptionIntegrations, b: SubscriptionIntegrations): boolean =>
   a.claude === b.claude && a.codex === b.codex && a.opencodeGo === b.opencodeGo && a.agy === b.agy;
 
+type SettingsWriteState = {
+  nextSeq: number;
+  latestSeq: number;
+  inFlight: number;
+  subsChangedInBurst: boolean;
+};
+
+// Shared per QueryClient so two mounted or remounted hook instances coordinate
+// write ordering, burst settling, and subscription-meter cancellation together.
+const writeStates = new WeakMap<QueryClient, SettingsWriteState>();
+
+function getWriteState(queryClient: QueryClient): SettingsWriteState {
+  let state = writeStates.get(queryClient);
+  if (!state) {
+    state = { nextSeq: 0, latestSeq: 0, inFlight: 0, subsChangedInBurst: false };
+    writeStates.set(queryClient, state);
+  }
+  return state;
+}
+
 // Save-with-cache-discipline:
 //  - a stale out-of-order HTTP response can never overwrite a newer save (monotonic seq);
 //  - a newly enabled/disabled meter cancels any in-flight subscriptions fetch BEFORE the
@@ -85,14 +104,13 @@ const sameSubscriptions = (a: SubscriptionIntegrations, b: SubscriptionIntegrati
 //    the server's persisted state, and the meter query is invalidated if providers changed.
 export function useUpdateGeneralSettingsMutation() {
   const queryClient = useQueryClient();
-  const inFlightSettingsWrites = useRef(0);
-  const latestWriteSeq = useRef(0);
-  const subsChangedInBurst = useRef(false);
   return useMutation({
     mutationFn: (patch: GeneralSettingsPatch) => postGeneralSettings(patch),
     onMutate: () => {
-      inFlightSettingsWrites.current += 1;
-      const seq = ++latestWriteSeq.current;
+      const ws = getWriteState(queryClient);
+      ws.inFlight += 1;
+      const seq = ++ws.nextSeq;
+      ws.latestSeq = seq;
       const prior = queryClient.getQueryData<GeneralSettingsResult>(SETTINGS_QUERY_KEY);
       const priorSubs = prior?.ok ? effectiveSubscriptions(prior.data.integrations) : null;
       return { seq, priorSubs };
@@ -100,22 +118,24 @@ export function useUpdateGeneralSettingsMutation() {
     onSuccess: async (result, _patch, context) => {
       const state = context as { seq: number; priorSubs: SubscriptionIntegrations | null } | undefined;
       if (!result.ok) return;
+      const ws = getWriteState(queryClient);
       const nextSubs = effectiveSubscriptions(result.data.integrations);
       const changed = !state?.priorSubs || !sameSubscriptions(state.priorSubs, nextSubs);
       if (changed) {
-        subsChangedInBurst.current = true;
+        ws.subsChangedInBurst = true;
         await queryClient.cancelQueries({ queryKey: ["tokens", "subscriptions"] });
       }
-      if (state && state.seq === latestWriteSeq.current) {
+      if (state && state.seq === ws.latestSeq) {
         queryClient.setQueryData(SETTINGS_QUERY_KEY, result);
       }
     },
     onSettled: () => {
-      inFlightSettingsWrites.current -= 1;
-      if (inFlightSettingsWrites.current > 0) return;
+      const ws = getWriteState(queryClient);
+      ws.inFlight -= 1;
+      if (ws.inFlight > 0) return;
       void queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY });
-      if (subsChangedInBurst.current) {
-        subsChangedInBurst.current = false;
+      if (ws.subsChangedInBurst) {
+        ws.subsChangedInBurst = false;
         void queryClient.invalidateQueries({ queryKey: ["tokens", "subscriptions"] });
       }
     },

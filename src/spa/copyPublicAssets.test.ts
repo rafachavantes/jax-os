@@ -109,6 +109,11 @@ describe("collectPublicAssets", () => {
     expect(collectPublicAssets(root, "link-parent/public")).toEqual([]);
     expect(existsSync(path.join(external, "public/brand/leak.svg"))).toBe(true);
   });
+
+  it("returns [] when public directory does not exist", () => {
+    const root = project();
+    expect(collectPublicAssets(root, "public")).toEqual([]);
+  });
 });
 
 describe("createCopyPublicAssetsPlugin build behaviour", () => {
@@ -238,6 +243,13 @@ describe("createCopyPublicAssetsPlugin build behaviour", () => {
     write(root, "public/brand/logo-dark.svg", "<svg/>");
     await runBuild(root, { build: { write: false } });
     expect(filesUnder(path.join(root, "dist"))).toEqual([]);
+  });
+
+  it("builds cleanly when no public directory exists", async () => {
+    const root = project();
+    expect(existsSync(path.join(root, "public"))).toBe(false);
+    await runBuild(root);
+    expect(existsSync(path.join(root, "dist/index.html"))).toBe(true);
   });
 });
 

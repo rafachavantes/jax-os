@@ -306,6 +306,8 @@ export class FakeElement extends FakeNode {
   disabled = false;
   value = "";
   checked = false;
+  selected = false;
+  defaultSelected = false;
 
   constructor(tagName: string, ownerDocument: FakeDocument, namespaceURI = "http://www.w3.org/1999/xhtml") {
     const upper = namespaceURI === "http://www.w3.org/1999/xhtml" ? tagName.toUpperCase() : tagName;
@@ -384,6 +386,10 @@ export class FakeElement extends FakeNode {
 
   get children(): FakeElement[] {
     return this.childNodes.filter((n): n is FakeElement => n instanceof FakeElement);
+  }
+
+  get options(): FakeElement[] {
+    return findElements(this, (el) => el.tagName === "OPTION");
   }
 
   getAttribute(name: string): string | null {

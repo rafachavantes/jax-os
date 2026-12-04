@@ -1,6 +1,6 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
 
@@ -9,14 +9,33 @@ vi.mock("use-intl", () => ({ useTranslations: () => (key: string, vars?: Record<
 // vi.hoisted, not a plain const — a vi.mock factory runs before any of this file's own top-level
 // `const`s initialize, so the closure below must close over a binding vi.mock's own hoisting
 // already guarantees exists (same fix as F2's route-test harness).
-const { useQueryMock } = vi.hoisted(() => ({ useQueryMock: vi.fn() }));
-vi.mock("@tanstack/react-query", () => ({
-  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
-
-  useQuery: () => useQueryMock(),
-  useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn(), getQueryData: () => undefined }),
+const { useQueryMock, useRealReactQuery } = vi.hoisted(() => ({
+  useQueryMock: vi.fn(),
+  useRealReactQuery: { current: false },
 }));
+vi.mock("@tanstack/react-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-query")>();
+  return {
+    ...actual,
+    useMutation: (...args: Parameters<typeof actual.useMutation>) => (
+      useRealReactQuery.current
+        ? actual.useMutation(...args)
+        : ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null })
+    ),
+    useQuery: (...args: Parameters<typeof actual.useQuery>) => (
+      useRealReactQuery.current ? actual.useQuery(...args) : useQueryMock()
+    ),
+    useQueryClient: () => (
+      useRealReactQuery.current
+        ? actual.useQueryClient()
+        : ({ invalidateQueries: vi.fn(), setQueryData: vi.fn(), getQueryData: () => undefined })
+    ),
+  };
+});
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SETTINGS_QUERY_KEY } from "@/lib/settingsQuery";
+import { installTestDom, type MountedHarness } from "@/spa/testDom";
 import { buildGeneralSettingsPatch, GeneralSettingsSection, toggleSubscription } from "./GeneralSettingsSection";
 import type { GeneralSettings } from "@/types/settings";
 
@@ -197,5 +216,125 @@ describe("GeneralSettingsSection — dirty-field PUT payloads", () => {
   it("a malformed repair sends all 6 TOP_KEYS", () => {
     const patch = buildGeneralSettingsPatch(BASE_SETTINGS, null, true);
     expect(Object.keys(patch).sort()).toEqual(["integrations", "locale", "monitoredUnits", "ownerName", "reposRoot", "vaultPath"]);
+  });
+
+  it("with explicit dirtySubs, emits ONLY providers explicitly toggled even when agents also changed", () => {
+    const toggledAgent = {
+      ...server,
+      integrations: {
+        ...server.integrations,
+        agents: { ...server.integrations.agents, claude: false },
+      },
+    };
+    const withSub = {
+      ...toggledAgent,
+      integrations: toggleSubscription(toggledAgent.integrations, "agy"),
+    };
+    expect(buildGeneralSettingsPatch(withSub, server, false, new Set(["agy"]))).toEqual({
+      integrations: {
+        agents: { claude: false },
+        subscriptions: { agy: true },
+      },
+    });
+  });
+});
+
+describe("GeneralSettingsSection — F2 concurrent cache refresh while draft is open", () => {
+  let dom: MountedHarness | null = null;
+  let activeQc: QueryClient | null = null;
+  afterEach(async () => {
+    useRealReactQuery.current = false;
+    activeQc?.clear();
+    activeQc = null;
+    dom?.unmount();
+    dom = null;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("diffs against the opening draft baseline and never reverts concurrent cache updates or untouched subscriptions", async () => {
+    useRealReactQuery.current = true;
+    const initial: GeneralSettings = {
+      ...BASE_SETTINGS,
+      monitoredUnits: { user: ["a.service"], system: [] },
+      integrations: {
+        ...BASE_SETTINGS.integrations,
+        ttyd: false,
+        agents: { claude: true, codex: false, opencode: true, agy: false },
+      },
+    };
+    const concurrent: GeneralSettings = {
+      ...initial,
+      monitoredUnits: { user: ["a.service", "concurrent.service"], system: [] },
+      integrations: {
+        ...initial.integrations,
+        subscriptions: { claude: true, codex: true, opencodeGo: true, agy: false },
+      },
+    };
+    const putBodies: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, opts?: { method?: string; body?: string }) => {
+      if (opts?.method === "PUT") {
+        putBodies.push(JSON.parse(opts.body ?? "{}"));
+        return {
+          json: async () => ({
+            ok: true,
+            data: { ...concurrent, integrations: { ...concurrent.integrations, ttyd: true } },
+            webhookConfigured: false,
+            credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: false },
+            envFileState: "missing",
+          }),
+        };
+      }
+      return {
+        json: async () => ({
+          ok: true,
+          data: { ...concurrent, integrations: { ...concurrent.integrations, ttyd: true } },
+          webhookConfigured: false,
+          credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: false },
+          envFileState: "missing",
+        }),
+      };
+    }));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    qc.setQueryData(SETTINGS_QUERY_KEY, {
+      ok: true,
+      data: initial,
+      webhookConfigured: false,
+      credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: false },
+      envFileState: "missing",
+    });
+
+    dom = installTestDom();
+    await dom.mountAsync(createElement(QueryClientProvider, { client: qc }, createElement(GeneralSettingsSection)));
+
+    const ttydRow = dom.findAll((el) => el.getAttribute("data-integration") === "ttyd")[0];
+    const ttydSwitch = ttydRow?.childNodes
+      .flatMap((n) => (n instanceof dom!.window.Element ? [n, ...n.children] : []))
+      .find((el) => el.getAttribute("role") === "switch");
+    expect(ttydSwitch).toBeTruthy();
+    dom.click(ttydSwitch!);
+
+    // Simulate a concurrent save elsewhere updating monitoredUnits.user and subscriptions while draft is open.
+    await act(async () => {
+      qc.setQueryData(SETTINGS_QUERY_KEY, {
+        ok: true,
+        data: concurrent,
+        webhookConfigured: false,
+        credentialsConfigured: { claude: false, codex: false, opencodeGo: false, agy: false },
+        envFileState: "missing",
+      });
+    });
+
+    const saveBtn = dom.findButton("save");
+    expect(saveBtn).toBeTruthy();
+    await act(async () => {
+      dom!.click(saveBtn!);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(putBodies).toEqual([{ integrations: { ttyd: true } }]);
   });
 });

@@ -120,9 +120,25 @@ export function collectPublicAssets(rootDir: string, publicDir: string): PublicA
   const canonicalPublic = canonicalize(configuredPublicDir);
   if (!isStrictlyInside(canonicalPublic, canonicalRoot)) return [];
 
+  let publicStat;
+  try {
+    publicStat = lstatSync(canonicalPublic);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  if (publicStat.isSymbolicLink() || !publicStat.isDirectory()) return [];
+
   const assets: PublicAsset[] = [];
   const walk = (dir: string, prefix: string) => {
-    for (const entry of readdirSync(dir)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw err;
+    }
+    for (const entry of entries) {
       const full = path.join(dir, entry);
       const rel = prefix === "" ? entry : `${prefix}/${entry}`;
       let st;

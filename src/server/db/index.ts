@@ -482,8 +482,8 @@ export function migrate(db: Database.Database): void {
 // Open + configure + migrate. Path is injectable so tests run on ":memory:".
 export function openDb(path: string): Database.Database {
   const db = new Database(path);
-  db.pragma("journal_mode = WAL"); // two writer processes by SP2 (Next + metrics collector)
   db.pragma("busy_timeout = 5000");
+  db.pragma("journal_mode = WAL"); // two writer processes by SP2 (Next + metrics collector)
   migrate(db);
   return db;
 }

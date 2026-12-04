@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -534,5 +534,90 @@ describe("Task 4 — merge-write contract on a real SQLite transaction", () => {
       .toThrow(SettingsAuditUnavailableError);
     rawDb.close();
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("F1: a readFileSync failure after statSync (chmod 0o000) returns settings-unreadable and blocks a full 6-key repair PUT", () => {
+    const { db, path } = freshEnv();
+    const original = '{"ownerName":"Protected"}';
+    writeFileSync(path, original);
+    const fullRepairPayload = {
+      ownerName: "Clobbered", locale: "en-US", reposRoot: "/tmp/repos", vaultPath: null,
+      monitoredUnits: { user: [], system: [] },
+      integrations: {
+        linear: false, ttyd: false, webhook: false, classifier: false, github: false, vault: false,
+        agents: { claude: false, codex: false, opencode: false, agy: false },
+      },
+    };
+    chmodSync(path, 0o000);
+    try {
+      expect(readGeneralSettings(path)).toEqual({ ok: false, error: "settings-unreadable" });
+      let caught: unknown;
+      try {
+        updateGeneralSettings(db, (current) => applySettingsPut(current, fullRepairPayload), path);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(SettingsValidationError);
+      expect((caught as SettingsValidationError).code).toBe("settings-unreadable");
+    } finally {
+      chmodSync(path, 0o600);
+    }
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(auditRows(db)).toBe(0);
+    db.close();
+  });
+
+  it("F6: maps SQLite BEGIN/closed-DB transaction errors before file write to SettingsAuditUnavailableError", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gs-tx-begin-"));
+    const path = join(dir, "settings.json");
+    const dbPath = join(dir, "jaxos.db");
+
+    // 1. Closed DB fails when starting BEGIN IMMEDIATE.
+    const closedDb = openDb(dbPath);
+    closedDb.close();
+    expect(() => updateGeneralSettings(closedDb, (current) => applySettingsPut(current, { ownerName: "No" }), path))
+      .toThrow(SettingsAuditUnavailableError);
+    expect(existsSync(path)).toBe(false);
+
+    // 2. Contended DB where BEGIN IMMEDIATE itself fails with SQLITE_BUSY before entering the callback.
+    const holderDb = openDb(dbPath);
+    const contendedDb = openDb(dbPath);
+    contendedDb.pragma("busy_timeout = 10");
+    holderDb.exec("BEGIN IMMEDIATE");
+    try {
+      expect(() => updateGeneralSettings(contendedDb, (current) => applySettingsPut(current, { ownerName: "No" }), path))
+        .toThrow(SettingsAuditUnavailableError);
+    } finally {
+      holderDb.exec("ROLLBACK");
+      holderDb.close();
+      contendedDb.close();
+    }
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("F6: maps trigger and SQLite COMMIT failures after file write to SettingsAuditFailedError", () => {
+    // 1. Trigger failure during insertMutation after file write.
+    const env1 = freshEnv();
+    env1.db.exec("CREATE TRIGGER fail_audit BEFORE INSERT ON mutations BEGIN SELECT RAISE(ABORT, 'audit-boom'); END;");
+    expect(() => updateGeneralSettings(env1.db, (current) => applySettingsPut(current, { ownerName: "Trigger" }), env1.path))
+      .toThrow(SettingsAuditFailedError);
+    expect(readGeneralSettings(env1.path)).toMatchObject({ ok: true, data: { ownerName: "Trigger" } });
+    env1.db.close();
+
+    // 2. Deferred FK constraint failure at COMMIT time after insertMutation succeeded.
+    const env2 = freshEnv();
+    env2.db.pragma("foreign_keys = ON");
+    env2.db.exec(`
+      CREATE TABLE parent_ref (id INTEGER PRIMARY KEY);
+      CREATE TABLE deferred_fail (parent_id INTEGER REFERENCES parent_ref(id) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TRIGGER fail_on_commit AFTER INSERT ON mutations BEGIN
+        INSERT INTO deferred_fail (parent_id) VALUES (999);
+      END;
+    `);
+    expect(() => updateGeneralSettings(env2.db, (current) => applySettingsPut(current, { ownerName: "Commit" }), env2.path))
+      .toThrow(SettingsAuditFailedError);
+    expect(readGeneralSettings(env2.path)).toMatchObject({ ok: true, data: { ownerName: "Commit" } });
+    expect(auditRows(env2.db)).toBe(0);
+    env2.db.close();
   });
 });
