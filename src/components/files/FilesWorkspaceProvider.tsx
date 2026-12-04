@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -130,8 +131,8 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
     getDeps: () => ({
       t: depsRef.current.t,
       confirm: (message) => window.confirm(message),
-      fetchJson: (url, init) => fetch(url, init).then((r) => r.json()).catch((e) => ({ ok: false, error: String(e) })),
-      fetchRaw: (url) => fetch(url),
+      fetchJson: (url, init) => apiFetch(url, init).then((r) => r.json()).catch((e) => ({ ok: false, error: String(e) })),
+      fetchRaw: (url) => apiFetch(url),
       saveBlob: (blob, filename) => {
         const objectUrl = URL.createObjectURL(blob);
         const a = document.createElement("a");

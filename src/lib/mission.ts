@@ -1,3 +1,4 @@
+import { apiFetch } from "@/api/client";
 // The pure join (spec B §7.1, §7.2). Three independently-polled envelopes — status.md scans,
 // the hub (DB + live tmux), and gh PR results — come together here as card models and inbox
 // rows. No I/O, no node built-ins, no VALUE import from src/server/: this file is imported
@@ -1449,7 +1450,7 @@ export function hasQuestionText(card: Pick<MissionCard, "pendingQuestions">): bo
 export async function postWorkflowAction<T>(url: string, body: unknown): Promise<Envelope<T>> {
   let res: Response;
   try {
-    res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    res = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch {
     return { ok: false, error: "network error" };
   }

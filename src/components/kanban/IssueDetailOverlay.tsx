@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Pencil, X } from "lucide-react";
@@ -100,7 +101,7 @@ export function IssueDetailOverlay({
   const detail = useQuery<DetailEnvelope>({
     queryKey: ["kanban", "issue", issueId],
     queryFn: async ({ signal }) =>
-      (await fetch(`/api/kanban/issue?id=${encodeURIComponent(issueId)}`, { signal })).json(),
+      (await apiFetch(`/api/kanban/issue?id=${encodeURIComponent(issueId)}`, { signal })).json(),
   });
   const d = detail.data?.ok ? detail.data.data : null;
   // the overlay must mount even when the board lacks the issue or is

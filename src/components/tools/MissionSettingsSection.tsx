@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useState } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -16,7 +17,7 @@ export const AFK_QUERY_KEY = ["mission", "afk"];
 // exact `fetch` args directly — the static-render convention has no simulated click to drive
 // the component's own `save()` handler.
 export async function postArchiveAfterDays(days: number): Promise<Envelope<Settings>> {
-  return fetch("/api/mission/settings", {
+  return apiFetch("/api/mission/settings", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archiveAfterDays: days }),
   }).then((r) => r.json()).catch((e) => ({ ok: false as const, error: String(e) }));
 }
@@ -35,7 +36,7 @@ export async function postForwardTypes(
   queryClient: QueryClient,
   next: EventType[],
   post: PostForwardTypesFn = (url, body) =>
-    fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()),
+    apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()),
 ): Promise<boolean> {
   const snapshot = queryClient.getQueryData<Envelope<AfkSettings>>(AFK_QUERY_KEY);
   if (snapshot?.ok) {
@@ -104,7 +105,7 @@ export function MissionSettingsSection({ initialForwardSaving = false }: { initi
   const query = useQuery<Envelope<Settings>>({
     queryKey: ["mission", "settings"],
     queryFn: async () => {
-      const res = await fetch("/api/mission/settings");
+      const res = await apiFetch("/api/mission/settings");
       if (!res.ok) throw new Error(`GET /api/mission/settings: ${res.status}`);
       return res.json();
     },
@@ -132,7 +133,7 @@ export function MissionSettingsSection({ initialForwardSaving = false }: { initi
   const afkQuery = useQuery<Envelope<AfkSettings>>({
     queryKey: AFK_QUERY_KEY,
     queryFn: async () => {
-      const res = await fetch("/api/workflow/afk");
+      const res = await apiFetch("/api/workflow/afk");
       if (!res.ok) throw new Error(`GET /api/workflow/afk: ${res.status}`);
       return res.json();
     },

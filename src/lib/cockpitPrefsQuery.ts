@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchEnvelope } from "./api";
@@ -18,7 +19,7 @@ export function useCockpitSnapshot() {
 }
 
 async function postCockpit<T>(body: Record<string, unknown>): Promise<T> {
-  const res = await fetch("/api/mission/cockpit-prefs", {
+  const res = await apiFetch("/api/mission/cockpit-prefs", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

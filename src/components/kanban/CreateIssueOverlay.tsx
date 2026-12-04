@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -37,7 +38,7 @@ export function CreateIssueOverlay({
 
   const membersQuery = useQuery<Envelope<LinearMember[]>>({
     queryKey: ["kanban", "members", teamId],
-    queryFn: async () => (await fetch(`/api/kanban/members?team=${teamId}`)).json(),
+    queryFn: async () => (await apiFetch(`/api/kanban/members?team=${teamId}`)).json(),
   });
   const members = membersQuery.data?.ok ? membersQuery.data.data : [];
   // error contract: a rejected fetch (isError) or an {ok:false} envelope are
@@ -46,7 +47,7 @@ export function CreateIssueOverlay({
   const membersUnavailable = membersQuery.isError || membersQuery.data?.ok === false;
   const labelsQuery = useQuery<Envelope<KanbanLabel[]>>({
     queryKey: ["kanban", "labels", teamId],
-    queryFn: async () => (await fetch(`/api/kanban/labels?team=${teamId}`)).json(),
+    queryFn: async () => (await apiFetch(`/api/kanban/labels?team=${teamId}`)).json(),
   });
   const labels = labelsQuery.data?.ok ? labelsQuery.data.data : [];
   const labelsUnavailable = labelsQuery.isError || labelsQuery.data?.ok === false;

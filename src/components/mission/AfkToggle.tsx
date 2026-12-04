@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,7 +22,7 @@ export function AfkToggle() {
   const query = useQuery<Envelope<AfkState>>({
     queryKey: ["workflow", "afk"],
     queryFn: async () => {
-      const res = await fetch("/api/workflow/afk");
+      const res = await apiFetch("/api/workflow/afk");
       // Cold review round 3, Finding 9: a non-2xx response used to fall straight into `.json()`
       // as if an error page were the envelope. Throwing here is what makes `query.isError` a
       // reliable signal below, instead of leaving TanStack Query holding a garbage "success".
@@ -42,7 +43,7 @@ export function AfkToggle() {
     if (enabled === null || pending) return;
     setPending(true);
     setToggleFailed(false);
-    const res: Envelope<AfkState> = await fetch("/api/workflow/afk", {
+    const res: Envelope<AfkState> = await apiFetch("/api/workflow/afk", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: !enabled }),

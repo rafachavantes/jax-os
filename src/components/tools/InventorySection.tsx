@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
@@ -16,7 +17,7 @@ type PostResult<T> = { ok: true; data: T } | { ok: false; error: string; code?: 
 
 async function postInventory<T>(body: unknown): Promise<PostResult<T>> {
   try {
-    const parsed = (await fetch("/api/tools/inventory", {
+    const parsed = (await apiFetch("/api/tools/inventory", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

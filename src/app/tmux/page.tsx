@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -113,7 +114,7 @@ export async function fetchTarget(
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<TargetResult> {
   try {
-    const res = await fetchImpl(`/api/tmux/target?${targetQueryString(selector, expected)}`, {
+    const res = await apiFetch(`/api/tmux/target?${targetQueryString(selector, expected)}`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       cache: "no-store",
     });
@@ -442,7 +443,7 @@ function SessionsPageInner() {
 
   async function postJson<T>(url: string, body: unknown): Promise<{ ok: boolean; data?: T; error?: string }> {
     try {
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),

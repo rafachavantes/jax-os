@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch, apiGetJson, apiPostJson, apiUrl } from "@/api/client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { BeforeMount, Monaco, OnMount } from "@monaco-editor/react";
@@ -11,7 +12,7 @@ import type { FileRead, Root } from "@/types/files";
 import { tabKey, type EditPatch, type EditState } from "@/lib/filesState";
 import { breadcrumbSegments } from "@/lib/breadcrumb";
 import { Breadcrumb } from "@/components/files/Breadcrumb";
-import { saveEdit } from "@/lib/fileSave";
+import { saveEdit, type SaveResult } from "@/lib/fileSave";
 import { reloadEdit, reloadReadResult } from "@/lib/fileReload";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { Markdown } from "@/components/kanban/Markdown";
@@ -274,9 +275,7 @@ export function FileEditor({ file, onClose }: Props) {
   const q = useQuery<Envelope<FileRead>>({
     queryKey: ["files", "read", file?.root, file?.rel],
     queryFn: async () =>
-      (
-        await fetch(`/api/files/read?root=${file!.root}&rel=${encodeURIComponent(file!.rel)}`)
-      ).json(),
+      await apiGetJson<Envelope<FileRead>>(`/api/files/read?root=${file!.root}&rel=${encodeURIComponent(file!.rel)}`),
     enabled: !!file,
     staleTime: 30_000,
     refetchInterval: 5000,
@@ -306,12 +305,8 @@ export function FileEditor({ file, onClose }: Props) {
     const capturedKey = key;
     const readKey = ["files", "read", file.root, file.rel];
     await saveEdit(submitted, pending.current, async () => {
-      return fetch("/api/files/write", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ root: file.root, rel: file.rel,
-          content: submitted.content, baseHash: submitted.baseHash }),
-      }).then((r) => r.json());
+      return apiPostJson<SaveResult>("/api/files/write", { root: file.root, rel: file.rel,
+          content: submitted.content, baseHash: submitted.baseHash });
     }, (patch) => {
       syncReadCacheAfterSave(patch, submitted.content, (envelope) => qc.setQueryData<Envelope<FileRead>>(readKey, envelope));
       ws.onEdit(capturedKey, submitted.id, patch);
@@ -406,10 +401,10 @@ export function FileEditor({ file, onClose }: Props) {
   const csvRows = isCsv && read && !read.binary ? Math.max(parseCsv(read.content, csvDelimiter).length - 1, 0) : 0; // parseCsv, not a line-break count (round 1 F3)
   // ONE viewerFor call feeds every branch below, html included, unlike the old per-branch calls that never checked "placeholder" (round 1 F3).
   const kind = read ? viewerFor(ext, read.size, isCsv ? { rows: csvRows } : undefined) : null;
-  const rawSrc = `/api/files/raw?root=${file.root}&rel=${encodeURIComponent(file.rel)}${
+  const rawSrc = apiUrl(`/api/files/raw?root=${file.root}&rel=${encodeURIComponent(file.rel)}${
     edit?.baseHash || read?.hash ? `&h=${edit?.baseHash || read?.hash}` : ""
-  }`;
-  const downloadHref = `/api/files/download?root=${file.root}&rel=${encodeURIComponent(file.rel)}`;
+  }`);
+  const downloadHref = apiUrl(`/api/files/download?root=${file.root}&rel=${encodeURIComponent(file.rel)}`);
   // pdf/audio/video are picked from `kind` alone (F4) — a small text-classified file (e.g. an
   // ASCII-only PDF) still needs its raw viewer even though it never enters the `read.binary` branch
   // below.

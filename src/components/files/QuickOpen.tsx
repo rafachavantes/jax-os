@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
@@ -119,7 +120,7 @@ export function QuickOpen({
     setIndex(null);
     inputRef.current?.focus();
     const seq = ++fetchSeqRef.current;
-    fetch(indexFetchUrl(scope))
+    apiFetch(indexFetchUrl(scope))
       .then((r) => r.json())
       .then((data) => { if (shouldApplyIndexFetch(seq, fetchSeqRef.current)) setIndex(data); })
       .catch(() => { if (shouldApplyIndexFetch(seq, fetchSeqRef.current)) setIndex({ ok: false, error: "unavailable" }); });

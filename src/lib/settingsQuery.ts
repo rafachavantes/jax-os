@@ -1,3 +1,4 @@
+import { apiFetch } from "@/api/client";
 import { useQuery } from "@tanstack/react-query";
 import type { GeneralSettings } from "@/types/settings";
 import type { EnvFileState } from "@/types/settings"; // type-only — erased at build, no runtime fs import in client code
@@ -17,7 +18,7 @@ export type GeneralSettingsResult =
   | { ok: false; error: string };
 
 export async function fetchGeneralSettings(): Promise<GeneralSettingsResult> {
-  const res = await fetch("/api/settings");
+  const res = await apiFetch("/api/settings");
   return res.json();
 }
 
@@ -26,9 +27,9 @@ export async function fetchGeneralSettings(): Promise<GeneralSettingsResult> {
 export async function postGeneralSettings(
   patch: Partial<GeneralSettings>, fetchImpl: typeof fetch = fetch,
 ): Promise<GeneralSettingsResult> {
-  return fetchImpl("/api/settings", {
+  return apiFetch("/api/settings", {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
-  }).then((r) => r.json()).catch((e) => ({ ok: false as const, error: String(e) }));
+  }, fetchImpl).then((r) => r.json()).catch((e) => ({ ok: false as const, error: String(e) }));
 }
 
 // F2 (cold review e52d9e6dc555): the ONE vault-usability check every UI consumer shares — a flag

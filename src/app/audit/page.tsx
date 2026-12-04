@@ -1,4 +1,5 @@
 "use client";
+import { apiFetch } from "@/api/client";
 
 import { useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
@@ -89,7 +90,7 @@ function AuditPageInner() {
     loadMoreGuard.current = true;
     dispatch({ type: "loadMoreStart", generation: capturedGeneration });
     try {
-      const res: Envelope<MutationPage> = await (await fetch(
+      const res: Envelope<MutationPage> = await (await apiFetch(
         `/api/audit?${base}&limit=${PAGE_SIZE}&cursor=${encodeURIComponent(started.cursor)}`,
       )).json();
       if (!res.ok || !res.data) {
