@@ -20,15 +20,18 @@ func systemdUnit(bin string, port int, home string) ([]byte, error) {
 	if err := unitValue("jaxos home", home); err != nil {
 		return nil, err
 	}
+	execBin := escapeSystemdQuoted(bin)
+	execHome := escapeSystemdExecArg(home)
+	envHome := escapeSystemdQuoted(home)
 	unit := "[Unit]\n" +
 		"Description=Jax OS cockpit\n" +
 		"After=network-online.target\n" +
 		"\n" +
 		"[Service]\n" +
 		"Type=simple\n" +
-		"ExecStart=\"" + bin + "\" serve --host 127.0.0.1 --port " + strconv.Itoa(port) + " --home \"" + home + "\" --workers\n" +
+		"ExecStart=\"" + execBin + "\" serve --host 127.0.0.1 --port " + strconv.Itoa(port) + " --home \"" + execHome + "\" --workers\n" +
 		"Environment=\"PORT=" + strconv.Itoa(port) + "\"\n" +
-		"Environment=\"JAXOS_HOME=" + home + "\"\n" +
+		"Environment=\"JAXOS_HOME=" + envHome + "\"\n" +
 		"Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin\n" +
 		"Restart=always\n" +
 		"RestartSec=3\n" +
@@ -43,11 +46,28 @@ func unitValue(name, value string) error {
 		return fmt.Errorf("setup-refused: %s is empty", name)
 	}
 	for _, r := range value {
-		if unicode.IsControl(r) || r == '"' || r == '\\' {
-			return fmt.Errorf("setup-refused: %s contains a character that cannot be systemd-escaped", name)
+		if unicode.IsControl(r) {
+			return fmt.Errorf("setup-refused: %s contains a control character", name)
 		}
 	}
 	return nil
+}
+
+func escapeSystemdQuoted(value string) string {
+	return strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		`%`, `%%`,
+	).Replace(value)
+}
+
+func escapeSystemdExecArg(value string) string {
+	return strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		`%`, `%%`,
+		`$`, `$$`,
+	).Replace(value)
 }
 
 func applySystemd(ctx context.Context, plan *Plan, guard *guard, opts Options, cfg Config) error {

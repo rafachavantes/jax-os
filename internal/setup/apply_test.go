@@ -355,3 +355,32 @@ func TestBuildDoctorRendersTailscaleCard(t *testing.T) {
 		t.Fatal("card not serializable")
 	}
 }
+
+func TestSystemdUnitEscapesSpecifiersVariablesAndQuotes(t *testing.T) {
+	bin := `/opt/%h/%Q/$HOME/"jax\os"`
+	home := `/srv/%h/%Q/$HOME/"home"\x`
+	raw, err := systemdUnit(bin, 3100, home)
+	if err != nil {
+		t.Fatalf("systemdUnit failed: %v", err)
+	}
+	text := string(raw)
+
+	wantExec := `ExecStart="/opt/%%h/%%Q/$HOME/\"jax\\os\"" serve --host 127.0.0.1 --port 3100 --home "/srv/%%h/%%Q/$$HOME/\"home\"\\x" --workers`
+	if !strings.Contains(text, wantExec+"\n") {
+		t.Fatalf("ExecStart mismatch.\nwant line: %s\ngot unit:\n%s", wantExec, text)
+	}
+
+	wantEnv := `Environment="JAXOS_HOME=/srv/%%h/%%Q/$HOME/\"home\"\\x"`
+	if !strings.Contains(text, wantEnv+"\n") {
+		t.Fatalf("Environment mismatch.\nwant line: %s\ngot unit:\n%s", wantEnv, text)
+	}
+
+	for _, bad := range []string{"/tmp/bad\nline", "/tmp/bad\rline", "/tmp/bad\x00nul"} {
+		if _, err := systemdUnit(bad, 3100, "/tmp/home"); err == nil {
+			t.Fatalf("expected control char refusal for bin %q", bad)
+		}
+		if _, err := systemdUnit("/usr/bin/jaxos", 3100, bad); err == nil {
+			t.Fatalf("expected control char refusal for home %q", bad)
+		}
+	}
+}
