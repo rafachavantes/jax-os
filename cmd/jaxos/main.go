@@ -18,6 +18,7 @@ Commands:
   serve      Start the loopback HTTP API server
   hook       Translate harness hook events
   init       Bootstrap a project baseline
+  flow       Dispatch and inspect jaxflow runs
   version    Print the jaxos version`)
 }
 
@@ -32,8 +33,7 @@ func runMain(argv []string) int {
 	case "jax-init":
 		return runInitCLI(argv[1:])
 	case "jaxflow":
-		fmt.Fprintln(os.Stderr, "jaxos: the jaxflow alias is implemented in a later phase")
-		return 2
+		return runFlowCLI(argv[1:])
 	}
 	if len(argv) < 2 {
 		usage()
@@ -52,6 +52,8 @@ func runMain(argv []string) int {
 		return runHookCLI(argv[2:])
 	case "init":
 		return runInitCLI(argv[2:])
+	case "flow":
+		return runFlowCLI(argv[2:])
 	case "version", "--version":
 		fmt.Println("jaxos " + version)
 		return 0

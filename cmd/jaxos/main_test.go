@@ -100,7 +100,15 @@ func writeGitConfig(t *testing.T) string {
 
 func runBinary(t *testing.T, path string, env []string, stdin string, args ...string) (int, string, string) {
 	t.Helper()
+	return runBinaryInDir(t, path, "", env, stdin, args...)
+}
+
+func runBinaryInDir(t *testing.T, path, dir string, env []string, stdin string, args ...string) (int, string, string) {
+	t.Helper()
 	cmd := exec.Command(path, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr strings.Builder
@@ -150,7 +158,98 @@ func TestAliasDispatchAndSubcommands(t *testing.T) {
 		t.Fatalf("unknown subcommand exit = %d", code)
 	}
 	if code, _, _ := runBinary(t, filepath.Join(dir, "jaxflow"), env, ""); code != 2 {
-		t.Fatalf("jaxflow placeholder exit = %d", code)
+		t.Fatalf("jaxflow with no command exit = %d", code)
+	}
+}
+
+func TestFlowAliasAndSubcommandWithoutPython(t *testing.T) {
+	bin := ensureBinary(t)
+	dir := t.TempDir()
+	flowLink := filepath.Join(dir, "jaxflow")
+	if err := os.Symlink(bin, flowLink); err != nil {
+		t.Fatal(err)
+	}
+	env := replaceEnv(baseEnv(), "PATH", restrictedPATH(t))
+	env = replaceEnv(env, "JAXOS_HOME", t.TempDir())
+	env = replaceEnv(env, "JAXOS_API_URL", "http://127.0.0.1:1")
+
+	code, stdout, stderr := runBinary(t, flowLink, env, "", "doctor")
+	if code != 1 {
+		t.Fatalf("jaxflow doctor exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "checks passed") || strings.Contains(stdout, "python3") {
+		t.Fatalf("doctor stdout = %s", stdout)
+	}
+	code, stdout, _ = runBinary(t, bin, env, "", "flow", "doctor")
+	if code != 1 || !strings.Contains(stdout, "checks passed") {
+		t.Fatalf("jaxos flow doctor = %d %q", code, stdout)
+	}
+	code, _, stderr = runBinary(t, flowLink, env, "", "mission", "show")
+	if code != 2 || !strings.Contains(stderr, "mission-hub-unreachable") {
+		t.Fatalf("mission show = %d %q", code, stderr)
+	}
+	code, _, stderr = runBinary(t, bin, env, "", "flow", "mission", "show")
+	if code != 2 || !strings.Contains(stderr, "mission-hub-unreachable") {
+		t.Fatalf("jaxos flow mission show = %d %q", code, stderr)
+	}
+}
+
+func TestFlowDeliveryCommandsUseDefaultEnvCwd(t *testing.T) {
+	bin := ensureBinary(t)
+	nonGitDir := t.TempDir()
+	jaxosHome := t.TempDir()
+	env := replaceEnv(baseEnv(), "PATH", restrictedPATH(t))
+	env = replaceEnv(env, "JAXOS_HOME", jaxosHome)
+	env = replaceEnv(env, "GIT_CONFIG_NOSYSTEM", "1")
+	env = replaceEnv(env, "GIT_CONFIG_GLOBAL", writeGitConfig(t))
+
+	sha := strings.Repeat("a", 40)
+	nonGitCases := []struct {
+		name string
+		args []string
+	}{
+		{"merge", []string{"flow", "merge", "feat", "--sha", sha, "--phase", "P", "--checks", "true", "--target", "main", "--from", "claude"}},
+		{"pr open", []string{"flow", "pr", "open", "feat", "--sha", sha, "--target", "main", "--title", "T", "--from", "claude"}},
+		{"release", []string{"flow", "release", "--from", "claude"}},
+	}
+	for _, tc := range nonGitCases {
+		t.Run("non-git/"+tc.name, func(t *testing.T) {
+			code, _, stderr := runBinaryInDir(t, bin, nonGitDir, env, "", tc.args...)
+			if strings.Contains(stderr, "panic:") {
+				t.Fatalf("panicked: %s", stderr)
+			}
+			if code != 2 || !strings.Contains(stderr, "not-a-git-toplevel") {
+				t.Fatalf("code = %d, stderr = %q, want 2 not-a-git-toplevel", code, stderr)
+			}
+		})
+	}
+
+	gitDir := t.TempDir()
+	initCmd := exec.Command("git", "init", "-b", "main")
+	initCmd.Dir = gitDir
+	initCmd.Env = env
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	gitCases := []struct {
+		name     string
+		args     []string
+		wantCode string
+	}{
+		{"merge", []string{"flow", "merge", "feat", "--sha", sha, "--phase", "P", "--checks", "true", "--target", "main", "--from", "claude"}, "sha-mismatch"},
+		{"pr open", []string{"flow", "pr", "open", "feat", "--sha", sha, "--target", "main", "--title", "T", "--from", "claude"}, "github-integration-disabled"},
+		{"release", []string{"flow", "release", "--from", "claude"}, "github-integration-disabled"},
+	}
+	for _, tc := range gitCases {
+		t.Run("git/"+tc.name, func(t *testing.T) {
+			code, _, stderr := runBinaryInDir(t, bin, gitDir, env, "", tc.args...)
+			if strings.Contains(stderr, "panic:") {
+				t.Fatalf("panicked: %s", stderr)
+			}
+			if code != 2 || !strings.Contains(stderr, tc.wantCode) {
+				t.Fatalf("code = %d, stderr = %q, want 2 %s", code, stderr, tc.wantCode)
+			}
+		})
 	}
 }
 
