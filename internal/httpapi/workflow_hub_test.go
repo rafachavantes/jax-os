@@ -1,0 +1,302 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/host"
+)
+
+type hubRunner struct {
+	sessionSnapshot string
+	tmuxSessions    string
+	failListPanes   bool
+}
+
+func (r *hubRunner) Run(ctx context.Context, cmd host.Command) (host.CommandResult, error) {
+	if cmd.Name != "tmux" {
+		return host.CommandResult{}, nil
+	}
+	if len(cmd.Args) > 0 && cmd.Args[0] == "list-panes" {
+		if r.failListPanes {
+			return host.CommandResult{Stderr: "boom"}, errors.New("tmux failed")
+		}
+		if r.sessionSnapshot != "" {
+			return host.CommandResult{Stdout: r.sessionSnapshot}, nil
+		}
+		return host.CommandResult{Stdout: "%1\t100\t200\t789\t0\tclaude\tsess\ttitle\n"}, nil
+	}
+	if len(cmd.Args) > 0 && cmd.Args[0] == "ls" {
+		return host.CommandResult{Stdout: r.tmuxSessions}, nil
+	}
+	return host.CommandResult{}, nil
+}
+
+func TestMissionHubSourceIsolation(t *testing.T) {
+	runner := &hubRunner{failListPanes: true}
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.WorkflowCodexEnabled = func() bool { return false }
+	})
+	ensureReposRoot(t, env)
+	data := dataOf(t, env.do(t, "GET", "/api/mission/hub", "", nil))
+	if data["tmuxSource"] != "failed" || data["codexSource"] != "absent" {
+		t.Fatalf("unexpected sources %v", data)
+	}
+	if _, ok := data["byProject"].(map[string]any); !ok {
+		t.Fatalf("byProject missing")
+	}
+	if _, ok := data["settings"].(map[string]any); !ok {
+		t.Fatalf("settings missing")
+	}
+}
+
+func TestMissionHubCodexFailedAndTruncated(t *testing.T) {
+	runner := &hubRunner{}
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.WorkflowCodexEnabled = func() bool { return true }
+		opts.WorkflowCodexPresent = func() bool { return true }
+		opts.WorkflowCodexSnapshot = func(context.Context) (*core.CodexSnapshot, error) {
+			return nil, errors.New("down")
+		}
+	})
+	ensureReposRoot(t, env)
+	data := dataOf(t, env.do(t, "GET", "/api/mission/hub", "", nil))
+	if data["codexSource"] != "failed" || data["tmuxSource"] != "ok" {
+		t.Fatalf("unexpected sources %v", data)
+	}
+	env2 := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.WorkflowCodexEnabled = func() bool { return true }
+		opts.WorkflowCodexPresent = func() bool { return true }
+		opts.WorkflowCodexSnapshot = func(context.Context) (*core.CodexSnapshot, error) {
+			return &core.CodexSnapshot{Ok: true, Truncated: true}, nil
+		}
+	})
+	ensureReposRoot(t, env2)
+	data2 := dataOf(t, env2.do(t, "GET", "/api/mission/hub", "", nil))
+	if data2["codexSource"] != "truncated" {
+		t.Fatalf("unexpected codex source %v", data2)
+	}
+}
+
+func ensureReposRoot(t *testing.T, env *testEnv) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(env.userHome, "repos"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeTTYDSettings(t *testing.T, jaxosHome string) {
+	t.Helper()
+	writeSettingsFile(t, jaxosHome, `{"integrations":{"ttyd":true}}`)
+}
+
+func seedAccessPane(t *testing.T, env *testEnv) string {
+	t.Helper()
+	session := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	_, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), core.IngressEvent{
+		Project: "proj", Role: "lead", Type: "turn-started", Source: "deterministic",
+		Emitter: "claude-userprompt", Pane: strPtr("%1"), TmuxIncarnation: strPtr("10:20"),
+		HarnessSession: &session, Payload: map[string]any{},
+	}, true, true, env.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+
+func accessRunner(sessionName string) *hubRunner {
+	return &hubRunner{
+		sessionSnapshot: fmt.Sprintf("%%1\t$1\t@1\t10\t20\t0\t1\t1\t%s\tclaude\ttitle\n", sessionName),
+	}
+}
+
+func TestTmuxTargetCardAndTmux(t *testing.T) {
+	runner := accessRunner("agent")
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.LookupEnv = func(key string) (string, bool) {
+			switch key {
+			case "TTYD_RO_URL":
+				return "http://127.0.0.1:7681", true
+			case "TTYD_RW_URL":
+				return "http://127.0.0.1:7682", true
+			}
+			return "", false
+		}
+	})
+	writeTTYDSettings(t, env.jaxosHome)
+	session := seedAccessPane(t, env)
+	target := "/api/tmux/target?kind=card&project=proj&harnessSession=" + session + "&pane=%251&incarnation=10:20"
+	data := dataOf(t, env.do(t, "GET", target, "", nil))
+	if data["runtime"] != "claude" || data["sessionName"] != "agent" || data["roUrl"] == "" {
+		t.Fatalf("unexpected resolved %v", data)
+	}
+	renamed := "/api/tmux/target?kind=tmux&session=old-name&expectedTarget=%241%3A%401.%251&expectedIncarnation=10:20"
+	data = dataOf(t, env.do(t, "GET", renamed, "", nil))
+	if data["sessionName"] != "agent" {
+		t.Fatalf("rename survival failed %v", data)
+	}
+	body := decodeBody(t, env.do(t, "GET", "/api/tmux/target?kind=bogus", "", nil))
+	if body["ok"] != false || body["code"] != "invalid-selector" {
+		t.Fatalf("invalid selector %v", body)
+	}
+}
+
+func TestTmuxTakeControlExactAndLegacy(t *testing.T) {
+	runner := accessRunner("agent")
+	runner.tmuxSessions = "agent\x1f1700000000\x1f0\x1f1\x1f/tmp\n"
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.LookupEnv = func(key string) (string, bool) {
+			if key == "TTYD_RO_URL" || key == "TTYD_RW_URL" {
+				return "http://127.0.0.1:7681", true
+			}
+			return "", false
+		}
+	})
+	ensureReposRoot(t, env)
+	writeTTYDSettings(t, env.jaxosHome)
+	session := seedAccessPane(t, env)
+	exact := fmt.Sprintf(`{"selector":{"kind":"card","project":"proj","harnessSession":%q,"pane":"%%1","incarnation":"10:20"},"expected":{"target":"$1:@1.%%1","incarnation":"10:20"}}`, session)
+	data := dataOf(t, env.do(t, "POST", "/api/tmux/take-control", exact, nil))
+	if data["rwUrl"] == "" {
+		t.Fatalf("missing rwUrl %v", data)
+	}
+	if got := scanHTTP(t, env, "SELECT COUNT(*) FROM mutations WHERE kind = 'take-control'"); got != int64(1) {
+		t.Fatalf("take-control mutations = %v", got)
+	}
+	legacy := decodeBody(t, env.do(t, "POST", "/api/tmux/take-control", `{"session":"agent"}`, nil))
+	if legacy["ok"] != true {
+		t.Fatalf("legacy take-control = %v", legacy)
+	}
+	missing := decodeBody(t, env.do(t, "POST", "/api/tmux/take-control", `{"session":"nope"}`, nil))
+	if missing["error"] != "session not found" {
+		t.Fatalf("missing session = %v", missing)
+	}
+	mixed := decodeBody(t, env.do(t, "POST", "/api/tmux/take-control", `{"selector":{"kind":"tmux","session":"agent"},"expected":{"target":"$1:@1.%1","incarnation":"10:20"},"session":"x"}`, nil))
+	if mixed["error"] != "invalid payload" {
+		t.Fatalf("mixed shape = %v", mixed)
+	}
+}
+
+func insertHTTPRun(t *testing.T, env *testEnv, runID string, finished bool) {
+	t.Helper()
+	start := core.IngressEvent{
+		RunID: strPtr(runID), Project: "proj", Role: "builder", Type: "run-started",
+		Source: "deterministic", Emitter: "wrapper",
+		Payload: map[string]any{"phase": "wave2c", "target": "feat/x", "kind": "build"},
+	}
+	if _, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), start, true, true, env.now); err != nil {
+		t.Fatal(err)
+	}
+	if !finished {
+		return
+	}
+	finish := core.IngressEvent{
+		RunID: strPtr(runID), Project: "proj", Role: "builder", Type: "run-finished",
+		Source: "deterministic", Emitter: "wrapper",
+		Payload: map[string]any{"phase": "wave2c", "contract_status": "ok", "result": "success"},
+	}
+	if _, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), finish, true, true, env.now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecutionsRoute(t *testing.T) {
+	env := newTestEnv(t, nil)
+	insertHTTPRun(t, env, "111111111111", true)
+	insertHTTPRun(t, env, "222222222222", false)
+	data := dataOf(t, env.do(t, "GET", "/api/executions?project=proj", "", nil))
+	if len(jsonRows(t, data)) != 2 {
+		t.Fatalf("unexpected rows %v", data)
+	}
+	body := decodeBody(t, env.do(t, "GET", "/api/executions?kind=nope", "", nil))
+	if body["ok"] != false || body["error"] != "invalid kind" {
+		t.Fatalf("invalid kind %v", body)
+	}
+	body = decodeBody(t, env.do(t, "GET", "/api/executions?cursor=!!!", "", nil))
+	if body["error"] != "invalid cursor" {
+		t.Fatalf("invalid cursor %v", body)
+	}
+}
+
+func TestExecutionsInspectionRoute(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	runID := "111111111111"
+	writeHTTPFile(t, filepath.Join(project, ".jax-os", "status.md"), "---\nproject: proj\nstage: build\n---\n")
+	writeHTTPFile(t, filepath.Join(project, ".local", "runs", runID, "manifest.json"),
+		`{"run_id":"111111111111","project":"proj","repo":"`+project+`","kind":"build","role":"builder","branch":"feat/x"}`)
+	writeHTTPFile(t, filepath.Join(project, ".local", "reports", runID+".md"), "report")
+	env := newTestEnv(t, nil)
+	writeSettingsFile(t, env.jaxosHome, `{"reposRoot":"`+root+`"}`)
+	insertHTTPRun(t, env, runID, false)
+	body := decodeBody(t, env.do(t, "GET", "/api/executions/inspection?r=proj%7C"+runID+"%7C", "", nil))
+	rows, ok := body["data"].([]any)
+	if body["ok"] != true || !ok || len(rows) != 1 {
+		t.Fatalf("unexpected inspection rows %v", body)
+	}
+	row := rows[0].(map[string]any)
+	if row["artifactsChecked"] != true || row["report"] == nil {
+		t.Fatalf("unexpected inspection row %v", row)
+	}
+	body = decodeBody(t, env.do(t, "GET", "/api/executions/inspection?r=bad", "", nil))
+	if body["error"] != "invalid selector" {
+		t.Fatalf("invalid selector %v", body)
+	}
+	tooMany := "/api/executions/inspection?"
+	for i := 0; i < 21; i++ {
+		tooMany += "r=proj%7C" + runID + "%7C&"
+	}
+	body = decodeBody(t, env.do(t, "GET", tooMany, "", nil))
+	if body["error"] != "too many selectors" {
+		t.Fatalf("too many selectors %v", body)
+	}
+	huge := "/api/executions/inspection?r=" + strings.Repeat("a", 9000)
+	body = decodeBody(t, env.do(t, "GET", huge, "", nil))
+	if body["error"] != "request too large" {
+		t.Fatalf("request too large %v", body)
+	}
+}
+
+func writeHTTPFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHubCacheCoalescesLiveSources(t *testing.T) {
+	var calls int
+	runner := &hubRunner{}
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.WorkflowCodexEnabled = func() bool { return false }
+		opts.WorkflowTmuxPanes = func(context.Context) ([]host.LivePane, error) {
+			calls++
+			return []host.LivePane{}, nil
+		}
+	})
+	ensureReposRoot(t, env)
+	rec1 := env.do(t, "GET", "/api/mission/hub", "", nil)
+	rec2 := env.do(t, "GET", "/api/mission/hub", "", nil)
+	if rec1.Code != 200 || rec2.Code != 200 {
+		t.Fatalf("unexpected status")
+	}
+	if calls != 1 {
+		t.Fatalf("expected one coalesced tmux call, got %d", calls)
+	}
+}

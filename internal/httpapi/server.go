@@ -11,6 +11,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/agentsettings"
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/executions"
 	"github.com/rafachavantes/jax-os/internal/files"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/integrations"
@@ -45,22 +46,26 @@ type Options struct {
 	WorkflowRepoRoot      string
 	WorkflowCodexSnapshot func(context.Context) (*core.CodexSnapshot, error)
 	WorkflowTmuxPanes     func(context.Context) ([]host.LivePane, error)
+	WorkflowCodexEnabled  func() bool
+	WorkflowCodexPresent  func() bool
 	WorkflowWebhookClient *http.Client
 }
 
 type Server struct {
-	opts              Options
-	ruleApplier       *RuleFileApplier
-	filesIndexCache   *core.SingleFlightCache[string, files.IndexResult]
-	projectsCache     *core.SingleFlightCache[string, host.ProjectScan]
-	sessionNamesCache *core.SingleFlightCache[string, map[string]string]
-	codexOwnerCache   *core.SingleFlightCache[string, string]
-	hostRunner        host.CmdRunner
-	pkgObserver       *host.PackageObserver
-	envRuntime        *host.EnvironmentRuntime
-	linearClient      *integrations.LinearClient
-	subsCollector     *integrations.SubscriptionCollector
-	openRouterClient  *integrations.OpenRouterClient
+	opts                  Options
+	ruleApplier           *RuleFileApplier
+	filesIndexCache       *core.SingleFlightCache[string, files.IndexResult]
+	projectsCache         *core.SingleFlightCache[string, host.ProjectScan]
+	sessionNamesCache     *core.SingleFlightCache[string, map[string]string]
+	codexOwnerCache       *core.SingleFlightCache[string, string]
+	hubLiveCache          *core.SingleFlightCache[string, hubLiveSources]
+	inspectionCoordinator *executions.Coordinator
+	hostRunner            host.CmdRunner
+	pkgObserver           *host.PackageObserver
+	envRuntime            *host.EnvironmentRuntime
+	linearClient          *integrations.LinearClient
+	subsCollector         *integrations.SubscriptionCollector
+	openRouterClient      *integrations.OpenRouterClient
 }
 
 // New applies production defaults for nil dependencies.
@@ -98,16 +103,18 @@ func New(opts Options) *Server {
 		opts.Runner = host.ExecRunner{}
 	}
 	server := &Server{
-		opts:              opts,
-		ruleApplier:       newRuleFileApplier(),
-		filesIndexCache:   core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
-		projectsCache:     core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
-		sessionNamesCache: core.NewSingleFlightCache[string, map[string]string](5*time.Second, 2),
-		codexOwnerCache:   core.NewSingleFlightCache[string, string](60*time.Second, 64),
-		hostRunner:        opts.Runner,
-		linearClient:      opts.LinearClient,
-		subsCollector:     opts.Subscriptions,
-		openRouterClient:  opts.OpenRouterClient,
+		opts:                  opts,
+		ruleApplier:           newRuleFileApplier(),
+		filesIndexCache:       core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
+		projectsCache:         core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
+		sessionNamesCache:     core.NewSingleFlightCache[string, map[string]string](5*time.Second, 2),
+		codexOwnerCache:       core.NewSingleFlightCache[string, string](60*time.Second, 64),
+		hubLiveCache:          core.NewSingleFlightCache[string, hubLiveSources](2*time.Second, 2),
+		inspectionCoordinator: executions.NewCoordinator(),
+		hostRunner:            opts.Runner,
+		linearClient:          opts.LinearClient,
+		subsCollector:         opts.Subscriptions,
+		openRouterClient:      opts.OpenRouterClient,
 	}
 	// Integration clients keep their own timeouts: never reuse the 800ms ttyd
 	// probe client for GraphQL or quota polling.
@@ -162,6 +169,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/workflow/cancel", s.handleWorkflowCancelPost)
 	mux.HandleFunc("POST /api/workflow/dispatch", s.handleWorkflowDispatchPost)
 	mux.HandleFunc("POST /api/workflow/staleness-check", s.handleWorkflowStalenessCheckPost)
+	mux.HandleFunc("GET /api/mission/hub", s.handleMissionHubGet)
+	mux.HandleFunc("GET /api/tmux/target", s.handleTmuxTargetGet)
+	mux.HandleFunc("POST /api/tmux/take-control", s.handleTmuxTakeControlPost)
+	mux.HandleFunc("GET /api/executions", s.handleExecutionsGet)
+	mux.HandleFunc("GET /api/executions/inspection", s.handleExecutionsInspectionGet)
 	mux.HandleFunc("POST /api/mission", s.handleMissionStart)
 	mux.HandleFunc("GET /api/mission/current", s.handleMissionCurrent)
 	mux.HandleFunc("POST /api/mission/status", s.handleMissionStatus)
