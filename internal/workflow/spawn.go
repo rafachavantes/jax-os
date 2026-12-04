@@ -228,9 +228,10 @@ func ExecChildRunner(ctx context.Context, file string, args []string, opts Spawn
 		}
 		cmd.Env = env
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &cappedWriter{buffer: &stdout, max: 4 * 1024 * 1024}
-	cmd.Stderr = &cappedWriter{buffer: &stderr, max: 4 * 1024 * 1024}
+	stdout := newRollingTailWriter(spawnTailCapBytes, false)
+	stderr := newRollingTailWriter(spawnTailCapBytes, true)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	cmd.WaitDelay = 250 * time.Millisecond
 	err := cmd.Run()
 	result := ChildResult{
@@ -247,36 +248,90 @@ func ExecChildRunner(ctx context.Context, file string, args []string, opts Spawn
 		return result
 	}
 	if result.ExitCode != nil && *result.ExitCode == 2 {
-		result.Code = firstNonEmptyLine(stderr.String())
+		result.Code = stderr.FirstNonEmptyLine()
 	}
 	return result
 }
 
-type cappedWriter struct {
-	buffer *bytes.Buffer
-	max    int
+const spawnTailCapBytes = 64 * 1024
+
+type rollingTailWriter struct {
+	max          int
+	tail         []byte
+	captureFirst bool
+	firstDone    bool
+	lineBuf      []byte
+	firstLine    string
 }
 
-func (w *cappedWriter) Write(p []byte) (int, error) {
-	remaining := w.max - w.buffer.Len()
-	if remaining <= 0 {
-		return len(p), nil
-	}
-	if len(p) > remaining {
-		_, _ = w.buffer.Write(p[:remaining])
-		return len(p), nil
-	}
-	return w.buffer.Write(p)
+func newRollingTailWriter(max int, captureFirst bool) *rollingTailWriter {
+	return &rollingTailWriter{max: max, captureFirst: captureFirst}
 }
 
-func firstNonEmptyLine(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if trimmed != "" {
-			return core.RedactSecrets(trimmed)
+func (w *rollingTailWriter) Write(p []byte) (int, error) {
+	if w.captureFirst && !w.firstDone {
+		w.scanFirstLine(p)
+	}
+	if w.max <= 0 || len(p) == 0 {
+		return len(p), nil
+	}
+	if len(p) >= w.max {
+		w.tail = append(w.tail[:0], p[len(p)-w.max:]...)
+		return len(p), nil
+	}
+	if excess := len(w.tail) + len(p) - w.max; excess > 0 {
+		keep := len(w.tail) - excess
+		copy(w.tail, w.tail[excess:])
+		w.tail = w.tail[:keep]
+	}
+	w.tail = append(w.tail, p...)
+	return len(p), nil
+}
+
+func (w *rollingTailWriter) scanFirstLine(p []byte) {
+	rem := p
+	for len(rem) > 0 && !w.firstDone {
+		idx := bytes.IndexByte(rem, '\n')
+		chunk := rem
+		hasNewline := idx >= 0
+		if hasNewline {
+			chunk = rem[:idx]
 		}
+		if avail := core.WorkflowLimitChildTail - len(w.lineBuf); avail > 0 {
+			if len(chunk) > avail {
+				w.lineBuf = append(w.lineBuf, chunk[:avail]...)
+			} else {
+				w.lineBuf = append(w.lineBuf, chunk...)
+			}
+		}
+		if !hasNewline {
+			return
+		}
+		trimmed := strings.TrimSpace(strings.TrimSuffix(string(w.lineBuf), "\r"))
+		if trimmed != "" {
+			w.firstLine = trimmed
+			w.firstDone = true
+			w.lineBuf = nil
+			return
+		}
+		w.lineBuf = w.lineBuf[:0]
+		rem = rem[idx+1:]
 	}
-	return ""
+}
+
+func (w *rollingTailWriter) String() string {
+	return string(w.tail)
+}
+
+func (w *rollingTailWriter) FirstNonEmptyLine() string {
+	if w.firstDone {
+		return core.RedactSecrets(w.firstLine)
+	}
+	trimmed := strings.TrimSpace(strings.TrimSuffix(string(w.lineBuf), "\r"))
+	if trimmed == "" {
+		return ""
+	}
+	return core.RedactSecrets(trimmed)
 }
 
 func jaxflowScript(repoRoot string) string { return filepath.Join(repoRoot, "scripts", "jaxflow.py") }
