@@ -63,7 +63,7 @@ func requireRouting(saved, observed map[string]any, required bool) error {
 	return nil
 }
 
-func resolveProfile(settings *AgentSettings, name ProfileName, effective map[string]any) error {
+func resolveProfile(settings *AgentSettings, name ProfileName, effective map[string]any, fallbackNPM func(string) string) error {
 	profile := settings.Builders.Default
 	if name == ProfileFallback {
 		profile = settings.Builders.Fallback
@@ -76,6 +76,9 @@ func resolveProfile(settings *AgentSettings, name ProfileName, effective map[str
 		return configedit.Refuse("agent-profile-conflict")
 	}
 	npm, _ := native["npm"].(string)
+	if npm == "" && fallbackNPM != nil {
+		npm = fallbackNPM(connection)
+	}
 	routing := routingToMap(profile.Routing)
 	if profile.Routing == nil {
 		if npm == "@openrouter/ai-sdk-provider" {

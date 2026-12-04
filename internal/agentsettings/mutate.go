@@ -30,16 +30,45 @@ type ApplyResult struct {
 }
 
 type projectState struct {
-	Texts  map[string]*string
-	Values map[string]map[string]any
+	Paths    Paths
+	Options  MutationOptions
+	Texts    map[string]*string
+	Values   map[string]map[string]any
+	catalogs map[string]map[string]map[string]any
 }
 
-func loadProject(paths Paths) (*projectState, error) {
+func loadProject(paths Paths, options MutationOptions) (*projectState, error) {
 	set, err := LoadSources(paths)
 	if err != nil {
 		return nil, err
 	}
-	return &projectState{Texts: set.Texts, Values: set.Values}, nil
+	return &projectState{
+		Paths:    paths,
+		Options:  options,
+		Texts:    set.Texts,
+		Values:   set.Values,
+		catalogs: map[string]map[string]map[string]any{},
+	}, nil
+}
+
+func (p *projectState) catalogFor(connection string) map[string]map[string]any {
+	if p.Options.ModelLister == nil {
+		return nil
+	}
+	if cached, ok := p.catalogs[connection]; ok {
+		return cached
+	}
+	discovered := discoverCatalogs(p.Options.Context, p.Options.ModelLister, p.Paths.OpenCodeDir, []string{connection})
+	models := discovered[connection]
+	p.catalogs[connection] = models
+	return models
+}
+
+func (p *projectState) discoveredNPM(connection string) string {
+	if candidate := catalogNPM(p.catalogFor(connection)); supportedNPM[candidate] {
+		return candidate
+	}
+	return ""
 }
 
 func (p *projectState) value(name string) map[string]any {
@@ -219,6 +248,12 @@ func validateIntent(intent Intent) error {
 
 // Preview computes the affected native files and alias diff without writing.
 func Preview(paths Paths, intent Intent, expected EditorRevision) (map[string]any, error) {
+	return PreviewWithOptions(paths, intent, expected, MutationOptions{})
+}
+
+// PreviewWithOptions computes the affected native files and alias diff without
+// writing, using optional built-in model catalog discovery.
+func PreviewWithOptions(paths Paths, intent Intent, expected EditorRevision, options MutationOptions) (map[string]any, error) {
 	if err := validateIntent(intent); err != nil {
 		return nil, err
 	}
@@ -232,7 +267,7 @@ func Preview(paths Paths, intent Intent, expected EditorRevision) (map[string]an
 	if extraOverride(paths) {
 		return nil, configedit.Refuse("native-config-ambiguous")
 	}
-	p, err := loadProject(paths)
+	p, err := loadProject(paths, options)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +277,7 @@ func Preview(paths Paths, intent Intent, expected EditorRevision) (map[string]an
 	authStatus, authEntries := readAuthFile(paths.Auth)
 	_ = authStatus
 	if intent.Kind == "save-settings" {
-		affected, err = p.projectSettings(intent, settings)
+		affected, err = p.projectSettings(intent, settings, authEntries)
 		if err == nil {
 			after = bindingsFromIntent(*intent.Builders)
 		}

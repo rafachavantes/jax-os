@@ -24,6 +24,55 @@ type SnapshotOptions struct {
 	ModelLister ModelLister
 }
 
+// MutationOptions injects context and optional built-in model catalog
+// discovery for preview and apply operations.
+type MutationOptions struct {
+	Context     context.Context
+	ModelLister ModelLister
+}
+
+var effortRank = map[string]int{
+	"none":    0,
+	"minimal": 1,
+	"low":     2,
+	"medium":  3,
+	"high":    4,
+	"xhigh":   5,
+	"max":     6,
+}
+
+func sortEfforts(efforts []string) {
+	sort.Slice(efforts, func(i, j int) bool {
+		ri, oki := effortRank[efforts[i]]
+		rj, okj := effortRank[efforts[j]]
+		switch {
+		case oki && okj:
+			return ri < rj
+		case oki:
+			return true
+		case okj:
+			return false
+		default:
+			return efforts[i] < efforts[j]
+		}
+	})
+}
+
+func modelNPM(entry map[string]any) string {
+	if entry == nil {
+		return ""
+	}
+	if npm, ok := entry["npm"].(string); ok && npm != "" {
+		return npm
+	}
+	if api, ok := entry["api"].(map[string]any); ok {
+		if npm, ok := api["npm"].(string); ok && npm != "" {
+			return npm
+		}
+	}
+	return ""
+}
+
 var modelCatalogCache = core.NewSingleFlightCache[string, map[string]map[string]any](30*time.Second, 32)
 
 func invalidateModelCatalog() { modelCatalogCache.Clear() }
@@ -123,8 +172,8 @@ func ParseVerboseModels(text string) map[string]map[string]any {
 func catalogNPM(models map[string]map[string]any) string {
 	found := ""
 	for _, model := range models {
-		npm, ok := model["npm"].(string)
-		if !ok || npm == "" {
+		npm := modelNPM(model)
+		if npm == "" {
 			return ""
 		}
 		if found == "" {

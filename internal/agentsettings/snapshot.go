@@ -136,12 +136,12 @@ func modelChoice(modelID string, override, catalog any, npm string) *ModelChoice
 		for key := range variants {
 			efforts = append(efforts, key)
 		}
-		sort.Strings(efforts)
+		sortEfforts(efforts)
 	}
 	effectiveNPM := npm
 	if effectiveNPM == "" {
-		if catalogNPM, ok := src["npm"].(string); ok {
-			effectiveNPM = catalogNPM
+		if catalogObj, ok := catalog.(map[string]any); ok {
+			effectiveNPM = modelNPM(catalogObj)
 		}
 	}
 	compatible := supportedNPM[effectiveNPM]
@@ -347,9 +347,30 @@ func SnapshotOfWithOptions(paths Paths, options SnapshotOptions) (*Snapshot, err
 		}
 	}
 
+	type resolvedAuth struct {
+		auth       string
+		health     string
+		credential *CredentialRef
+		explicit   string
+	}
+	authInfo := map[string]resolvedAuth{}
 	catalogConnections := []string{}
 	for _, cid := range order {
 		if disabled[cid] || (enabled != nil && !enabled[cid]) {
+			continue
+		}
+		native := found[cid].native
+		explicitNPM, _ := stringValue(native, "npm")
+		var entry *authEntry
+		if authEntries != nil {
+			if value, ok := authEntries[cid]; ok {
+				entry = &value
+			}
+		}
+		auth, status := credentialRecord(native, env, authStatus, entry)
+		auth, health, credential := connectionHealth(native, auth, status, entry, env)
+		authInfo[cid] = resolvedAuth{auth: auth, health: health, credential: credential, explicit: explicitNPM}
+		if auth == "oauth" && explicitNPM == "" {
 			continue
 		}
 		catalogConnections = append(catalogConnections, cid)
@@ -362,24 +383,17 @@ func SnapshotOfWithOptions(paths Paths, options SnapshotOptions) (*Snapshot, err
 		}
 		row := found[cid]
 		native := row.native
+		info := authInfo[cid]
 		catalog := catalogs[cid]
-		npm := ""
-		if text, ok := stringValue(native, "npm"); ok {
-			npm = text
-		}
+		npm := info.explicit
 		if npm == "" {
-			npm = catalogNPM(catalog)
+			if candidate := catalogNPM(catalog); supportedNPM[candidate] {
+				npm = candidate
+			}
 		}
 		baseURL, unsafe := dtoURL(native)
 		ambiguous := len(row.files) > 1
-		var entry *authEntry
-		if authEntries != nil {
-			if value, ok := authEntries[cid]; ok {
-				entry = &value
-			}
-		}
-		auth, status := credentialRecord(native, env, authStatus, entry)
-		auth, health, credential := connectionHealth(native, auth, status, entry, env)
+		auth, health, credential := info.auth, info.health, info.credential
 		label := cid
 		if text, ok := stringValue(native, "name"); ok {
 			label = text

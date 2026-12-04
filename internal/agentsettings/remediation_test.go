@@ -172,3 +172,175 @@ func TestSnapshotModelListerPopulatesCatalogAndCaches(t *testing.T) {
 		t.Fatalf("cache should be invalidated on save-model: calls=%d", calls)
 	}
 }
+
+func TestSnapshotOAuthWithoutExplicitNPMSkipsCatalogAndMarksIncompatible(t *testing.T) {
+	invalidateModelCatalog()
+	paths := testPaths(t)
+	writeNative(t, paths.Auth, `{"openai":{"type":"oauth"}}`)
+	writeNative(t, paths.OpenCodeJSON, `{"provider":{"openai":{"models":{"gpt-5":{"id":"gpt-5"}}}}}`)
+	queried := []string{}
+	lister := func(_ context.Context, cid string) map[string]map[string]any {
+		queried = append(queried, cid)
+		return map[string]map[string]any{
+			"gpt-5": {"id": "gpt-5", "npm": "@ai-sdk/openai"},
+		}
+	}
+	snapshot, err := SnapshotOfWithOptions(paths, SnapshotOptions{Context: context.Background(), ModelLister: lister})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queried) != 0 {
+		t.Fatalf("oauth without explicit npm must not query catalog: %#v", queried)
+	}
+	if len(snapshot.Connections) != 1 {
+		t.Fatalf("connections: %#v", snapshot.Connections)
+	}
+	conn := snapshot.Connections[0]
+	if conn.Auth != "oauth" || conn.Adapter != nil {
+		t.Fatalf("unexpected oauth connection: %#v", conn)
+	}
+	if len(conn.Models) != 1 || conn.Models[0].Compatible || conn.Models[0].Reason == nil || *conn.Models[0].Reason != "unsupported-transport" {
+		t.Fatalf("override model should be incompatible: %#v", conn.Models)
+	}
+}
+
+func TestSnapshotSortsEffortsSemantically(t *testing.T) {
+	invalidateModelCatalog()
+	paths := testPaths(t)
+	writeNative(t, paths.OpenCodeJSON, `{
+  "provider": {
+    "conn": {
+      "npm": "@ai-sdk/openai-compatible",
+      "models": {
+        "m": {
+          "id": "m",
+          "variants": {
+            "high": {"reasoningEffort": "high"},
+            "low": {"reasoningEffort": "low"},
+            "max": {"reasoningEffort": "max"},
+            "medium": {"reasoningEffort": "medium"},
+            "minimal": {"reasoningEffort": "minimal"},
+            "none": {"reasoningEffort": "none"},
+            "xhigh": {"reasoningEffort": "xhigh"},
+            "zeta": {"reasoningEffort": "zeta"},
+            "alpha": {"reasoningEffort": "alpha"}
+          }
+        }
+      }
+    }
+  }
+}`)
+	snapshot, err := SnapshotOf(paths, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := snapshot.Connections[0].Models[0].Efforts
+	want := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "alpha", "zeta"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("efforts=%#v want=%#v", got, want)
+	}
+}
+
+func TestSaveModelInheritsCatalogAndPrefersNativeOverride(t *testing.T) {
+	invalidateModelCatalog()
+	paths := testPaths(t)
+	writeNative(t, paths.OpenCodeJSON, `{"provider":{"xai":{"npm":"@ai-sdk/xai"}}}`)
+	lister := func(context.Context, string) map[string]map[string]any {
+		return map[string]map[string]any{
+			"grok-3": {
+				"id":   "grok-3",
+				"name": "Grok 3",
+				"npm":  "@ai-sdk/xai",
+				"limit": map[string]any{
+					"context": int64(131072),
+					"output":  int64(8192),
+				},
+				"variants": map[string]any{
+					"low":  map[string]any{"reasoningEffort": "low"},
+					"high": map[string]any{"reasoningEffort": "high"},
+				},
+			},
+		}
+	}
+	opts := MutationOptions{Context: context.Background(), ModelLister: lister}
+	revision := revisionOf(t, paths)
+	intent := Intent{
+		Kind:       "save-model",
+		Connection: &ConnectionDraft{ID: "xai"},
+		Model:      map[string]any{"id": "grok-3", "label": "Grok Custom"},
+	}
+	if _, err := ApplyWithOptions(paths, intent, revision, "11111111-1111-4111-8111-111111111111", opts); err != nil {
+		t.Fatalf("save-model from catalog: %v", err)
+	}
+	set, err := LoadSources(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grok := set.Values["opencode.json"]["provider"].(map[string]any)["xai"].(map[string]any)["models"].(map[string]any)["grok-3"].(map[string]any)
+	if grok["name"] != "Grok Custom" {
+		t.Fatalf("label not updated: %#v", grok)
+	}
+	limit, _ := grok["limit"].(map[string]any)
+	if contextVal, ok := NumericInt(limit["context"]); !ok || contextVal != 131072 {
+		t.Fatalf("limit not inherited from catalog: %#v", grok)
+	}
+	variants, _ := grok["variants"].(map[string]any)
+	if len(variants) != 2 || variants["high"] == nil || variants["low"] == nil {
+		t.Fatalf("variants not inherited from catalog: %#v", grok)
+	}
+
+	// Native override takes precedence over discovered catalog on save-settings.
+	revision = revisionOf(t, paths)
+	effort := "high"
+	reviewers, builders := validDraft()
+	builders.Default = BuilderProfile{Connection: "xai", Model: "grok-3", Effort: &effort, Credential: CredentialRef{Kind: "native"}}
+	builders.Fallback = BuilderProfile{Connection: "xai", Model: "grok-3", Effort: &effort, Credential: CredentialRef{Kind: "native"}}
+	if _, err := ApplyWithOptions(paths, Intent{Kind: "save-settings", Reviewers: &reviewers, Builders: &builders}, revision, "22222222-2222-4222-8222-222222222222", opts); err != nil {
+		t.Fatalf("save-settings with native override: %v", err)
+	}
+	set, err = LoadSources(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := set.Values["opencode.json"]["provider"].(map[string]any)["xai"].(map[string]any)["models"].(map[string]any)["jaxflow-builder-default"].(map[string]any)
+	if alias["name"] != "Grok Custom" {
+		t.Fatalf("native override should take precedence over catalog: %#v", alias)
+	}
+}
+
+func TestRemoveModelBlacklistsDiscoveredCatalogModel(t *testing.T) {
+	invalidateModelCatalog()
+	paths := testPaths(t)
+	writeNative(t, paths.OpenCodeJSON, `{"provider":{"xai":{"npm":"@ai-sdk/xai","models":{"grok-3":{"id":"grok-3"},"custom-only":{"id":"custom-only"}}}}}`)
+	lister := func(context.Context, string) map[string]map[string]any {
+		return map[string]map[string]any{
+			"grok-3": {"id": "grok-3", "npm": "@ai-sdk/xai"},
+		}
+	}
+	opts := MutationOptions{Context: context.Background(), ModelLister: lister}
+	revision := revisionOf(t, paths)
+	if _, err := ApplyWithOptions(paths, Intent{Kind: "remove-model", Connection: &ConnectionDraft{ID: "xai"}, ModelID: "custom-only"}, revision, "33333333-3333-4333-8333-333333333333", opts); err != nil {
+		t.Fatal(err)
+	}
+	set, err := LoadSources(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xai := set.Values["opencode.json"]["provider"].(map[string]any)["xai"].(map[string]any)
+	if bl, ok := xai["blacklist"]; ok {
+		t.Fatalf("override-only model should not be blacklisted: %#v", bl)
+	}
+	revision = revisionOf(t, paths)
+	if _, err := ApplyWithOptions(paths, Intent{Kind: "remove-model", Connection: &ConnectionDraft{ID: "xai"}, ModelID: "grok-3"}, revision, "44444444-4444-4444-8444-444444444444", opts); err != nil {
+		t.Fatal(err)
+	}
+	set, err = LoadSources(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xai = set.Values["opencode.json"]["provider"].(map[string]any)["xai"].(map[string]any)
+	bl, _ := xai["blacklist"].([]any)
+	if len(bl) != 1 || bl[0] != "grok-3" {
+		t.Fatalf("catalog model should be blacklisted on removal: %#v", xai["blacklist"])
+	}
+}

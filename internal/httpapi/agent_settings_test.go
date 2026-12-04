@@ -245,3 +245,93 @@ func TestOpenCodeEndpointsRoute(t *testing.T) {
 		t.Fatalf("malformed model: %#v", malformed)
 	}
 }
+
+func TestAgentSettingsSelectCatalogOnlyModelGetPreviewSave(t *testing.T) {
+	env := newTestEnv(t, func(opts *Options) {
+		opts.ModelLister = func(_ context.Context, connection string) map[string]map[string]any {
+			if connection != "xai" {
+				return nil
+			}
+			return map[string]map[string]any{
+				"grok-3": {
+					"id":   "grok-3",
+					"name": "Grok 3",
+					"npm":  "@ai-sdk/xai",
+					"limit": map[string]any{
+						"context": int64(131072),
+						"output":  int64(8192),
+					},
+					"variants": map[string]any{
+						"high":   map[string]any{"reasoningEffort": "high"},
+						"low":    map[string]any{"reasoningEffort": "low"},
+						"medium": map[string]any{"reasoningEffort": "medium"},
+					},
+				},
+			}
+		}
+	})
+	writeOpencode(t, env, `{"provider":{"xai":{"npm":"@ai-sdk/xai"}}}`)
+
+	data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+	connections := data["connections"].([]any)
+	if len(connections) != 1 {
+		t.Fatalf("connections: %#v", connections)
+	}
+	conn := connections[0].(map[string]any)
+	models := conn["models"].([]any)
+	if len(models) != 1 {
+		t.Fatalf("expected catalog-only grok-3: %#v", models)
+	}
+	grok := models[0].(map[string]any)
+	if grok["id"] != "grok-3" || grok["origin"] != "catalog" || grok["compatible"] != true {
+		t.Fatalf("unexpected catalog model: %#v", grok)
+	}
+	efforts := grok["efforts"].([]any)
+	if len(efforts) != 3 || efforts[0] != "low" || efforts[1] != "medium" || efforts[2] != "high" {
+		t.Fatalf("efforts not semantically sorted: %#v", efforts)
+	}
+
+	buildBody := func(action string) string {
+		payload := map[string]any{
+			"action":   action,
+			"expected": data["editor_revision"],
+			"reviewers": map[string]any{
+				"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
+				"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
+			},
+			"builders": map[string]any{
+				"default":  map[string]any{"connection": "xai", "model": "grok-3", "effort": "high", "credential": map[string]any{"kind": "native"}, "routing": nil},
+				"fallback": map[string]any{"connection": "xai", "model": "grok-3", "effort": "low", "credential": map[string]any{"kind": "native"}, "routing": nil},
+			},
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+
+	preview := postSettings(t, env, buildBody("preview"))
+	if preview["ok"] != true {
+		t.Fatalf("preview catalog-only model failed: %#v", preview)
+	}
+	saved := postSettings(t, env, buildBody("save"))
+	if saved["ok"] != true {
+		t.Fatalf("save catalog-only model failed: %#v", saved)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(env.userHome, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"jaxflow-builder-default"`) || !strings.Contains(string(raw), `"grok-3"`) {
+		t.Fatalf("alias not written for catalog-only model: %s", raw)
+	}
+	settingsRaw, err := os.ReadFile(filepath.Join(env.jaxosHome, "agent-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(settingsRaw), `"model":"grok-3"`) {
+		t.Fatalf("settings not saved with grok-3: %s", settingsRaw)
+	}
+}

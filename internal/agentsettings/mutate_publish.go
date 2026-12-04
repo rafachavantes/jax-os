@@ -9,6 +9,12 @@ import (
 
 // Apply publishes an intent under the configuration lock.
 func Apply(paths Paths, intent Intent, expected EditorRevision, operationID string) (*ApplyResult, error) {
+	return ApplyWithOptions(paths, intent, expected, operationID, MutationOptions{})
+}
+
+// ApplyWithOptions publishes an intent under the configuration lock with
+// optional built-in model catalog discovery.
+func ApplyWithOptions(paths Paths, intent Intent, expected EditorRevision, operationID string, options MutationOptions) (*ApplyResult, error) {
 	if !ValidUUID(operationID) {
 		return nil, malformed()
 	}
@@ -30,7 +36,7 @@ func Apply(paths Paths, intent Intent, expected EditorRevision, operationID stri
 	if extraOverride(paths) {
 		return nil, configedit.Refuse("native-config-ambiguous")
 	}
-	p, err := loadProject(paths)
+	p, err := loadProject(paths, options)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +44,7 @@ func Apply(paths Paths, intent Intent, expected EditorRevision, operationID stri
 	authStatus, authEntries := readAuthFile(paths.Auth)
 	_ = authStatus
 	if intent.Kind == "save-settings" {
-		affected, err = p.projectSettings(intent, settings)
+		affected, err = p.projectSettings(intent, settings, authEntries)
 	} else {
 		affected, _, err = p.projectProvider(intent, settings, authEntries)
 	}
@@ -81,10 +87,10 @@ func Apply(paths Paths, intent Intent, expected EditorRevision, operationID stri
 		}
 		candidateSettings := &AgentSettings{Builders: documentBuilders}
 		effective := effectiveValues(p.Values)
-		if err := resolveProfile(candidateSettings, ProfileDefault, effective); err != nil {
+		if err := resolveProfile(candidateSettings, ProfileDefault, effective, p.discoveredNPM); err != nil {
 			return nil, err
 		}
-		if err := resolveProfile(candidateSettings, ProfileFallback, effective); err != nil {
+		if err := resolveProfile(candidateSettings, ProfileFallback, effective, p.discoveredNPM); err != nil {
 			return nil, err
 		}
 	}
@@ -204,7 +210,7 @@ func RepublishSettings(paths Paths, expected EditorRevision, artifactID string) 
 	if settings == nil {
 		return nil, configedit.Refuse("agent-settings-source-changed")
 	}
-	p, err := loadProject(paths)
+	p, err := loadProject(paths, MutationOptions{})
 	if err != nil {
 		return nil, err
 	}

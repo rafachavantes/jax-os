@@ -51,14 +51,21 @@ func (s *Server) listOpenCodeModels(ctx context.Context, connection string) map[
 	return agentsettings.ParseVerboseModels(result.Stdout)
 }
 
-func (s *Server) agentSettingsSnapshot(ctx context.Context) (*agentsettings.Snapshot, error) {
-	lister := s.opts.ModelLister
-	if lister == nil {
-		lister = s.listOpenCodeModels
+func (s *Server) modelLister() agentsettings.ModelLister {
+	if s.opts.ModelLister != nil {
+		return s.opts.ModelLister
 	}
+	return s.listOpenCodeModels
+}
+
+func (s *Server) agentSettingsSnapshot(ctx context.Context) (*agentsettings.Snapshot, error) {
 	return agentsettings.SnapshotOfWithOptions(s.settingsPaths(), agentsettings.SnapshotOptions{
-		LookupEnv: s.opts.LookupEnv, Context: ctx, ModelLister: lister,
+		LookupEnv: s.opts.LookupEnv, Context: ctx, ModelLister: s.modelLister(),
 	})
+}
+
+func (s *Server) mutationOptions(ctx context.Context) agentsettings.MutationOptions {
+	return agentsettings.MutationOptions{Context: ctx, ModelLister: s.modelLister()}
 }
 
 func keysOk(body map[string]any, required []string, optional ...string) bool {
@@ -157,7 +164,7 @@ func (s *Server) mutateSettings(
 	out := db.RunMutation(r.Context(), s.opts.DB.Writer(), db.MutationEntry{
 		"ts": core.FormatTS(s.opts.Now()), "kind": kind, "action": action, "operation_id": operationID,
 	}, func() (*agentsettings.ApplyResult, error) {
-		result, err := agentsettings.Apply(s.settingsPaths(), intent, expected, operationID)
+		result, err := agentsettings.ApplyWithOptions(s.settingsPaths(), intent, expected, operationID, s.mutationOptions(r.Context()))
 		if err != nil {
 			return nil, &db.MutationRejectedError{Message: refusalCode(err)}
 		}
@@ -233,9 +240,9 @@ func (s *Server) handleAgentSettingsPost(w http.ResponseWriter, r *http.Request)
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
-		data, err := agentsettings.Preview(s.settingsPaths(), agentsettings.Intent{
+		data, err := agentsettings.PreviewWithOptions(s.settingsPaths(), agentsettings.Intent{
 			Kind: "save-settings", Reviewers: &draft.Reviewers, Builders: &draft.Builders,
-		}, *expected)
+		}, *expected, s.mutationOptions(r.Context()))
 		if err != nil {
 			writeErr(w, http.StatusOK, refusalCode(err))
 			return
@@ -411,7 +418,7 @@ func (s *Server) handleOpenCodeProvidersPost(w http.ResponseWriter, r *http.Requ
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
-		data, err := agentsettings.Preview(s.settingsPaths(), *intent, *expected)
+		data, err := agentsettings.PreviewWithOptions(s.settingsPaths(), *intent, *expected, s.mutationOptions(r.Context()))
 		if err != nil {
 			writeErr(w, http.StatusOK, refusalCode(err))
 			return

@@ -19,10 +19,11 @@ func checkCollision(p *projectState, target, connection string, settings *AgentS
 	return nil
 }
 
-func catalogModel(values map[string]map[string]any, connection, modelID string) (map[string]any, string, error) {
+func (p *projectState) catalogModel(connection, modelID string) (map[string]any, string, error) {
 	npm := ""
+	var nativeEntry map[string]any
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-		value := values[name]
+		value := p.Values[name]
 		if value == nil {
 			continue
 		}
@@ -31,18 +32,40 @@ func catalogModel(values map[string]map[string]any, connection, modelID string) 
 		if native == nil {
 			continue
 		}
-		if npm == "" {
-			if text, ok := native["npm"].(string); ok {
-				npm = text
-			}
+		if text, ok := native["npm"].(string); ok && text != "" {
+			npm = text
 		}
 		models, _ := native["models"].(map[string]any)
 		if entry, ok := models[modelID].(map[string]any); ok {
-			if entryNPM, ok := entry["npm"].(string); ok && npm == "" {
-				npm = entryNPM
-			}
-			return entry, npm, nil
+			nativeEntry = entry
 		}
+	}
+	if nativeEntry != nil {
+		foundNPM := npm
+		if foundNPM == "" {
+			foundNPM = modelNPM(nativeEntry)
+		}
+		if foundNPM == "" {
+			discovered := p.catalogFor(connection)
+			if entry, ok := discovered[modelID]; ok {
+				foundNPM = modelNPM(entry)
+			}
+			if foundNPM == "" {
+				foundNPM = catalogNPM(discovered)
+			}
+		}
+		return nativeEntry, foundNPM, nil
+	}
+	discovered := p.catalogFor(connection)
+	if entry, ok := discovered[modelID]; ok {
+		foundNPM := npm
+		if foundNPM == "" {
+			foundNPM = modelNPM(entry)
+		}
+		if foundNPM == "" {
+			foundNPM = catalogNPM(discovered)
+		}
+		return entry, foundNPM, nil
 	}
 	return nil, npm, configedit.Refuse("agent-profile-conflict")
 }
@@ -85,7 +108,7 @@ func (p *projectState) projectProvider(intent Intent, settings *AgentSettings, a
 		models, _ := native["models"].(map[string]any)
 		existing, _ := models[intent.Model["id"].(string)].(map[string]any)
 		npm, _ := native["npm"].(string)
-		catalog, foundNPM, catalogErr := catalogModel(p.Values, connection, intent.Model["id"].(string))
+		catalog, foundNPM, catalogErr := p.catalogModel(connection, intent.Model["id"].(string))
 		if catalogErr != nil {
 			catalog = nil
 		}
@@ -179,10 +202,7 @@ func (p *projectState) projectProvider(intent Intent, settings *AgentSettings, a
 		if hasWhitelist {
 			inWhitelist = stringSet(whitelist)[mid]
 		}
-		inCatalog := false
-		if _, _, err := catalogModel(p.Values, connection, mid); err == nil {
-			inCatalog = true
-		}
+		_, inCatalog := p.catalogFor(connection)[mid]
 		edits := []configedit.JSONEdit{}
 		if inModels {
 			edits = append(edits, configedit.JSONEdit{Path: []string{"provider", connection, "models", mid}, Remove: true})

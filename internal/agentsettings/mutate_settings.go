@@ -8,7 +8,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/configedit"
 )
 
-func (p *projectState) projectSettings(intent Intent, settings *AgentSettings) ([]string, error) {
+func (p *projectState) projectSettings(intent Intent, settings *AgentSettings, authEntries map[string]authEntry) ([]string, error) {
 	groupOrder := []string{}
 	groups := map[string][]string{}
 	for _, name := range []string{"default", "fallback"} {
@@ -35,27 +35,46 @@ func (p *projectState) projectSettings(intent Intent, settings *AgentSettings) (
 		if hasNativeNPM && !supportedNPM[nativeNPM] {
 			return nil, configedit.Refuse("agent-profile-conflict")
 		}
+		if !hasNativeNPM {
+			options := objectMap(native["options"])
+			if _, hasKey := options["apiKey"]; !hasKey {
+				if entry, ok := authEntries[connection]; ok && entry.kind == "oauth" {
+					return nil, configedit.Refuse("agent-profile-conflict")
+				}
+			}
+		}
 		edits := []configedit.JSONEdit{}
 		aliases := []string{}
+		resolvedNPM := nativeNPM
 		for _, name := range groups[connection] {
 			profile := intent.Builders.Default
 			if name == "fallback" {
 				profile = intent.Builders.Fallback
 			}
-			catalog, foundNPM, err := catalogModel(p.Values, connection, profile.Model)
+			catalog, foundNPM, err := p.catalogModel(connection, profile.Model)
 			if err != nil {
 				return nil, err
 			}
-			if foundNPM != "" && !supportedNPM[foundNPM] {
+			effectiveNPM := nativeNPM
+			if effectiveNPM == "" {
+				effectiveNPM = foundNPM
+			}
+			if !supportedNPM[effectiveNPM] {
 				return nil, configedit.Refuse("agent-profile-conflict")
+			}
+			if resolvedNPM == "" {
+				resolvedNPM = effectiveNPM
 			}
 			alias := "jaxflow-builder-" + name
 			aliases = append(aliases, alias)
-			cloned, err := cloneAlias(profile, catalog, foundNPM)
+			cloned, err := cloneAlias(profile, catalog, effectiveNPM)
 			if err != nil {
 				return nil, err
 			}
 			edits = append(edits, configedit.JSONEdit{Path: []string{"provider", connection, "models", alias}, Value: cloned})
+		}
+		if !hasNativeNPM && resolvedNPM != "" && supportedNPM[resolvedNPM] {
+			edits = append([]configedit.JSONEdit{{Path: []string{"provider", connection, "npm"}, Value: resolvedNPM}}, edits...)
 		}
 		if whitelist, ok := native["whitelist"].([]any); ok {
 			extra := []any{}
