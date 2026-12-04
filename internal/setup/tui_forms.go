@@ -73,19 +73,27 @@ func (m *TUI) collectIdentity() error {
 	if err != nil || value < 1 || value > 65535 {
 		return fmt.Errorf("setup: port must be between 1 and 65535")
 	}
-	m.cfg.Port = value
+	next := m.cfg
+	next.Port = value
+	if err := next.Normalize(m.opts); err != nil {
+		return err
+	}
+	m.cfg = next
 	return nil
 }
 
-func (m *TUI) collectAgents() {
-	if m.cfg.Secrets == nil {
-		m.cfg.Secrets = map[string]string{}
-	}
+func (m *TUI) collectAgents() error {
+	next := m.cfg
+	secrets := make(map[string]string, len(SecretKeys))
 	for _, key := range SecretKeys {
 		if value := *m.secretValues[key]; value != "" {
-			m.cfg.Secrets[key] = value
-		} else {
-			delete(m.cfg.Secrets, key)
+			secrets[key] = value
 		}
 	}
+	next.Secrets = secrets
+	if err := next.Normalize(m.opts); err != nil {
+		return err
+	}
+	m.cfg = next
+	return nil
 }

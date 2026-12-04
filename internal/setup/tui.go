@@ -136,11 +136,20 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.step == 1 {
 					if err := m.collectIdentity(); err != nil {
 						m.applyErr = err
-						return m, nil
+						m.form = m.identityForm()
+						_ = m.form.GetFocusedField().Focus()
+						return m, m.form.Init()
 					}
+					m.applyErr = nil
 					return m, m.enterStep(2)
 				}
-				m.collectAgents()
+				if err := m.collectAgents(); err != nil {
+					m.applyErr = err
+					m.form = m.agentsForm()
+					_ = m.form.GetFocusedField().Focus()
+					return m, m.form.Init()
+				}
+				m.applyErr = nil
 				return m, m.enterStep(3)
 			}
 			return m, cmd
@@ -206,6 +215,11 @@ func (m *TUI) rebuildPlan() {
 	m.cfg.InstallHooks = m.toggles[1]
 	m.cfg.InstallSkills = m.toggles[2]
 	m.cfg.InstallSystemd = m.toggles[3]
+	if err := m.cfg.Normalize(m.opts); err != nil {
+		m.applyErr = err
+		m.planLines = []string{"plan unavailable: " + err.Error()}
+		return
+	}
 	plan := &Plan{DryRun: true}
 	if err := Apply(context.Background(), plan, m.opts, m.cfg); err != nil {
 		m.applyErr = err
@@ -243,10 +257,16 @@ func (m *TUI) View() string {
 	case 1:
 		lines = append(lines, m.theme.title.Render("Identity & Workspace"))
 		lines = append(lines, m.form.View())
+		if m.applyErr != nil {
+			lines = append(lines, m.theme.fail.Render(m.applyErr.Error()))
+		}
 		lines = append(lines, m.help("enter next · esc cancel"))
 	case 2:
 		lines = append(lines, m.theme.title.Render("Agents, Integrations & Secrets"))
 		lines = append(lines, m.form.View())
+		if m.applyErr != nil {
+			lines = append(lines, m.theme.fail.Render(m.applyErr.Error()))
+		}
 		lines = append(lines, m.help("space select · enter next · esc cancel"))
 	case 3:
 		lines = append(lines, m.theme.title.Render("Wiring Selection & Review Plan"))

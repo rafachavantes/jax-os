@@ -122,12 +122,20 @@ func validateApplyInputs(guard *guard, opts Options, cfg Config) error {
 	return nil
 }
 
+func settingsPlanDetail(cfg Config) string {
+	detail := "0600 repos=" + cfg.ReposRoot
+	if cfg.VaultPath != "" {
+		detail += " vault=" + cfg.VaultPath
+	}
+	return detail
+}
+
 func applyState(ctx context.Context, plan *Plan, guard *guard, opts Options, cfg Config) error {
 	settingsPath := filepath.Join(opts.JaxosHome, "settings.json")
 	dbPath := filepath.Join(opts.JaxosHome, "jaxos.db")
 	if plan.DryRun {
 		plan.Add("database", dbPath, "user_version=19 + rule_docs seed")
-		plan.Add("settings", settingsPath, "0600")
+		plan.Add("settings", settingsPath, settingsPlanDetail(cfg))
 		return nil
 	}
 	handle, err := db.OpenHome(ctx, opts.JaxosHome, opts.UserHome, "")
@@ -143,7 +151,7 @@ func applyState(ctx context.Context, plan *Plan, guard *guard, opts Options, cfg
 		return fmt.Errorf("setup: write settings: %w", err)
 	}
 	plan.Add("database", dbPath, fmt.Sprintf("user_version=%d + rule_docs seed", db.SchemaVersion))
-	plan.Add("settings", settingsPath, "0600")
+	plan.Add("settings", settingsPath, settingsPlanDetail(cfg))
 	return nil
 }
 

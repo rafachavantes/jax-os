@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
 )
 
 func tuiConfig(t *testing.T, opts Options) Config {
@@ -90,5 +91,60 @@ func TestTUIViewsNeverLeakSecretValues(t *testing.T) {
 		if strings.Contains(view, secret) {
 			t.Fatalf("view leaked the secret:\n%s", view)
 		}
+	}
+}
+
+func TestTUIExpandsAndValidatesEditedWorkspacePaths(t *testing.T) {
+	opts := applyOptions(t)
+	model := NewTUI(opts, tuiConfig(t, opts))
+	model.enterStep(1)
+
+	// Invalid edit in Step 2 stays on Step 2 and renders the error inline.
+	model.cfg.ReposRoot = "~/bad\nrepos"
+	model.form.State = huh.StateCompleted
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(*TUI)
+	if model.step != 1 {
+		t.Fatalf("invalid Step 2 edit advanced to step %d", model.step)
+	}
+	if model.applyErr == nil || !strings.Contains(model.View(), "control characters") {
+		t.Fatalf("expected inline validation error, err=%v view:\n%s", model.applyErr, model.View())
+	}
+
+	// Valid tilde edits normalize to absolute paths and flow into Step 4 review plan.
+	model.cfg.ReposRoot = "~/my-repos"
+	model.cfg.VaultPath = "~/obsidian-vault"
+	model.form.State = huh.StateCompleted
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(*TUI)
+	if model.step != 2 {
+		t.Fatalf("valid Step 2 edit did not advance to step 2: step=%d err=%v", model.step, model.applyErr)
+	}
+
+	wantRepos := filepath.Join(opts.UserHome, "my-repos")
+	wantVault := filepath.Join(opts.UserHome, "obsidian-vault")
+	if model.cfg.ReposRoot != wantRepos {
+		t.Fatalf("ReposRoot = %q, want %q", model.cfg.ReposRoot, wantRepos)
+	}
+	if model.cfg.VaultPath != wantVault {
+		t.Fatalf("VaultPath = %q, want %q", model.cfg.VaultPath, wantVault)
+	}
+	if !containsValue(model.cfg.Integrations, "vault") {
+		t.Fatalf("vault integration not enabled after editing vaultPath: %v", model.cfg.Integrations)
+	}
+
+	// Advance through Step 3 to Step 4 review plan.
+	model.form.State = huh.StateCompleted
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(*TUI)
+	if model.step != 3 {
+		t.Fatalf("Step 3 did not advance to review plan: step=%d err=%v", model.step, model.applyErr)
+	}
+	planText := strings.Join(model.planLines, "\n")
+	if !strings.Contains(planText, wantRepos) || !strings.Contains(planText, wantVault) {
+		t.Fatalf("Step 4 review plan missing expanded paths:\nwant %q and %q\ngot:\n%s", wantRepos, wantVault, planText)
+	}
+	if strings.Contains(planText, "~/my-repos") || strings.Contains(planText, "~/obsidian-vault") {
+		t.Fatalf("Step 4 review plan leaked unexpanded tilde path:\n%s", planText)
 	}
 }
