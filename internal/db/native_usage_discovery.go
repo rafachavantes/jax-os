@@ -681,3 +681,27 @@ func PersistOpenCodeBatch(ctx context.Context, writer *DbWriter, items []NativeU
 	})
 	return result, err
 }
+
+// GetDiscoveryState reads one persisted discovery row.
+func GetDiscoveryState(ctx context.Context, reader *DbReader, source string) (*NativeDiscoveryState, error) {
+	var state *NativeDiscoveryState
+	err := reader.query(ctx, func(conn *sql.Conn) error {
+		var currentDir sql.NullString
+		var lastComplete sql.NullInt64
+		var row NativeDiscoveryState
+		err := conn.QueryRowContext(ctx,
+			"SELECT source, cycle, state, current_dir, visit_seq, last_complete FROM native_usage_discovery WHERE source = ?",
+			source).Scan(&row.Source, &row.Cycle, &row.State, &currentDir, &row.VisitSeq, &lastComplete)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		row.CurrentDir = stringPtr(currentDir)
+		row.LastComplete = int64Ptr(lastComplete)
+		state = &row
+		return nil
+	})
+	return state, err
+}

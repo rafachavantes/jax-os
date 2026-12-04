@@ -738,10 +738,11 @@ func LookupWorkflowEventProjectBySession(ctx context.Context, reader *DbReader, 
 	var project *string
 	err := reader.query(ctx, func(conn *sql.Conn) error {
 		var value string
+		var count int64
 		err := conn.QueryRowContext(ctx,
 			`SELECT project, COUNT(*) AS n FROM workflow_events
 			  WHERE harness_session = ? AND project <> ''
-			  GROUP BY project ORDER BY n DESC, project ASC LIMIT 1`, sessionID).Scan(&value)
+			  GROUP BY project ORDER BY n DESC, project ASC LIMIT 1`, sessionID).Scan(&value, &count)
 		if err == sql.ErrNoRows {
 			return nil
 		}

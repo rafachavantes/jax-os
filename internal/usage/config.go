@@ -186,8 +186,13 @@ func ParseTimestamp(value any, nowSec int64) *int64 {
 		}
 		return &seconds
 	}
-	number, ok := value.(float64)
-	if !ok {
+	var number float64
+	switch typed := value.(type) {
+	case float64:
+		number = typed
+	case int64:
+		number = float64(typed)
+	default:
 		return nil
 	}
 	milliseconds := number
@@ -210,8 +215,16 @@ func obj(value any) (map[string]any, bool) {
 }
 
 func jsonCount(value any) *int64 {
-	number, ok := value.(float64)
-	if !ok || math.IsNaN(number) || math.IsInf(number, 0) {
+	var number float64
+	switch typed := value.(type) {
+	case float64:
+		number = typed
+	case int64:
+		number = float64(typed)
+	default:
+		return nil
+	}
+	if math.IsNaN(number) || math.IsInf(number, 0) {
 		return nil
 	}
 	if number < 0 || number > float64(db.MaxSafeInt) || math.Trunc(number) != number {
