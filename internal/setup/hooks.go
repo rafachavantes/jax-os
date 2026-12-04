@@ -163,12 +163,12 @@ func mergeHookObject(harness string, example, original map[string]any, prefix st
 		migrateGroups(current, prefix)
 		present := map[string]bool{}
 		for _, group := range current {
-			for _, mode := range groupModes(group) {
+			for _, mode := range groupModes(group, prefix) {
 				present[mode] = true
 			}
 		}
 		for _, group := range groups {
-			modes := groupModes(group)
+			modes := groupModes(group, prefix)
 			missing := false
 			for _, mode := range modes {
 				if !present[mode] {
@@ -231,16 +231,16 @@ func migrateEntries(entries []any, prefix string) {
 	}
 }
 
-func groupModes(group any) []string {
+func groupModes(group any, prefix string) []string {
 	object, ok := group.(map[string]any)
 	if !ok {
 		return nil
 	}
 	inner, _ := object["hooks"].([]any)
-	return entryModes(inner...)
+	return entryModes(prefix, inner...)
 }
 
-func entryModes(entries ...any) []string {
+func entryModes(prefix string, entries ...any) []string {
 	modes := []string{}
 	for _, entry := range entries {
 		object, ok := entry.(map[string]any)
@@ -248,12 +248,12 @@ func entryModes(entries ...any) []string {
 			continue
 		}
 		if command, ok := object["command"].(string); ok {
-			if mode, matched := jaxflowHookMode(command); matched {
+			if mode, matched := jaxflowHookMode(command, prefix); matched {
 				modes = append(modes, mode)
 			}
 		}
 		if inner, ok := object["hooks"].([]any); ok {
-			modes = append(modes, entryModes(inner...)...)
+			modes = append(modes, entryModes(prefix, inner...)...)
 		}
 	}
 	return modes
@@ -272,10 +272,23 @@ func legacyHookMode(command string) (string, bool) {
 }
 
 // jaxflowHookMode extracts the hook mode for all supported Jax OS hook
-// commands: `jaxflow-hook <mode>`, `[<path>/]jaxos hook <mode>`, and legacy
-// `scripts/jaxflow_hook.py <mode>`.
-func jaxflowHookMode(command string) (string, bool) {
+// commands: the active generated prefix (`<prefix> <mode>`), `jaxflow-hook
+// <mode>`, `[<path>/]jaxos hook <mode>`, and legacy `scripts/jaxflow_hook.py
+// <mode>`.
+func jaxflowHookMode(command, prefix string) (string, bool) {
 	fields := strings.Fields(command)
+	if prefixFields := strings.Fields(prefix); len(prefixFields) > 0 && len(fields) == len(prefixFields)+1 {
+		matched := true
+		for i, want := range prefixFields {
+			if fields[i] != want {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return fields[len(prefixFields)], true
+		}
+	}
 	if len(fields) == 2 && filepath.Base(fields[0]) == "jaxflow-hook" {
 		return fields[1], true
 	}

@@ -17,20 +17,20 @@ func mergeAgy(example, original map[string]any, prefix string) error {
 		migrateEntries(current, prefix)
 		present := map[string]bool{}
 		for _, entry := range current {
-			for _, mode := range entryModes(entry) {
+			for _, mode := range entryModes(prefix, entry) {
 				present[mode] = true
 			}
 		}
 		for _, entry := range entries {
 			missing := false
-			for _, mode := range entryModes(entry) {
+			for _, mode := range entryModes(prefix, entry) {
 				if !present[mode] {
 					missing = true
 				}
 			}
 			if missing {
 				current = append(current, rewriteEntry(entry, prefix))
-				for _, mode := range entryModes(entry) {
+				for _, mode := range entryModes(prefix, entry) {
 					present[mode] = true
 				}
 			}
