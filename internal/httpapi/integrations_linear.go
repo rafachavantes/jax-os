@@ -239,7 +239,7 @@ func (s *Server) handleKanbanCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusOK, "invalid payload")
 		return
 	}
-	input := make(map[string]any)
+	input := map[string]any{"teamId": teamID, "title": title}
 	if raw, exists := obj["description"]; exists {
 		description, ok := decodeStrictString(raw)
 		if !ok || len(description) > linearCommentCap {

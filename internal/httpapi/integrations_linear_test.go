@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -221,6 +222,80 @@ func TestKanbanCreateValidation(t *testing.T) {
 		body := decodeBody(t, env.do(t, "POST", "/api/kanban/create", raw, nil))
 		if body["ok"] != true || body["id"] != "new-id" || body["identifier"] != "ENG-9" {
 			t.Fatalf("payload %.60q = %v", raw, body)
+		}
+	}
+}
+
+func TestKanbanCreateForwardsInputVariables(t *testing.T) {
+	var captured []map[string]any
+	env, _ := newLinearHTTPEnv(t, func(t *testing.T, call linearHTTPCall) (int, string) {
+		if !strings.Contains(call.Query, "issueCreate") {
+			t.Errorf("unexpected query: %s", call.Query)
+			return http.StatusInternalServerError, `{"errors":[{"message":"unexpected query"}]}`
+		}
+		if len(call.Variables) != 1 {
+			t.Errorf("variables = %#v", call.Variables)
+			return http.StatusInternalServerError, `{"errors":[{"message":"unexpected variables"}]}`
+		}
+		input, ok := call.Variables["input"].(map[string]any)
+		if !ok {
+			t.Errorf("variables.input = %#v", call.Variables["input"])
+			return http.StatusInternalServerError, `{"errors":[{"message":"missing input"}]}`
+		}
+		captured = append(captured, input)
+		return http.StatusOK, defaultLinearRespond(call.Query)
+	})
+	enableLinear(t, env)
+
+	cases := []struct {
+		name string
+		body string
+		want map[string]any
+	}{
+		{
+			name: "required fields only",
+			body: `{"teamId":"team-1","title":"Ship it"}`,
+			want: map[string]any{
+				"teamId": "team-1",
+				"title":  "Ship it",
+			},
+		},
+		{
+			name: "required optional and explicit null fields",
+			body: `{"teamId":"team-1","title":"Full issue","description":"Details","projectId":null,"stateId":"state-1","priority":2,"assigneeId":null,"labelIds":["lbl-1","lbl-2"]}`,
+			want: map[string]any{
+				"teamId":      "team-1",
+				"title":       "Full issue",
+				"description": "Details",
+				"projectId":   nil,
+				"stateId":     "state-1",
+				"priority":    float64(2),
+				"assigneeId":  nil,
+				"labelIds":    []any{"lbl-1", "lbl-2"},
+			},
+		},
+		{
+			name: "non-null projectId and assigneeId",
+			body: `{"teamId":"team-2","title":"Assigned","projectId":"proj-1","assigneeId":"user-1"}`,
+			want: map[string]any{
+				"teamId":     "team-2",
+				"title":      "Assigned",
+				"projectId":  "proj-1",
+				"assigneeId": "user-1",
+			},
+		},
+	}
+
+	for i, tc := range cases {
+		body := decodeBody(t, env.do(t, "POST", "/api/kanban/create", tc.body, nil))
+		if body["ok"] != true || body["id"] != "new-id" || body["identifier"] != "ENG-9" {
+			t.Fatalf("%s: response = %v", tc.name, body)
+		}
+		if len(captured) != i+1 {
+			t.Fatalf("%s: captured %d calls, want %d", tc.name, len(captured), i+1)
+		}
+		if !reflect.DeepEqual(captured[i], tc.want) {
+			t.Fatalf("%s: variables.input = %#v, want %#v", tc.name, captured[i], tc.want)
 		}
 	}
 }
