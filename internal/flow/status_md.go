@@ -129,8 +129,9 @@ func UpdateStatusMD(e *Env, m StatusManifest) {
 		removeKeys = append(removeKeys, "gate")
 	}
 
-	newBody := replaceNowSection(body, m.WorkerSummary)
-	newFrontmatter := spliceStatusFrontmatter(frontmatter, updates, removeKeys)
+	eol := detectLineEnding(text)
+	newBody := replaceNowSection(body, m.WorkerSummary, eol)
+	newFrontmatter := spliceStatusFrontmatter(frontmatter, updates, removeKeys, eol)
 	if err := atomicWriteStatus(dirFD, newFrontmatter+newBody); err != nil {
 		e.printLine("status.md: skipped (%s)\n", bound(err.Error(), 200))
 	}
@@ -152,11 +153,7 @@ func acquireStatusLock(e *Env, owner string) (*configedit.LockClaim, bool) {
 			e.printLine("status.md: skipped (lock unavailable)\n")
 			return nil, false
 		}
-		if e.Sleep != nil {
-			e.Sleep(50 * time.Millisecond)
-		} else {
-			time.Sleep(50 * time.Millisecond)
-		}
+		e.sleep(50 * time.Millisecond)
 	}
 	return nil, false
 }
@@ -287,7 +284,15 @@ func parseStatusFrontmatter(text string) (map[string]string, string, string, boo
 	return fields, frontmatter, body, true
 }
 
-func spliceStatusFrontmatter(frontmatter string, updates map[string]string, removeKeys []string) string {
+func detectLineEnding(text string) string {
+	crlf := strings.Count(text, "\r\n")
+	if crlf > strings.Count(text, "\n")-crlf {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func spliceStatusFrontmatter(frontmatter string, updates map[string]string, removeKeys []string, eol string) string {
 	remove := map[string]bool{}
 	for _, key := range removeKeys {
 		remove[key] = true
@@ -306,8 +311,8 @@ func spliceStatusFrontmatter(frontmatter string, updates map[string]string, remo
 			continue
 		}
 		if value, ok := updates[key]; ok {
-			eol := line[len(stripped):]
-			out = append(out, key+": "+value+eol)
+			lineEOL := line[len(stripped):]
+			out = append(out, key+": "+value+lineEOL)
 			seen[key] = true
 			continue
 		}
@@ -316,7 +321,7 @@ func spliceStatusFrontmatter(frontmatter string, updates map[string]string, remo
 	var missing []string
 	for key, value := range updates {
 		if !seen[key] {
-			missing = append(missing, key+": "+value+"\n")
+			missing = append(missing, key+": "+value+eol)
 		}
 	}
 	if len(missing) > 0 && len(out) > 0 {
@@ -340,22 +345,23 @@ func splitKeepEnds(s string) []string {
 	return out
 }
 
-func replaceNowSection(body, paragraph string) string {
+func replaceNowSection(body, paragraph, eol string) string {
+	paragraph = strings.ReplaceAll(strings.ReplaceAll(paragraph, "\r\n", "\n"), "\n", eol)
 	loc := statusNowHeadingRe.FindStringIndex(body)
 	if loc == nil {
 		sep := ""
-		if body == "" || strings.HasSuffix(body, "\n\n") {
+		if body == "" || strings.HasSuffix(body, "\n\n") || strings.HasSuffix(body, "\r\n\r\n") {
 			sep = ""
 		} else if strings.HasSuffix(body, "\n") {
-			sep = "\n"
+			sep = eol
 		} else {
-			sep = "\n\n"
+			sep = eol + eol
 		}
-		return body + sep + "## Now\n" + paragraph + "\n"
+		return body + sep + "## Now" + eol + paragraph + eol
 	}
 	sectionStart := loc[1]
 	rest := body[sectionStart:]
-	replacement := paragraph + "\n"
+	replacement := paragraph + eol
 	if next := statusNextSectionRe.FindStringIndex(rest); next != nil {
 		return body[:sectionStart] + replacement + body[sectionStart+next[0]:]
 	}

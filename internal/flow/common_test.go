@@ -177,19 +177,42 @@ func TestUpdateStatusMDPreservesUnmanagedAndReplacesNow(t *testing.T) {
 	}
 	got := string(data)
 	for _, want := range []string{
-		"project: Card\r\n", "flag: hot\r\n", "stage: build\r\n", "builder: claude\n",
-		"branch: feat/x\n", "updated: 2026-12-04T12:00:00-03:00\r\n",
-		"## Now\r\nnew summary\n", "## Later\r\nkeep me\r\n",
+		"project: Card\r\n", "flag: hot\r\n", "stage: build\r\n", "builder: claude\r\n",
+		"branch: feat/x\r\n", "updated: 2026-12-04T12:00:00-03:00\r\n",
+		"## Now\r\nnew summary\r\n", "## Later\r\nkeep me\r\n",
 	} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("missing %q in:\n%s", want, got)
+			t.Fatalf("missing %q in:\n%q", want, got)
 		}
+	}
+	if strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\n") {
+		t.Fatalf("CRLF status.md contains bare LF:\n%q", got)
 	}
 	if strings.Contains(got, "old text") {
 		t.Fatal("old Now not replaced")
 	}
-	if !strings.Contains(out.String(), "") {
-		t.Fatal("unreachable")
+	if out.String() != "" {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+
+	// Also verify appending a missing ## Now section to a CRLF file introduces zero bare LF.
+	repoNoNow := filepath.Join(e.AllowlistRoot, "repo-no-now")
+	pathNoNow := writeStatus(t, repoNoNow, "---\r\nproject: Card\r\nstage: spec\r\nupdated: 2026-12-01T10:00:00-03:00\r\n---\r\n\r\n## Later\r\nkeep me\r\n")
+	UpdateStatusMD(e, StatusManifest{
+		Repo: repoNoNow, Kind: "build", Runtime: "claude", Branch: "feat/y",
+		DispatchStart: time.Date(2026, 12, 1, 11, 0, 0, 0, time.FixedZone("-03", -3*3600)),
+		WorkerSummary: "appended summary",
+	})
+	dataNoNow, err := os.ReadFile(pathNoNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNoNow := string(dataNoNow)
+	if !strings.Contains(gotNoNow, "## Now\r\nappended summary\r\n") {
+		t.Fatalf("missing appended Now section:\n%q", gotNoNow)
+	}
+	if strings.Contains(strings.ReplaceAll(gotNoNow, "\r\n", ""), "\n") {
+		t.Fatalf("CRLF status.md (appended Now) contains bare LF:\n%q", gotNoNow)
 	}
 }
 
