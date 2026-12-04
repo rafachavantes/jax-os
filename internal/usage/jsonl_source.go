@@ -262,6 +262,7 @@ func (c *Collector) discoveryPass(ctx context.Context, source, realRoot string, 
 			if errors.Is(err, os.ErrNotExist) && strings.HasSuffix(current, "/subagents") {
 				_ = db.MarkDirDone(ctx, c.opts.DB.Writer(), source, current, c.now().Unix(), nil)
 				active = nil
+				entries++
 				progressed = true
 				continue
 			}
@@ -269,6 +270,7 @@ func (c *Collector) discoveryPass(ctx context.Context, source, realRoot string, 
 			failure := "subdir-failed"
 			_ = db.MarkDirDone(ctx, c.opts.DB.Writer(), source, current, c.now().Unix(), &failure)
 			active = nil
+			entries++
 			progressed = true
 			continue
 		}
@@ -277,6 +279,7 @@ func (c *Collector) discoveryPass(ctx context.Context, source, realRoot string, 
 			failure := "symlink-escape"
 			_ = db.MarkDirDone(ctx, c.opts.DB.Writer(), source, current, c.now().Unix(), &failure)
 			active = nil
+			entries++
 			continue
 		}
 		dirEntries, err := os.ReadDir(realDir)
@@ -292,6 +295,7 @@ func (c *Collector) discoveryPass(ctx context.Context, source, realRoot string, 
 			if errors.Is(err, os.ErrNotExist) && strings.HasSuffix(current, "/subagents") {
 				_ = db.MarkDirDone(ctx, c.opts.DB.Writer(), source, current, c.now().Unix(), nil)
 				active = nil
+				entries++
 				progressed = true
 				continue
 			}
@@ -299,27 +303,21 @@ func (c *Collector) discoveryPass(ctx context.Context, source, realRoot string, 
 			failure := "subdir-failed"
 			_ = db.MarkDirDone(ctx, c.opts.DB.Writer(), source, current, c.now().Unix(), &failure)
 			active = nil
+			entries++
 			progressed = true
 			continue
 		}
 		dirChild := current != "." && strings.HasSuffix(current, "/subagents")
-		exhausted := true
 		for _, entry := range dirEntries {
-			if entries >= discoveryEntriesPerPass {
-				exhausted = false
-				break
-			}
 			entries++
 			c.registerEntry(ctx, source, current, entry, dirChild, realRoot, state.Cycle, warnings)
 		}
-		if exhausted {
-			_ = db.MarkDirDone(ctx, c.opts.DB.Writer(), source, current, c.now().Unix(), nil)
-			active = nil
-			progressed = true
-			continue
+		if len(dirEntries) == 0 {
+			entries++
 		}
-		_ = db.SetDiscoveryCurrentDir(ctx, c.opts.DB.Writer(), source, &current, c.now().Unix())
-		return progressed
+		_ = db.MarkDirDone(ctx, c.opts.DB.Writer(), source, current, c.now().Unix(), nil)
+		active = nil
+		progressed = true
 	}
 	pending, err := db.HasPendingDirs(ctx, c.opts.DB.Reader(), source)
 	if err == nil && !pending {

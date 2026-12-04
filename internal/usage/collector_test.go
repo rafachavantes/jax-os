@@ -406,3 +406,40 @@ func TestRunCatchUpLoopSerializesConcurrentCalls(t *testing.T) {
 		t.Fatalf("statuses = %+v %v", statuses, err)
 	}
 }
+
+func TestDiscoveryAdvancesPast64EntriesDirectory(t *testing.T) {
+	env := newUsageTestEnv(t)
+	const largeDirFiles = 70
+	for i := 0; i < largeDirFiles; i++ {
+		name := "s" + strconv.Itoa(100+i) + ".jsonl"
+		id := "msg-" + strconv.Itoa(i)
+		session := "sess-" + strconv.Itoa(i)
+		writeFile(t, filepath.Join(env.roots.Claude, "proj-a", name), claudeLine(id, session, "2026-11-17T10:00:00Z")+"\n")
+	}
+	writeFile(t, filepath.Join(env.roots.Claude, "proj-b", "extra.jsonl"), claudeLine("msg-extra", "sess-extra", "2026-11-17T10:00:00Z")+"\n")
+
+	result, err := env.collector.RunCatchUpLoop(context.Background(), 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.CaughtUp || result.Passes < 2 {
+		t.Fatalf("catch-up = %+v", result)
+	}
+	status := findStatus(t, env.handle, "claude")
+	if status == nil || status.State != "available" {
+		t.Fatalf("claude status = %+v", status)
+	}
+	totalFiles, err := db.CountSourceFiles(context.Background(), env.handle.Reader(), "claude")
+	if err != nil || totalFiles != largeDirFiles+1 {
+		t.Fatalf("discovered files = %d err = %v", totalFiles, err)
+	}
+	snapshot, err := db.QueryTokensUsage(context.Background(), env.handle.Reader(), db.UsageQueryParams{Range: 30}, env.now.Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each claudeLine contributes 10 input + 5 output = 15 tokens.
+	wantTokens := int64((largeDirFiles + 1) * 15)
+	if snapshot.TotalTokens != wantTokens {
+		t.Fatalf("tokens = %d want %d", snapshot.TotalTokens, wantTokens)
+	}
+}
