@@ -143,15 +143,7 @@ func validSingleLineCommand(value string, cap int) bool {
 }
 
 func validPhaseToken(value string) bool {
-	if value == "" || core.UTF16Len(value) > core.WorkflowLimitPhase {
-		return false
-	}
-	for _, r := range value {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
-			return false
-		}
-	}
-	return true
+	return core.UTF16Len(value) <= core.WorkflowLimitPhase && tokenRe.MatchString(value)
 }
 
 func optionalFocus(raw any) (string, bool, bool) {

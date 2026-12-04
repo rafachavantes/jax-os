@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/files"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/integrations"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 // Options carries every dependency the HTTP layer needs, so handlers never
@@ -36,19 +38,29 @@ type Options struct {
 	Subscriptions    *integrations.SubscriptionCollector
 	OpenRouterClient *integrations.OpenRouterClient
 	ModelLister      agentsettings.ModelLister
+
+	// Workflow hooks are injectable so the workflow routes can run against a
+	// fake child runner, tmux source and Codex snapshot in tests.
+	WorkflowRunner        workflow.ChildRunner
+	WorkflowRepoRoot      string
+	WorkflowCodexSnapshot func(context.Context) (*core.CodexSnapshot, error)
+	WorkflowTmuxPanes     func(context.Context) ([]host.LivePane, error)
+	WorkflowWebhookClient *http.Client
 }
 
 type Server struct {
-	opts             Options
-	ruleApplier      *RuleFileApplier
-	filesIndexCache  *core.SingleFlightCache[string, files.IndexResult]
-	projectsCache    *core.SingleFlightCache[string, host.ProjectScan]
-	hostRunner       host.CmdRunner
-	pkgObserver      *host.PackageObserver
-	envRuntime       *host.EnvironmentRuntime
-	linearClient     *integrations.LinearClient
-	subsCollector    *integrations.SubscriptionCollector
-	openRouterClient *integrations.OpenRouterClient
+	opts              Options
+	ruleApplier       *RuleFileApplier
+	filesIndexCache   *core.SingleFlightCache[string, files.IndexResult]
+	projectsCache     *core.SingleFlightCache[string, host.ProjectScan]
+	sessionNamesCache *core.SingleFlightCache[string, map[string]string]
+	codexOwnerCache   *core.SingleFlightCache[string, string]
+	hostRunner        host.CmdRunner
+	pkgObserver       *host.PackageObserver
+	envRuntime        *host.EnvironmentRuntime
+	linearClient      *integrations.LinearClient
+	subsCollector     *integrations.SubscriptionCollector
+	openRouterClient  *integrations.OpenRouterClient
 }
 
 // New applies production defaults for nil dependencies.
@@ -58,6 +70,17 @@ func New(opts Options) *Server {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.WorkflowRunner == nil {
+		opts.WorkflowRunner = workflow.ExecChildRunner
+	}
+	if opts.WorkflowRepoRoot == "" {
+		if wd, err := os.Getwd(); err == nil {
+			opts.WorkflowRepoRoot = wd
+		}
+	}
+	if opts.WorkflowWebhookClient == nil {
+		opts.WorkflowWebhookClient = &http.Client{}
 	}
 	if opts.Cores == nil {
 		opts.Cores = runtime.NumCPU
@@ -75,14 +98,16 @@ func New(opts Options) *Server {
 		opts.Runner = host.ExecRunner{}
 	}
 	server := &Server{
-		opts:             opts,
-		ruleApplier:      newRuleFileApplier(),
-		filesIndexCache:  core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
-		projectsCache:    core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
-		hostRunner:       opts.Runner,
-		linearClient:     opts.LinearClient,
-		subsCollector:    opts.Subscriptions,
-		openRouterClient: opts.OpenRouterClient,
+		opts:              opts,
+		ruleApplier:       newRuleFileApplier(),
+		filesIndexCache:   core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
+		projectsCache:     core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
+		sessionNamesCache: core.NewSingleFlightCache[string, map[string]string](5*time.Second, 2),
+		codexOwnerCache:   core.NewSingleFlightCache[string, string](60*time.Second, 64),
+		hostRunner:        opts.Runner,
+		linearClient:      opts.LinearClient,
+		subsCollector:     opts.Subscriptions,
+		openRouterClient:  opts.OpenRouterClient,
 	}
 	// Integration clients keep their own timeouts: never reuse the 800ms ttyd
 	// probe client for GraphQL or quota polling.
@@ -127,6 +152,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/mission/cockpit-prefs", s.handleCockpitPrefsPost)
 	mux.HandleFunc("GET /api/workflow/afk", s.handleWorkflowAfkGet)
 	mux.HandleFunc("POST /api/workflow/afk", s.handleWorkflowAfkPost)
+	mux.HandleFunc("GET /api/workflow/events", s.handleWorkflowEventsGet)
+	mux.HandleFunc("POST /api/workflow/events", s.handleWorkflowEventsPost)
+	mux.HandleFunc("POST /api/workflow/events/ack", s.handleWorkflowEventsAck)
+	mux.HandleFunc("POST /api/workflow/events/classify", s.handleWorkflowEventsClassify)
+	mux.HandleFunc("GET /api/workflow/events/deferred", s.handleWorkflowEventsDeferred)
+	mux.HandleFunc("POST /api/workflow/sessions", s.handleWorkflowSessionsPost)
+	mux.HandleFunc("POST /api/workflow/answer", s.handleWorkflowAnswerPost)
+	mux.HandleFunc("POST /api/workflow/cancel", s.handleWorkflowCancelPost)
+	mux.HandleFunc("POST /api/workflow/dispatch", s.handleWorkflowDispatchPost)
+	mux.HandleFunc("POST /api/workflow/staleness-check", s.handleWorkflowStalenessCheckPost)
 	mux.HandleFunc("POST /api/mission", s.handleMissionStart)
 	mux.HandleFunc("GET /api/mission/current", s.handleMissionCurrent)
 	mux.HandleFunc("POST /api/mission/status", s.handleMissionStatus)

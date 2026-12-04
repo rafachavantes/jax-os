@@ -354,13 +354,7 @@ func ParseAnswerBody(raw map[string]any) (answer core.AnswerRequest, err error) 
 	if core.ControlCharsRe.MatchString(reply) {
 		fail("reply contains control characters")
 	}
-	lines := 0
-	for _, line := range strings.Split(strings.ReplaceAll(reply, "\r\n", "\n"), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line != "" {
-			lines++
-		}
-	}
+	lines := len(strings.FieldsFunc(reply, func(r rune) bool { return r == '\r' || r == '\n' }))
 	if lines < 1 || lines > core.WorkflowLimitQuestions {
 		fail("reply must have 1-%d non-empty lines", core.WorkflowLimitQuestions)
 	}

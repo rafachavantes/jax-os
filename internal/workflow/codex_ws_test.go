@@ -40,7 +40,7 @@ func startTestWSServer(t *testing.T, handler func(*testWSConn)) string {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		r := bufio.NewReader(conn)
 		key := ""
 		for {
@@ -289,7 +289,7 @@ func TestCollectCodexSnapshotPreDedupTruncation(t *testing.T) {
 func TestCollectCodexSnapshotOwnerCacheAndConcurrentReads(t *testing.T) {
 	const idA = "0191f0aa-dddd-7000-8000-00000000000a"
 	const idB = "0191f0aa-dddd-7000-8000-00000000000b"
-	var ids []string = []string{idA, idB}
+	ids := []string{idA, idB}
 	serve := func(c *testWSConn) {
 		for {
 			req := readRPCRequest(t, c)

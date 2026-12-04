@@ -205,11 +205,11 @@ type WorkflowEventRow struct {
 }
 
 type WorkflowSessionInput struct {
-	Project         string
-	Session         string
-	Pane            string
-	Role            string
-	TmuxIncarnation string
+	Project         string `json:"project"`
+	Session         string `json:"session"`
+	Pane            string `json:"pane"`
+	Role            string `json:"role"`
+	TmuxIncarnation string `json:"tmux_incarnation"`
 }
 
 type AnswerRequest struct {

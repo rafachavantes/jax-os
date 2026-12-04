@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -570,5 +569,5 @@ func CodexQueueMessage(ctx context.Context, runner host.CmdRunner, threadID, tex
 	if errors.As(err, &execErr) || errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		return errors.New("codex queue cli missing")
 	}
-	return fmt.Errorf("codex queue failed")
+	return errors.New("codex queue failed")
 }

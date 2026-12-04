@@ -114,7 +114,7 @@ func insertWorkflowEventTx(ctx context.Context, tx *Tx, ev core.IngressEvent, we
 	if err != nil {
 		return core.WorkflowEventRow{}, err
 	}
-	delivery := "local"
+	var delivery string
 	switch {
 	case paneLessQuestion:
 		delivery = "local"

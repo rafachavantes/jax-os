@@ -81,13 +81,16 @@ func deriveCapsuleTx(ctx context.Context, tx *Tx, ev core.IngressEvent, classifi
 	}
 
 	if ev.HarnessSession != nil && (ev.Emitter == "claude-stop" || ev.Emitter == "codex-stop" || ev.Emitter == "agy-stop") {
-		callerClause := "AND (json_extract(s.payload, '$.caller') IS NULL OR json_extract(s.payload, '$.caller') = 'claude')"
+		var callerClause string
 		args := []any{*ev.HarnessSession}
-		if ev.Emitter == "codex-stop" {
+		switch ev.Emitter {
+		case "codex-stop":
 			callerClause = "AND json_extract(s.payload, '$.caller') = 'codex' AND s.project = ?"
 			args = append(args, ev.Project)
-		} else if ev.Emitter == "agy-stop" {
+		case "agy-stop":
 			callerClause = "AND json_extract(s.payload, '$.caller') = 'agy'"
+		default:
+			callerClause = "AND (json_extract(s.payload, '$.caller') IS NULL OR json_extract(s.payload, '$.caller') = 'claude')"
 		}
 		var inFlight int64
 		err := tx.QueryRowContext(ctx,
