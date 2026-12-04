@@ -390,20 +390,20 @@ func upsertOpenCodeSessionFactTx(ctx context.Context, tx *Tx, sessionID, project
 	return err
 }
 
-func upsertNativeUsageItemTx(ctx context.Context, tx *Tx, item NativeUsageItem) (string, error) {
+func upsertNativeUsageItemTx(ctx context.Context, tx *Tx, item NativeUsageItem) (string, string, error) {
 	resolved, err := resolveCodexModelTx(ctx, tx, item)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	existing, err := getNativeItemRow(ctx, tx, resolved.Harness, resolved.ItemID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	merged := resolved
 	if existing != nil {
 		merged, err = MergeNativeItem(*existing, resolved)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	if resolved.Harness == "opencode" {
@@ -413,7 +413,7 @@ func upsertNativeUsageItemTx(ctx context.Context, tx *Tx, item NativeUsageItem) 
 		merged.RawModel = resolved.RawModel
 	}
 	if err := writeItemTx(ctx, tx, merged); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if merged.Harness == "opencode" {
 		projection := ""
@@ -421,13 +421,13 @@ func upsertNativeUsageItemTx(ctx context.Context, tx *Tx, item NativeUsageItem) 
 			projection = *merged.Projection
 		}
 		if err := upsertOpenCodeSessionFactTx(ctx, tx, merged.SessionID, projection, merged.UpdatedTs); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	if existing != nil {
-		return "updated", nil
+		return "updated", merged.Day, nil
 	}
-	return "inserted", nil
+	return "inserted", merged.Day, nil
 }
 
 // UpsertNativeUsageItem stores one normalized item and returns inserted/updated.
@@ -435,7 +435,7 @@ func UpsertNativeUsageItem(ctx context.Context, writer *DbWriter, item NativeUsa
 	status := ""
 	err := writer.WriteTx(ctx, func(tx *Tx) error {
 		var err error
-		status, err = upsertNativeUsageItemTx(ctx, tx, item)
+		status, _, err = upsertNativeUsageItemTx(ctx, tx, item)
 		return err
 	})
 	return status, err

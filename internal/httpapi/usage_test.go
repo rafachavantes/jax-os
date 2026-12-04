@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,72 @@ func TestTokensUsageCollectSafeEnvelopeWithoutDB(t *testing.T) {
 	body := decodeBody(t, rec)
 	if rec.Code != 200 || body["ok"] != false || body["error"] != "usage unavailable" {
 		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestTokensUsageCollectMultiPassHistoricalFilesRolledUpImmediately(t *testing.T) {
+	env := usageTestEnv(t)
+	collector, roots := collectorForEnv(t, env)
+	env.srv = New(Options{
+		DB:             env.handle,
+		JaxosHome:      env.jaxosHome,
+		UserHome:       env.userHome,
+		LookupEnv:      func(string) (string, bool) { return "", false },
+		Now:            func() time.Time { return env.now },
+		Cores:          func() int { return 4 },
+		Hostname:       func() (string, error) { return "testhost", nil },
+		UsageCollector: collector,
+	})
+
+	writeHistoricalBatch := func(start, count int) {
+		t.Helper()
+		dir := filepath.Join(roots.Claude, "proj")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := start; i < start+count; i++ {
+			idx := strconv.Itoa(i)
+			line := `{"type":"assistant","sessionId":"sess-` + idx + `","timestamp":"2026-11-08T10:00:00Z",` +
+				`"message":{"id":"m-` + idx + `","model":"claude-sonnet-5-5","usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "f"+idx+".jsonl"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 8 files dated 10 days ago exceed maxFilesPerPass=6 and require >=2 passes.
+	writeHistoricalBatch(0, 8)
+	rec := env.do(t, "POST", "/api/tokens/usage/collect", "", nil)
+	body := decodeBody(t, rec)
+	if rec.Code != 200 || body["ok"] != true {
+		t.Fatalf("collect = %d %v", rec.Code, body)
+	}
+	data := body["data"].(map[string]any)
+	if data["caughtUp"] != true || data["passes"].(float64) < 2 {
+		t.Fatalf("collect data = %v", data)
+	}
+	snapshot := decodeBody(t, env.do(t, "GET", "/api/tokens/usage?range=30d", "", nil))
+	if snapshot["ok"] != true {
+		t.Fatalf("snapshot = %v", snapshot)
+	}
+	if tokens := snapshot["data"].(map[string]any)["totalTokens"].(float64); tokens != 120 {
+		t.Fatalf("tokens after initial multi-pass = %v want 120", tokens)
+	}
+
+	// Adding 8 more historical files on the same UTC day (after full_refresh_day is set)
+	// must also roll up immediately without waiting for the next UTC day.
+	env.now = env.now.Add(61 * time.Second)
+	writeHistoricalBatch(8, 8)
+	rec = env.do(t, "POST", "/api/tokens/usage/collect", "", nil)
+	body = decodeBody(t, rec)
+	if rec.Code != 200 || body["ok"] != true {
+		t.Fatalf("second collect = %d %v", rec.Code, body)
+	}
+	if body["data"].(map[string]any)["caughtUp"] != true {
+		t.Fatalf("second collect data = %v", body["data"])
+	}
+	snapshot = decodeBody(t, env.do(t, "GET", "/api/tokens/usage?range=30d", "", nil))
+	if tokens := snapshot["data"].(map[string]any)["totalTokens"].(float64); tokens != 240 {
+		t.Fatalf("tokens after same-day historical batch = %v want 240", tokens)
 	}
 }

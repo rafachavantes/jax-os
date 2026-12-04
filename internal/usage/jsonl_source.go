@@ -95,6 +95,7 @@ type jsonlSourceResult struct {
 	filesDone  int64
 	stalled    bool
 	progressed bool
+	minDay     string
 }
 
 func (c *Collector) jsonlRoot(source string) string {
@@ -166,11 +167,12 @@ func (c *Collector) runJsonlSourcePass(ctx context.Context, source string) jsonl
 	}
 	progressed := false
 	rootUnavailable := false
+	minDay := ""
 	if known == 0 {
 		progressed = c.discoveryPass(ctx, source, realRoot, warnings) || progressed
-		c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
+		minDay = c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
 	} else {
-		c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
+		minDay = c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
 		progressed = c.discoveryPass(ctx, source, realRoot, warnings) || progressed
 	}
 
@@ -192,6 +194,7 @@ func (c *Collector) runJsonlSourcePass(ctx context.Context, source string) jsonl
 	}
 	result := c.jsonlResult(ctx, source, warnings, state, counts.Total, progressed)
 	result.filesDone = counts.Done
+	result.minDay = minDay
 	return result
 }
 
@@ -473,15 +476,26 @@ func (c *Collector) registerEntry(ctx context.Context, source, dirPath string, e
 	}
 }
 
-func (c *Collector) ingestionPass(ctx context.Context, source, realRoot string, maxBytes int64, warnings *warningBag, agyMeta map[string]AgyConversationMeta) {
+func earlierDay(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" || a <= b {
+		return a
+	}
+	return b
+}
+
+func (c *Collector) ingestionPass(ctx context.Context, source, realRoot string, maxBytes int64, warnings *warningBag, agyMeta map[string]AgyConversationMeta) string {
 	now := c.now().Unix()
 	candidates, err := db.SelectIngestionCandidates(ctx, c.opts.DB.Writer(), source, now, jsonlMaxFilesPerPass)
 	if err != nil {
 		warnings.add("read-failed")
-		return
+		return ""
 	}
 	filesProcessed := 0
 	var bytesRead int64
+	minDay := ""
 	for _, candidate := range candidates {
 		if filesProcessed >= jsonlMaxFilesPerPass || bytesRead >= maxBytes {
 			break
@@ -490,11 +504,13 @@ func (c *Collector) ingestionPass(ctx context.Context, source, realRoot string, 
 		if result.processed {
 			filesProcessed++
 		}
+		minDay = earlierDay(minDay, result.minDay)
 		bytesRead += result.bytes
 		if result.pending {
 			break
 		}
 	}
+	return minDay
 }
 
 type ingestResult struct {
@@ -503,6 +519,7 @@ type ingestResult struct {
 	items     int64
 	bytes     int64
 	pending   bool
+	minDay    string
 }
 
 func generationFor(previous *db.NativeFileCheckpoint, physical string, truncated bool) string {
@@ -746,11 +763,12 @@ func (c *Collector) ingestFile(ctx context.Context, source, realRoot string, can
 		value := "incomplete-tail"
 		next.Warning = &value
 	}
-	if _, err := db.ApplyFileBatch(ctx, c.opts.DB.Writer(), db.FileBatch{
+	batchResult, err := db.ApplyFileBatch(ctx, c.opts.DB.Writer(), db.FileBatch{
 		Checkpoint: next, ExpectedPrior: checkpoint, Items: items, Contexts: contexts, Now: now,
-	}); err != nil {
+	})
+	if err != nil {
 		warnings.add("checkpoint-conflict")
 		return ingestResult{bytes: sourceBytes}
 	}
-	return ingestResult{processed: true, items: int64(len(items)), bytes: sourceBytes}
+	return ingestResult{processed: true, items: int64(len(items)), bytes: sourceBytes, minDay: batchResult.MinDay}
 }

@@ -108,8 +108,10 @@ func (c *Collector) runPassLocked(ctx context.Context) error {
 		"opencode": settings.Integrations.Agents.Opencode,
 		"agy":      settings.Integrations.Agents.Agy,
 	}
+	dirtyDays := make([]string, len(db.UsageHarnesses))
 	var wait sync.WaitGroup
-	for _, source := range db.UsageHarnesses {
+	for index, source := range db.UsageHarnesses {
+		index := index
 		source := source
 		wait.Add(1)
 		go func() {
@@ -121,13 +123,16 @@ func (c *Collector) runPassLocked(ctx context.Context) error {
 					}, c.now().Unix())
 				}
 			}()
-			c.runOneSource(ctx, source, enabled[source])
+			dirtyDays[index] = c.runOneSource(ctx, source, enabled[source])
 		}()
 	}
 	wait.Wait()
-	_, _ = db.AttributeOpenCodeModels(ctx, c.opts.DB.Writer())
-	_, _ = ResolveUsageProjects(ctx, c.opts.DB, c.projectDeps(settings))
-	_ = db.RefreshUsageRollups(ctx, c.opts.DB.Writer(), c.now().Unix())
+	attrChanged, _ := db.AttributeOpenCodeModels(ctx, c.opts.DB.Writer())
+	projResolved, _ := ResolveUsageProjects(ctx, c.opts.DB, c.projectDeps(settings))
+	if attrChanged > 0 || projResolved > 0 {
+		dirtyDays = append(dirtyDays, db.UtcDay(c.now().Unix()-90*86400))
+	}
+	_ = db.RefreshUsageRollups(ctx, c.opts.DB.Writer(), c.now().Unix(), dirtyDays...)
 	return nil
 }
 
@@ -160,7 +165,7 @@ func (c *Collector) previousStatus(ctx context.Context, source string) *db.Sourc
 	return nil
 }
 
-func (c *Collector) runOneSource(ctx context.Context, source string, enabled bool) {
+func (c *Collector) runOneSource(ctx context.Context, source string, enabled bool) string {
 	now := c.now().Unix()
 	previous := c.previousStatus(ctx, source)
 	lastRefresh := (*int64)(nil)
@@ -171,11 +176,11 @@ func (c *Collector) runOneSource(ctx context.Context, source string, enabled boo
 		_ = db.SetNativeSourceStatus(ctx, c.opts.DB.Writer(), db.SourceCoverage{
 			Source: source, State: "disabled", LastRefresh: lastRefresh, Warnings: []string{},
 		}, now)
-		return
+		return ""
 	}
 	if previous != nil && previous.State == "available" && previous.LastRefresh != nil &&
 		now-*previous.LastRefresh < jsonlRefreshSeconds {
-		return
+		return ""
 	}
 	if source == "opencode" {
 		result := c.openCodeSourcePass(ctx)
@@ -188,7 +193,7 @@ func (c *Collector) runOneSource(ctx context.Context, source string, enabled boo
 			Source: source, State: result.state, LastRefresh: refresh,
 			Progress: result.progress, Warnings: result.warnings,
 		}, c.now().Unix())
-		return
+		return result.minDay
 	}
 	result := c.runJsonlSourcePass(ctx, source)
 	healthy := result.state != "unavailable" && !result.stalled
@@ -210,6 +215,7 @@ func (c *Collector) runOneSource(ctx context.Context, source string, enabled boo
 		Progress: &db.SourceProgress{FilesDone: result.filesDone, FilesTotal: result.filesTotal},
 		Warnings: result.warnings,
 	}, c.now().Unix())
+	return result.minDay
 }
 
 // CollectSource is one source's status in the collect response.

@@ -246,6 +246,14 @@ func TestPrunePreservesFrozenRollups(t *testing.T) {
 	if last.TotalTokens != 3 {
 		t.Fatalf("frozen wiped = %+v", last)
 	}
+	// Even an explicit dirty day before frozen_through_day must clamp to frozen_through_day.
+	if err := RefreshUsageRollups(usageCtx(), handle.Writer(), usageNow, "2026-08-01"); err != nil {
+		t.Fatal(err)
+	}
+	clamped := querySnapshot(t, handle, UsageQueryParams{From: ptrOf("2026-07-18"), To: ptrOf("2026-08-05")})
+	if clamped.TotalTokens != 3 {
+		t.Fatalf("frozen wiped by dirty day = %+v", clamped)
+	}
 }
 
 func TestAttributeOpenCodeModels(t *testing.T) {
