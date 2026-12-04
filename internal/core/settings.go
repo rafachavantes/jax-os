@@ -29,14 +29,24 @@ type AgentIntegrations struct {
 	Agy      bool `json:"agy"`
 }
 
+// SubscriptionIntegrations decouples the experimental quota meters from the
+// agent switches; nil means "derive from Agents".
+type SubscriptionIntegrations struct {
+	Claude     bool `json:"claude"`
+	Codex      bool `json:"codex"`
+	OpencodeGo bool `json:"opencodeGo"`
+	Agy        bool `json:"agy"`
+}
+
 type Integrations struct {
-	Linear     bool              `json:"linear"`
-	Ttyd       bool              `json:"ttyd"`
-	Webhook    bool              `json:"webhook"`
-	Agents     AgentIntegrations `json:"agents"`
-	Classifier bool              `json:"classifier"`
-	Github     bool              `json:"github"`
-	Vault      bool              `json:"vault"`
+	Linear        bool                      `json:"linear"`
+	Ttyd          bool                      `json:"ttyd"`
+	Webhook       bool                      `json:"webhook"`
+	Agents        AgentIntegrations         `json:"agents"`
+	Subscriptions *SubscriptionIntegrations `json:"subscriptions,omitempty"`
+	Classifier    bool                      `json:"classifier"`
+	Github        bool                      `json:"github"`
+	Vault         bool                      `json:"vault"`
 }
 
 type GeneralSettings struct {
@@ -54,6 +64,7 @@ var (
 	monitoredUnitKeys      = []string{"user", "system"}
 	agentKeys              = []string{"claude", "codex", "opencode", "agy"}
 	legacySubscriptionKeys = []string{"claude", "codex", "opencodeGo"}
+	subscriptionKeys       = []string{"claude", "codex", "opencodeGo", "agy"}
 	boolIntegrationKeys    = []string{"linear", "ttyd", "webhook", "classifier", "github", "vault"}
 	integrationKeys        = []string{"linear", "ttyd", "webhook", "classifier", "github", "vault", "agents", "subscriptions", "hermesTokens"}
 )
@@ -286,7 +297,47 @@ func parseIntegrations(raw json.RawMessage) (Integrations, error) {
 		return out, err
 	}
 	out.Agents = agents
+	// A subscriptions OBJECT alongside agents is the independent quota-meter
+	// switch and must be validated strictly (never silently fall back to
+	// agents). A non-object legacy value is ignored, preserving Wave 1.
+	if rawSubs, ok := obj["subscriptions"]; ok {
+		if _, hasAgents := obj["agents"]; hasAgents {
+			if trimmed := bytes.TrimSpace(rawSubs); len(trimmed) > 0 && trimmed[0] == '{' {
+				inner, err := decodeStrictObject(rawSubs)
+				if err != nil {
+					return out, err
+				}
+				if !closed(inner, subscriptionKeys) {
+					return out, errNotObject
+				}
+				bools, err := parseBools(inner, subscriptionKeys)
+				if err != nil {
+					return out, err
+				}
+				out.Subscriptions = &SubscriptionIntegrations{
+					Claude:     bools["claude"],
+					Codex:      bools["codex"],
+					OpencodeGo: bools["opencodeGo"],
+					Agy:        bools["agy"],
+				}
+			}
+		}
+	}
 	return out, nil
+}
+
+// EffectiveSubscriptions returns the explicit quota-meter switches when set,
+// otherwise the agent switches (legacy behavior).
+func (i Integrations) EffectiveSubscriptions() SubscriptionIntegrations {
+	if i.Subscriptions != nil {
+		return *i.Subscriptions
+	}
+	return SubscriptionIntegrations{
+		Claude:     i.Agents.Claude,
+		Codex:      i.Agents.Codex,
+		OpencodeGo: i.Agents.Opencode,
+		Agy:        i.Agents.Agy,
+	}
 }
 
 // ParseSettings strictly parses $JAXOS_HOME/settings.json bytes.
