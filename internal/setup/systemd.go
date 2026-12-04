@@ -116,7 +116,12 @@ func applySystemd(ctx context.Context, plan *Plan, guard *guard, opts Options, c
 		}
 	}
 	if plan.DryRun {
+		for _, timer := range legacyTimers {
+			plan.Add("systemd", "systemctl --user disable --now "+timer, "if active (legacy)")
+		}
 		plan.Add("systemd", "systemctl --user daemon-reload", "would-run")
+		plan.Add("systemd", "systemctl --user enable jaxos.service", "would-run")
+		plan.Add("systemd", "systemctl --user restart jaxos.service", "would-run")
 		return nil
 	}
 

@@ -280,6 +280,20 @@ func TestApplyDryRunTouchesNothing(t *testing.T) {
 	if len(plan.Actions) == 0 {
 		t.Fatal("dry-run produced no plan")
 	}
+	joined := strings.Join(plan.Lines(), "\n")
+	for _, needle := range []string{
+		"jaxos.service",
+		"systemctl --user daemon-reload",
+		"systemctl --user enable jaxos.service",
+		"systemctl --user restart jaxos.service",
+		"systemctl --user disable --now jaxos-metrics.timer (if active (legacy))",
+		"systemctl --user disable --now jaxos-usage.timer (if active (legacy))",
+		"systemctl --user disable --now jaxos-workflow-poll.timer (if active (legacy))",
+	} {
+		if !strings.Contains(joined, needle) {
+			t.Fatalf("dry-run plan missing %q:\n%s", needle, joined)
+		}
+	}
 }
 
 func TestApplyRefusesSymlinkedSkillDir(t *testing.T) {
