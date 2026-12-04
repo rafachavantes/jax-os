@@ -1,0 +1,192 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/rafachavantes/jax-os/internal/db"
+	workflowskills "github.com/rafachavantes/jax-os/workflow/skills"
+)
+
+var (
+	skillNames = []string{"jaxflow", "jax-init", "jaxflow-mission"}
+	skillRoots = []string{".claude/skills", ".codex/skills", ".agents/skills"}
+	shimNames  = []string{"jaxflow", "jaxflow-hook", "jax-init"}
+)
+
+// Apply performs the installation (or records the redacted plan in dry-run).
+// Config validation and environment-value validation happen before any write.
+func Apply(ctx context.Context, plan *Plan, opts Options, cfg Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if err := validateEnvValues(cfg.Secrets); err != nil {
+		return err
+	}
+	for _, warning := range cfg.Warnings() {
+		plan.Warn(warning)
+	}
+	if !plan.DryRun {
+		report := RunPreflight(ctx, opts, cfg)
+		if failures := report.RequiredFailures(); len(failures) > 0 {
+			failure := failures[0]
+			return fmt.Errorf("setup-refused: preflight %s failed: %s", failure.Name, failure.Detail)
+		}
+	}
+	guard := newGuard(opts)
+
+	if plan.DryRun {
+		plan.Add("state", opts.JaxosHome, "0700")
+	} else if err := guard.ensureDir(opts.JaxosHome, 0o700); err != nil {
+		return err
+	}
+	if err := applyEnvFile(plan, guard, opts, cfg); err != nil {
+		return err
+	}
+	if err := applyState(ctx, plan, guard, opts, cfg); err != nil {
+		return err
+	}
+	if err := applyAgentSettings(plan, guard, opts, cfg); err != nil {
+		return err
+	}
+	if cfg.InstallSkills {
+		if err := applySkills(plan, guard, opts); err != nil {
+			return err
+		}
+	}
+	if cfg.InstallShims {
+		if err := applyShims(plan, guard, opts); err != nil {
+			return err
+		}
+	}
+	if cfg.InstallHooks {
+		if err := InstallHooks(plan, opts, cfg); err != nil {
+			return err
+		}
+	}
+	if cfg.InstallSystemd {
+		if err := applySystemd(ctx, plan, guard, opts, cfg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyState(ctx context.Context, plan *Plan, guard *guard, opts Options, cfg Config) error {
+	settingsPath := filepath.Join(opts.JaxosHome, "settings.json")
+	dbPath := filepath.Join(opts.JaxosHome, "jaxos.db")
+	if plan.DryRun {
+		plan.Add("database", dbPath, "user_version=19 + rule_docs seed")
+		plan.Add("settings", settingsPath, "0600")
+		return nil
+	}
+	handle, err := db.OpenHome(ctx, opts.JaxosHome, opts.UserHome, "")
+	if err != nil {
+		return fmt.Errorf("setup: open database: %w", err)
+	}
+	defer func() { _ = handle.Close() }()
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	if err := db.WriteGeneralSettings(ctx, handle.Writer(), opts.JaxosHome, cfg.GeneralSettings(), now()); err != nil {
+		return fmt.Errorf("setup: write settings: %w", err)
+	}
+	plan.Add("database", dbPath, fmt.Sprintf("user_version=%d + rule_docs seed", db.SchemaVersion))
+	plan.Add("settings", settingsPath, "0600")
+	return nil
+}
+
+func applyAgentSettings(plan *Plan, guard *guard, opts Options, cfg Config) error {
+	path := filepath.Join(opts.JaxosHome, "agent-settings.json")
+	if cfg.AgentSettings == nil {
+		plan.Add("agent-settings", path, "untouched")
+		return nil
+	}
+	raw := bytes.TrimSpace(*cfg.AgentSettings)
+	if plan.DryRun {
+		plan.Add("agent-settings", path, "write 0600")
+		return nil
+	}
+	if err := guard.ensureDir(opts.JaxosHome, 0o700); err != nil {
+		return err
+	}
+	if backup, err := guard.backupFile(path); err != nil {
+		return err
+	} else if backup != "" {
+		plan.Add("backup", backup, "agent-settings")
+	}
+	if err := guard.atomicReplace(path, append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	plan.Add("agent-settings", path, "write 0600")
+	return nil
+}
+
+func applySkills(plan *Plan, guard *guard, opts Options) error {
+	for _, root := range skillRoots {
+		for _, name := range skillNames {
+			source, err := workflowskills.FS.ReadFile(name + "/SKILL.md")
+			if err != nil {
+				return err
+			}
+			dest := filepath.Join(opts.UserHome, root, name, "SKILL.md")
+			existing, readErr := readNoSymlink(dest)
+			switch {
+			case readErr == nil && bytes.Equal(existing, source):
+				plan.Add("skill", dest, "keep")
+				continue
+			case readErr != nil && !errors.Is(readErr, os.ErrNotExist):
+				return readErr
+			}
+			action := "create"
+			if readErr == nil {
+				action = "update"
+			}
+			if plan.DryRun {
+				plan.Add("skill", dest, action)
+				continue
+			}
+			if err := guard.ensureDir(filepath.Dir(dest), 0o755); err != nil {
+				return err
+			}
+			if readErr == nil {
+				if backup, err := guard.backupFile(dest); err != nil {
+					return err
+				} else if backup != "" {
+					plan.Add("backup", backup, "skill")
+				}
+			}
+			if err := guard.atomicReplace(dest, source, 0o600); err != nil {
+				return err
+			}
+			plan.Add("skill", dest, action)
+		}
+	}
+	return nil
+}
+
+func applyShims(plan *Plan, guard *guard, opts Options) error {
+	bin, err := guard.jaxosBinary(opts)
+	if err != nil {
+		return err
+	}
+	for _, name := range shimNames {
+		path := filepath.Join(opts.UserHome, ".local", "bin", name)
+		if plan.DryRun {
+			plan.Add("shim", path, "-> "+bin)
+			continue
+		}
+		action, err := guard.installShim(path, bin)
+		if err != nil {
+			return err
+		}
+		plan.Add("shim", path, action+" -> "+bin)
+	}
+	return nil
+}

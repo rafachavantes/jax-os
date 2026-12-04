@@ -114,6 +114,14 @@ func installHookFile(guard *guard, plan *Plan, target hookFile, prefix string) e
 		return nil
 	}
 
+	kind := "update"
+	if !existed {
+		kind = "create"
+	}
+	if plan.DryRun {
+		plan.Add("hooks", target.path, target.harness+" "+kind)
+		return nil
+	}
 	payload, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err
@@ -129,10 +137,6 @@ func installHookFile(guard *guard, plan *Plan, target hookFile, prefix string) e
 	}
 	if err := guard.atomicReplace(target.path, payload, 0o600); err != nil {
 		return err
-	}
-	kind := "update"
-	if !existed {
-		kind = "create"
 	}
 	plan.Add("hooks", target.path, target.harness+" "+kind)
 	return nil
@@ -199,45 +203,6 @@ func mergeHookObject(harness string, example, original map[string]any, prefix st
 	}
 	original["hooks"] = hooks
 	return original, nil
-}
-
-func mergeAgy(example, original map[string]any, prefix string) error {
-	exampleGroup, ok := example["jaxflow"].(map[string]any)
-	if !ok {
-		return errors.New("setup: embedded agy hook template is malformed")
-	}
-	group, err := objectField(original, "jaxflow")
-	if err != nil {
-		return err
-	}
-	for event, rawEntries := range exampleGroup {
-		entries, _ := rawEntries.([]any)
-		current, _ := group[event].([]any)
-		migrateEntries(current, prefix)
-		present := map[string]bool{}
-		for _, entry := range current {
-			for _, mode := range entryModes(entry) {
-				present[mode] = true
-			}
-		}
-		for _, entry := range entries {
-			missing := false
-			for _, mode := range entryModes(entry) {
-				if !present[mode] {
-					missing = true
-				}
-			}
-			if missing {
-				current = append(current, rewriteEntry(entry, prefix))
-				for _, mode := range entryModes(entry) {
-					present[mode] = true
-				}
-			}
-		}
-		group[event] = current
-	}
-	original["jaxflow"] = group
-	return nil
 }
 
 func objectField(parent map[string]any, key string) (map[string]any, error) {
