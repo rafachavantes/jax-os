@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/rafachavantes/jax-os/internal/configedit"
 	"github.com/rafachavantes/jax-os/internal/core"
 )
 
@@ -235,6 +238,47 @@ func TestUpdateStatusMDRefusesSymlinks(t *testing.T) {
 	if data, _ := os.ReadFile(outsideStatus); string(data) != "do not touch" {
 		t.Fatalf("symlinked status.md was written: %s", data)
 	}
+}
+
+func TestUpdateStatusMDSkipsFIFO(t *testing.T) {
+	e, out, _ := testEnv(t)
+	repo := filepath.Join(e.AllowlistRoot, "repo-fifo")
+	statusDir := filepath.Join(repo, ".jax-os")
+	if err := os.MkdirAll(statusDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fifoPath := filepath.Join(statusDir, "status.md")
+	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		UpdateStatusMD(e, StatusManifest{Repo: repo, Kind: "build", Branch: "feat/fifo", WorkerSummary: "should skip"})
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("UpdateStatusMD blocked on FIFO status.md")
+	}
+
+	info, err := os.Lstat(fifoPath)
+	if err != nil {
+		t.Fatalf("FIFO missing after UpdateStatusMD: %v", err)
+	}
+	if info.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("status.md mode = %v, expected FIFO to remain untouched", info.Mode())
+	}
+	if !strings.Contains(out.String(), "status.md: skipped") {
+		t.Fatalf("expected skip notice, got %q", out.String())
+	}
+	lockPath := filepath.Join(repo, ".local", "runs", "locks", "status.lock")
+	claim, err := configedit.ClaimLock(lockPath)
+	if err != nil {
+		t.Fatalf("status.lock was not released: %v", err)
+	}
+	_ = claim.Close()
 }
 
 func TestUpdateStatusMDConcurrentReadersNeverSeePartialFile(t *testing.T) {

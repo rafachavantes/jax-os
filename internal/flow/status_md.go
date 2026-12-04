@@ -162,7 +162,7 @@ func acquireStatusLock(e *Env, owner string) (*configedit.LockClaim, bool) {
 }
 
 func readStatusFile(dirFD int) ([]byte, error) {
-	fd, err := unix.Openat(dirFD, "status.md", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(dirFD, "status.md", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
