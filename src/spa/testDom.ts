@@ -306,6 +306,8 @@ export class FakeElement extends FakeNode {
   disabled = false;
   value = "";
   checked = false;
+  selected = false;
+  defaultSelected = false;
 
   constructor(tagName: string, ownerDocument: FakeDocument, namespaceURI = "http://www.w3.org/1999/xhtml") {
     const upper = namespaceURI === "http://www.w3.org/1999/xhtml" ? tagName.toUpperCase() : tagName;
@@ -337,6 +339,20 @@ export class FakeElement extends FakeNode {
   }
   set id(val: string) {
     this.attributes.set("id", String(val));
+  }
+
+  get name(): string {
+    return this.attributes.get("name") ?? "";
+  }
+  set name(val: string) {
+    this.attributes.set("name", String(val));
+  }
+
+  get type(): string {
+    return this.attributes.get("type") ?? (this.tagName === "INPUT" ? "text" : "");
+  }
+  set type(val: string) {
+    this.attributes.set("type", String(val));
   }
 
   get className(): string {
@@ -384,6 +400,10 @@ export class FakeElement extends FakeNode {
 
   get children(): FakeElement[] {
     return this.childNodes.filter((n): n is FakeElement => n instanceof FakeElement);
+  }
+
+  get options(): FakeElement[] {
+    return findElements(this, (el) => el.tagName === "OPTION");
   }
 
   getAttribute(name: string): string | null {
@@ -440,6 +460,9 @@ export class FakeElement extends FakeNode {
   click(): void {
     this.dispatchEvent(new FakeMouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
   }
+
+  attachEvent(): void {}
+  detachEvent(): void {}
 }
 
 export class FakeHTMLElement extends FakeElement {}

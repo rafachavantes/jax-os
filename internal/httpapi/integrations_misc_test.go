@@ -321,3 +321,52 @@ func TestTokensSubscriptionsPayloadShape(t *testing.T) {
 		t.Fatalf("token leaked: %s", raw)
 	}
 }
+
+func TestSettingsSubscriptionsRoundTripMeterOnAgentOff(t *testing.T) {
+	env, subs := newSubsHTTPEnv(t, defaultSubsRespond)
+	body := decodeBody(t, env.do(t, "PUT", "/api/settings",
+		`{"integrations":{"agents":{"claude":false,"codex":false,"opencode":false,"agy":false},"subscriptions":{"opencodeGo":true}}}`, nil))
+	if body["ok"] != true {
+		t.Fatalf("PUT = %v", body)
+	}
+	settingsBody := decodeBody(t, env.do(t, "GET", "/api/settings", "", nil))
+	integrations := settingsBody["data"].(map[string]any)["integrations"].(map[string]any)
+	subsData, ok := integrations["subscriptions"].(map[string]any)
+	if !ok || subsData["opencodeGo"] != true {
+		t.Fatalf("persisted subscriptions = %v", integrations["subscriptions"])
+	}
+	data := subsPayload(t, decodeBody(t, env.do(t, "GET", "/api/tokens/subscriptions", "", nil)))
+	if opencode := data["opencode"].(map[string]any); opencode["ok"] != true {
+		t.Fatalf("opencode must collect with its agent off: %v", opencode)
+	}
+	for _, name := range []string{"anthropic", "codex", "gemini"} {
+		if entry := data[name].(map[string]any); entry["error"] != "disabled" {
+			t.Fatalf("%s = %v", name, entry)
+		}
+	}
+	if got := atomic.LoadInt32(&subs.requests); got != 1 {
+		t.Fatalf("upstream requests = %d", got)
+	}
+}
+
+func TestSettingsSubscriptionsRoundTripMeterOffAgentOn(t *testing.T) {
+	env, subs := newSubsHTTPEnv(t, defaultSubsRespond)
+	body := decodeBody(t, env.do(t, "PUT", "/api/settings",
+		`{"integrations":{"agents":{"claude":true,"codex":false,"opencode":false,"agy":false},"subscriptions":{"claude":false}}}`, nil))
+	if body["ok"] != true {
+		t.Fatalf("PUT = %v", body)
+	}
+	settingsBody := decodeBody(t, env.do(t, "GET", "/api/settings", "", nil))
+	integrations := settingsBody["data"].(map[string]any)["integrations"].(map[string]any)
+	subsData, ok := integrations["subscriptions"].(map[string]any)
+	if !ok || subsData["claude"] != false {
+		t.Fatalf("persisted subscriptions = %v", integrations["subscriptions"])
+	}
+	data := subsPayload(t, decodeBody(t, env.do(t, "GET", "/api/tokens/subscriptions", "", nil)))
+	if anthropic := data["anthropic"].(map[string]any); anthropic["error"] != "disabled" {
+		t.Fatalf("anthropic must stay disabled: %v", anthropic)
+	}
+	if got := atomic.LoadInt32(&subs.requests); got != 0 {
+		t.Fatalf("a disabled meter made %d upstream requests", got)
+	}
+}

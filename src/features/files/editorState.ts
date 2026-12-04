@@ -2,6 +2,12 @@ import type { Envelope } from "@/lib/api";
 import type { FileRead, Root } from "@/types/files";
 import type { EditPatch, EditState } from "@/lib/filesState";
 
+// The exact path form MonacoEditor uses for monaco.Uri.file(...): a leading "/"
+// with any extra leading slashes stripped. NEVER Uri.parse on a raw path.
+export function monacoFilePath(path: string): string {
+  return "/" + path.replace(/^\/+/, "");
+}
+
 export function disposeUnattachedModels(
   getModel: (path: string) => { dispose: () => void } | null,
   retired: readonly string[],

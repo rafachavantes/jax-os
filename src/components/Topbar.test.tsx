@@ -1,8 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-const harness = vi.hoisted(() => ({ mission: new Map<string, { data: unknown }>(), subscriptions: { data: undefined as unknown } }));
+const harness = vi.hoisted(() => ({
+  mission: new Map<string, { data: unknown }>(),
+  subscriptions: { data: undefined as unknown },
+  settings: {
+    ok: true as const,
+    data: { integrations: { subscriptions: { claude: true, codex: true, opencodeGo: true, agy: true } } },
+  },
+}));
+const tokensSpy = vi.hoisted(() => vi.fn());
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key, useLocale: () => "en-US" }));
 const nav = vi.hoisted(() => ({ pathname: "/" }));
@@ -17,7 +25,13 @@ vi.mock("./mission/AfkToggle", () => ({ AfkToggle: () => createElement("div", { 
 vi.mock("@/lib/useMission", () => ({
   useMission: (endpoint: string) => harness.mission.get(endpoint) ?? { data: undefined },
 }));
-vi.mock("@/lib/useTokensApi", () => ({ useTokensApi: () => harness.subscriptions }));
+vi.mock("@/lib/useTokensApi", () => ({
+  useTokensApi: (...args: unknown[]) => {
+    tokensSpy(...args);
+    return harness.subscriptions;
+  },
+}));
+vi.mock("@/lib/settingsQuery", () => ({ useGeneralSettings: () => ({ data: harness.settings }) }));
 
 import { hubStatusKey, liveSourceCount, meterShown, pillReadinessOf, Topbar } from "./Topbar";
 
@@ -214,5 +228,43 @@ describe("Topbar meters follow the agents", () => {
     expect(meterShown({ ok: true, data: usage("codex") as never })).toBe(true);
     expect(meterShown({ ok: true, data: usage("gemini") as never })).toBe(true);
     expect(meterShown({ ok: false, error: "disabled" })).toBe(false);
+  });
+});
+
+describe("Topbar — experimental subscriptions gate", () => {
+  const allOn = { claude: true, codex: true, opencodeGo: true, agy: true };
+  const withMeters = (subscriptions: typeof allOn) => {
+    harness.settings = { ok: true, data: { integrations: { subscriptions } } };
+  };
+  const fourResults = () => ({
+    anthropic: { ok: true, data: usage("anthropic") },
+    codex: { ok: true, data: usage("codex") },
+    opencode: { ok: true, data: usage("opencode") },
+    gemini: { ok: true, data: usage("gemini") },
+  });
+  afterEach(() => { withMeters(allOn); tokensSpy.mockClear(); });
+
+  it("does not poll /api/tokens/subscriptions when all 4 meters are off, even with agents on", () => {
+    withMeters({ claude: false, codex: false, opencodeGo: false, agy: false });
+    renderWith(fourResults());
+    expect(tokensSpy).toHaveBeenLastCalledWith("subscriptions", 60_000, false);
+    expect(renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }))).not.toContain("<svg width=\"40\" height=\"40\"");
+  });
+
+  it("hides one disabled provider's ring immediately while the others stay visible", () => {
+    withMeters({ ...allOn, claude: false });
+    const html = renderWith(fourResults());
+    expect(html).not.toContain('aria-label="Anthropic"');
+    expect(html).toContain('aria-label="OpenAI Codex"');
+    expect(html).toContain('aria-label="OpenCode GO"');
+    expect(html).toContain('aria-label="Google Gemini"');
+  });
+
+  it("hides all rings when the last meter is disabled", () => {
+    withMeters({ claude: false, codex: false, opencodeGo: false, agy: false });
+    const html = renderWith(fourResults());
+    for (const label of ["Anthropic", "OpenAI Codex", "OpenCode GO", "Google Gemini"]) {
+      expect(html).not.toContain(`aria-label="${label}"`);
+    }
   });
 });

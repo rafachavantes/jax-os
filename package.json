@@ -9,20 +9,17 @@
   "packageManager": "pnpm@11.22.0",
   "scripts": {
     "dev": "next dev -H 127.0.0.1",
-    "postinstall": "node scripts/copy-monaco.mjs",
-    "prebuild": "node scripts/copy-monaco.mjs",
     "build": "next build",
     "start": "next start -H 127.0.0.1",
     "test": "vitest run --dir src",
     "dev:web": "vite --host 127.0.0.1 --port 5173",
-    "build:web": "node scripts/copy-monaco.mjs && vite build",
+    "build:web": "vite build",
     "stage:web": "node -e \"const fs=require('node:fs'); fs.rmSync('internal/webassets/dist',{recursive:true,force:true}); fs.cpSync('web/dist','internal/webassets/dist',{recursive:true});\"",
     "build:web:embed": "pnpm build:web && pnpm stage:web"
   },
   "dependencies": {
     "@headless-tree/core": "^1.7.0",
     "@headless-tree/react": "^1.7.0",
-    "@monaco-editor/react": "^4.7.0",
     "@tanstack/react-query": "^5.104.1",
     "better-sqlite3": "^13.0.3",
     "geist": "^1.7.2",

@@ -22,6 +22,8 @@ export function ProjectCard({ card, issues, expanded, onToggle, rootAttrs }: { c
   // F1/F3 (diff review e52d9e6dc555): loading/error settings keep the pre-fetch assumed-enabled
   // behavior — only an explicit ok:true with github off suppresses the PR section.
   const githubEnabled = settings?.ok === true ? settings.data.integrations.github : true;
+  // Fail-open: only an explicit integrations.ttyd === false removes tmux affordances.
+  const ttydEnabled = settings?.ok === true ? settings.data?.integrations?.ttyd !== false : true;
   const styles = STATE_STYLES[card.headline];
   const sessionScope = card.scope?.kind === "session" ? card.scope : null;
   const unlinkedScope = card.scope?.kind === "unlinked";
@@ -240,9 +242,9 @@ export function ProjectCard({ card, issues, expanded, onToggle, rootAttrs }: { c
         </div>
       ) : null}
 
-      <ActionRow card={card} action={action} busy={busy} answered={answered} expanded={expanded} onExpand={onToggle} onAction={runAction} />
+      <ActionRow card={card} action={action} busy={busy} answered={answered} expanded={expanded} ttydEnabled={ttydEnabled} onExpand={onToggle} onAction={runAction} />
       {actionError ? <p className="text-[11.5px] text-danger">{t("actions.actionFailed", { error: actionError })}</p> : null}
-      {expanded ? <ExpandedCard card={card} action={action} busy={busy} onAction={runAction} /> : null}
+      {expanded ? <ExpandedCard card={card} action={action} busy={busy} ttydEnabled={ttydEnabled} onAction={runAction} /> : null}
     </div>
   );
 }

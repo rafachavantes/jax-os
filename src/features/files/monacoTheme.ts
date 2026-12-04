@@ -1,4 +1,6 @@
-import type { BeforeMount, Monaco } from "@monaco-editor/react";
+import type * as monaco from "monaco-editor";
+
+type MonacoApi = typeof monaco;
 
 // Resolve a DS custom property (var-chain / rgba / oklch) to an opaque #rrggbb.
 // A throwaway probe lets the browser normalize any color form to rgb()/rgba(),
@@ -9,7 +11,7 @@ function resolveHex(varName: string): string {
   probe.style.color = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
   document.body.appendChild(probe);
   const rgb = getComputedStyle(probe).color.match(/\d+/g);
-  probe.remove();
+  probe.parentNode?.removeChild(probe);
   if (!rgb) return "#000000";
   return "#" + rgb.slice(0, 3).map((n) => (+n).toString(16).padStart(2, "0")).join("");
 }
@@ -19,9 +21,9 @@ function resolveHex(varName: string): string {
 // the single sanctioned place Monaco reads concrete colors. Re-defining in place
 // on a theme flip is enough; the observer re-runs this on data-theme change.
 // ponytail: 3 overrides, not the full Monaco palette — `base` carries the rest.
-export function applyMonacoTheme(monaco: Monaco) {
+export function applyMonacoTheme(monacoApi: MonacoApi) {
   const light = document.documentElement.dataset.theme === "light";
-  monaco.editor.defineTheme("jax", {
+  monacoApi.editor.defineTheme("jax", {
     base: light ? "vs" : "vs-dark",
     inherit: true,
     rules: [],
@@ -31,7 +33,6 @@ export function applyMonacoTheme(monaco: Monaco) {
       "editorLineNumber.foreground": resolveHex("--text-muted"),
     },
   });
-  monaco.editor.setTheme("jax");
+  monacoApi.editor.setTheme("jax");
 }
 
-export const beforeMonacoMount: BeforeMount = (monaco) => applyMonacoTheme(monaco);

@@ -8,6 +8,8 @@ import { useEffect, useMemo, useState } from "react";
 import { navItemFor } from "@/lib/nav";
 import type { SidebarMode } from "@/lib/nav";
 import { useMission } from "@/lib/useMission";
+import { useGeneralSettings } from "@/lib/settingsQuery";
+import { effectiveSubscriptions, type SubscriptionIntegrations } from "@/types/settings";
 import { useTokensApi } from "@/lib/useTokensApi";
 import { boardCards, buildMission, summarizeBuckets } from "@/lib/mission";
 import type { MissionBucket, MissionReadiness, SourceName } from "@/lib/mission";
@@ -104,12 +106,30 @@ export function Topbar({
   // with no card-state change (§10 AC 5). `prs` is never needed for a headline.
   const projects = useMission<ProjectScan>("projects", 10_000);
   const hub = useMission<HubEnvelopeData>("hub", 10_000);
+  // The experimental quota meters are gated by integrations.subscriptions (falling back to
+  // the agent switches). Wait for settings before polling so a fully-off profile never hits
+  // /api/tokens/subscriptions at all.
+  const { data: settings } = useGeneralSettings();
+  const subscriptionsEnabled: SubscriptionIntegrations | null =
+    settings?.ok === true && settings.data?.integrations ? effectiveSubscriptions(settings.data.integrations) : null;
+  const providerEnabled = (key: (typeof PROVIDERS)[number]["key"]): boolean => {
+    if (subscriptionsEnabled === null) return true; // fail open until settings resolve
+    if (key === "anthropic") return subscriptionsEnabled.claude;
+    if (key === "codex") return subscriptionsEnabled.codex;
+    if (key === "opencode") return subscriptionsEnabled.opencodeGo;
+    return subscriptionsEnabled.agy;
+  };
+  const anySubEnabled = Boolean(subscriptionsEnabled
+    && (subscriptionsEnabled.claude || subscriptionsEnabled.codex || subscriptionsEnabled.opencodeGo || subscriptionsEnabled.agy));
   // Decision 5: same hook, same query key ("subscriptions") the Tokens page already
   // uses — one shared /api/tokens/subscriptions request per refetch interval (§10 AC 8).
-  const subscriptions = useTokensApi<SubscriptionsPayload>("subscriptions", 60_000);
+  const subscriptions = useTokensApi<SubscriptionsPayload>("subscriptions", 60_000, anySubEnabled);
   const payload = subscriptions.data?.ok ? subscriptions.data.data : undefined;
-  const shownProviders = PROVIDERS.filter((p) => meterShown(payload?.[p.key]));
+  const shownProviders = PROVIDERS.filter((p) => providerEnabled(p.key) && meterShown(payload?.[p.key]));
   const [detailsOpen, setDetailsOpen] = useState(false);
+  useEffect(() => {
+    if (shownProviders.length === 0) setDetailsOpen(false);
+  }, [shownProviders.length]);
   const [mountNow] = useState(() => Date.now());
   const dataStamp = Math.max(projects.dataUpdatedAt, hub.dataUpdatedAt) || mountNow;
 
@@ -179,7 +199,7 @@ export function Topbar({
           <ThemeToggle initial={initialTheme} />
         </div>
       </div>
-      {detailsOpen ? (
+      {detailsOpen && shownProviders.length > 0 ? (
         <ProviderUsageModal
           providers={shownProviders}
           payload={payload}

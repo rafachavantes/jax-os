@@ -12,9 +12,17 @@ vi.mock("next/link", () => ({
 }));
 vi.mock("@/components/files/FilesWorkspaceProvider", () => ({ useFilesEditWorkspace: () => ({ dirty: false }) }));
 
-const harness = vi.hoisted(() => ({ linearEnabled: true }));
+const harness = vi.hoisted(() => ({
+  linearEnabled: true,
+  ttyd: true as boolean | undefined,
+  bare: false,
+}));
 vi.mock("@/lib/settingsQuery", () => ({
-  useGeneralSettings: () => ({ data: { ok: true, data: { integrations: { linear: harness.linearEnabled } } } }),
+  useGeneralSettings: () => ({
+    data: harness.bare
+      ? { ok: true, data: {} }
+      : { ok: true, data: { integrations: { linear: harness.linearEnabled, ttyd: harness.ttyd } } },
+  }),
 }));
 
 import { NavList } from "./NavList";
@@ -50,5 +58,31 @@ describe("NavList — hidden nav items (round-1 F9)", () => {
 
   it("keeps /kanban when linear is enabled (regression)", () => {
     expect(renderToStaticMarkup(createElement(NavList, { mode: "expanded" }))).toContain('href="/kanban"');
+  });
+
+  it("shows /tmux when integrations.ttyd is true in both modes", () => {
+    harness.ttyd = true;
+    expect(renderToStaticMarkup(createElement(NavList, { mode: "expanded" }))).toContain('href="/tmux"');
+    expect(renderToStaticMarkup(createElement(NavList, { mode: "collapsed" }))).toContain('href="/tmux"');
+  });
+
+  it("hides /tmux when integrations.ttyd is explicitly false in both modes", () => {
+    harness.ttyd = false;
+    try {
+      expect(renderToStaticMarkup(createElement(NavList, { mode: "expanded" }))).not.toContain('href="/tmux"');
+      expect(renderToStaticMarkup(createElement(NavList, { mode: "collapsed" }))).not.toContain('href="/tmux"');
+    } finally {
+      harness.ttyd = true;
+    }
+  });
+
+  it("keeps /tmux visible without crashing when settings has no integrations object (fail-open)", () => {
+    harness.bare = true;
+    try {
+      const html = renderToStaticMarkup(createElement(NavList, { mode: "expanded" }));
+      expect(html).toContain('href="/tmux"');
+    } finally {
+      harness.bare = false;
+    }
   });
 });

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -261,5 +262,112 @@ func TestSettingsFileExistsStat(t *testing.T) {
 	writeSettings(t, home, `{}`)
 	if exists, err := SettingsFileExistsStat(home); !exists || err != nil {
 		t.Fatalf("got (%v,%v)", exists, err)
+	}
+}
+
+func TestValidateSettingsJSONStrictness(t *testing.T) {
+	depth := func(n int) []byte {
+		return append(bytes.Repeat([]byte("["), n), bytes.Repeat([]byte("]"), n)...)
+	}
+	cases := map[string][]byte{
+		"invalid utf8":        {0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d},
+		"leading BOM":         append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"ownerName":"x"}`)...),
+		"empty":               {},
+		"whitespace":          []byte("   "),
+		"malformed":           []byte("nope"),
+		"open brace":          []byte("{"),
+		"trailing tokens":     []byte("{}{}"),
+		"depth 65 array":      depth(65),
+		"over-depth with dup": []byte(`{"a":1,"a":2,"b":` + strings.Repeat("[", 64) + strings.Repeat("]", 64) + `}`),
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := ValidateSettingsJSON(raw); !errors.Is(err, ErrInvalidJSON) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	if err := ValidateSettingsJSON(depth(64)); err != nil {
+		t.Fatalf("depth 64 must be accepted: %v", err)
+	}
+	if err := ValidateSettingsJSON([]byte(`{"integrations":{"agents":{"claude":true},"subscriptions":[1e400]}}`)); err != nil {
+		t.Fatalf("large numbers must not fail: %v", err)
+	}
+}
+
+func TestRejectDuplicateJSONKeysRecursive(t *testing.T) {
+	cases := map[string]string{
+		"root":             `{"ownerName":"a","ownerName":"b"}`,
+		"integrations":     `{"integrations":{"ttyd":true,"ttyd":false}}`,
+		"subscriptions":    `{"integrations":{"agents":{"claude":true},"subscriptions":{"claude":true,"claude":false}}}`,
+		"escaped spelling": `{"integrations":{"agents":{"\u0063laude":true,"claude":false}}}`,
+		"legacy array":     `{"integrations":{"agents":{"claude":true},"subscriptions":[{"a":1,"a":2}]}}`,
+		"surrogate keys":   `{"integrations":{"agents":{"claude":true},"subscriptions":[{"\ud800":1,"\ud801":2}]}}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := RejectDuplicateJSONKeys([]byte(raw)); !errors.Is(err, ErrDuplicateJSONKey) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	if err := RejectDuplicateJSONKeys([]byte(`{"a":1,"b":{"c":2}}`)); err != nil {
+		t.Fatalf("clean payload rejected: %v", err)
+	}
+}
+
+func TestParseSettingsNormalizesLoneSurrogateValue(t *testing.T) {
+	got, err := ParseSettings([]byte(`{"ownerName":"\ud800"}`), "/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OwnerName != "\uFFFD" {
+		t.Fatalf("ownerName = %q", got.OwnerName)
+	}
+}
+
+func TestMergeSettingsPutBodyPerKeyAndSubscriptions(t *testing.T) {
+	base := DefaultSettings("/h")
+	base.Integrations.Agents = AgentIntegrations{Claude: true, Codex: false, Opencode: true, Agy: false}
+	base.MonitoredUnits = MonitoredUnits{User: []string{"a.service"}, System: []string{"b.service"}}
+	body := map[string]json.RawMessage{
+		"monitoredUnits": json.RawMessage(`{"user":["c.service"]}`),
+		"integrations":   json.RawMessage(`{"subscriptions":{"claude":false}}`),
+	}
+	got, err := MergeSettingsPutBody(base, body, "/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.MonitoredUnits.User) != 1 || got.MonitoredUnits.User[0] != "c.service" {
+		t.Fatalf("user = %v", got.MonitoredUnits.User)
+	}
+	if len(got.MonitoredUnits.System) != 1 || got.MonitoredUnits.System[0] != "b.service" {
+		t.Fatalf("system must be preserved = %v", got.MonitoredUnits.System)
+	}
+	if got.Integrations.Subscriptions == nil {
+		t.Fatal("subscriptions must be explicit after the patch")
+	}
+	want := SubscriptionIntegrations{Claude: false, Codex: false, OpencodeGo: true, Agy: false}
+	if *got.Integrations.Subscriptions != want {
+		t.Fatalf("subscriptions = %+v", *got.Integrations.Subscriptions)
+	}
+	if !got.Integrations.Agents.Claude || got.Integrations.Agents.Codex {
+		t.Fatalf("agents must be preserved: %+v", got.Integrations.Agents)
+	}
+
+	if _, err := MergeSettingsPutBody(base, map[string]json.RawMessage{
+		"integrations": json.RawMessage(`{"subscriptions":{"nope":true}}`),
+	}, "/h"); !errors.Is(err, ErrSettingsMalformed) {
+		t.Fatalf("unknown subscription key must be malformed, got %v", err)
+	}
+	if _, err := MergeSettingsPutBody(base, map[string]json.RawMessage{
+		"integrations": json.RawMessage(`{"subscriptions":null}`),
+	}, "/h"); !errors.Is(err, ErrSettingsMalformed) {
+		t.Fatalf("null subscriptions must be malformed, got %v", err)
+	}
+	if _, err := MergeSettingsPutBody(base, map[string]json.RawMessage{
+		"integrations": json.RawMessage(`{"subscriptions":{"claude":true,"claude":false}}`),
+	}, "/h"); !errors.Is(err, ErrSettingsMalformed) {
+		t.Fatalf("duplicate subscriptions must be malformed, got %v", err)
 	}
 }

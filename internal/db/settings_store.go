@@ -39,6 +39,62 @@ func WriteGeneralSettings(ctx context.Context, writer *DbWriter, jaxosHome strin
 	return nil
 }
 
+// UpdateGeneralSettings runs the whole read/merge/write/audit sequence inside ONE
+// BEGIN IMMEDIATE write transaction (busy_timeout 5000ms), which serializes both
+// intra-process goroutines and external processes (Next.js) touching the same SQLite
+// file. An apply error rolls back before settings.json is touched; an audit failure
+// after the atomic file replace is reported as ErrSettingsAuditFailed.
+func UpdateGeneralSettings(
+	ctx context.Context,
+	writer *DbWriter,
+	jaxosHome, userHome string,
+	now time.Time,
+	fn func(current core.GeneralSettings, readErr error) (core.GeneralSettings, error),
+) (core.GeneralSettings, error) {
+	var out core.GeneralSettings
+	fnRan := false
+	wroteFile := false
+	err := writer.WriteTx(ctx, func(tx *Tx) error {
+		fnRan = true
+		var one int
+		probeErr := tx.QueryRowContext(ctx, "SELECT 1 FROM mutations LIMIT 1").Scan(&one)
+		if probeErr != nil && !errors.Is(probeErr, sql.ErrNoRows) {
+			return ErrSettingsAuditUnavailable
+		}
+		current, readErr := core.ReadGeneralSettings(jaxosHome, userHome)
+		validated, applyErr := fn(current, readErr)
+		if applyErr != nil {
+			return applyErr
+		}
+		if err := core.WriteSettingsFileAtomic(jaxosHome, validated); err != nil {
+			return err
+		}
+		wroteFile = true
+		if _, err := insertMutationTx(ctx, tx, MutationEntry{
+			"kind":    "general-settings-write",
+			"ok":      true,
+			"changed": core.TopSettingKeys,
+		}, now); err != nil {
+			return fmt.Errorf("%w: %v", ErrSettingsAuditFailed, err)
+		}
+		out = validated
+		return nil
+	})
+	if err == nil {
+		return out, nil
+	}
+	if !fnRan {
+		return core.GeneralSettings{}, ErrSettingsAuditUnavailable
+	}
+	if errors.Is(err, ErrSettingsAuditUnavailable) || errors.Is(err, ErrSettingsAuditFailed) {
+		return out, err
+	}
+	if wroteFile {
+		return out, fmt.Errorf("%w: %v", ErrSettingsAuditFailed, err)
+	}
+	return out, err
+}
+
 // SeedAgentsIfFirstRun seeds settings.json exactly once: only ENOENT counts as
 // first run, an existing file (even malformed) is left untouched.
 func SeedAgentsIfFirstRun(

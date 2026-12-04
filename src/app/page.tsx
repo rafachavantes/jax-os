@@ -220,6 +220,8 @@ function HomeCockpit() {
   // section — loading/error/malformed settings must not flip it before settings land.
   const { data: settings } = useGeneralSettings();
   const githubEnabled = settings?.ok === true && settings.data.integrations ? settings.data.integrations.github : true;
+  // Fail-open: only an explicit integrations.ttyd === false hides the terminal affordances.
+  const ttydEnabled = settings?.ok === true && settings.data?.integrations ? settings.data.integrations.ttyd !== false : true;
 
   const dataStamp = Math.max(
     projects.dataUpdatedAt, hub.dataUpdatedAt, prs.dataUpdatedAt, worktrees.dataUpdatedAt,
@@ -310,7 +312,7 @@ function HomeCockpit() {
           focus, expansion or confirmation dialogs (spec AC6). The draft provider now lives in
           app/Providers.tsx above route children (M3b). */}
       <div id="home-projects" data-testid="home-projects" className={view === "projects" ? "flex flex-col gap-[22px]" : "hidden"}>
-          <InboxStrip mission={mission} onExpand={(key) => {
+          <InboxStrip mission={mission} ttydEnabled={ttydEnabled} onExpand={(key) => {
             // Respond on a card the filter hides: drop the filter synchronously so the scroll finds it.
             if (filter !== null && !boardShowsKey(mission.model.cards, filter, key)) flushSync(() => { setFilter(null); setExpandedDir(key); });
             else setExpandedDir(key);

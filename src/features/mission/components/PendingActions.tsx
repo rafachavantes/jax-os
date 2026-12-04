@@ -143,9 +143,10 @@ export function QuestionLine({ action }: { action: PendingUiAction }) {
 }
 
 export function ActionRow({
-  card, action, busy, answered, expanded, onExpand, onAction,
+  card, action, busy, answered, expanded, ttydEnabled = true, onExpand, onAction,
 }: {
   card: MissionCard; action: PendingUiAction; busy: boolean; answered: boolean; expanded: boolean;
+  ttydEnabled?: boolean;
   onExpand: () => void; onAction: (url: string, body: unknown) => void;
 }) {
   const t = useTranslations("mission");
@@ -161,7 +162,7 @@ export function ActionRow({
   // capsule at all, and used to get this same misleading needs-you label + tmux link regardless.
   const status = card.headline === "needs-you" && !isActionable ? bareCapsuleStatus(card) : null;
   const bareCapsule = card.headline === "needs-you" && !isActionable && (status !== null || card.pendingQuestions.length > 0);
-  const accessHref = bareCapsule ? cardAccessHref(card) : null;
+  const accessHref = bareCapsule && ttydEnabled ? cardAccessHref(card) : null;
   if (!isActionable && !showCancel && !bareCapsule) return null;
   return (
     <div className="flex flex-col gap-1">
@@ -171,7 +172,7 @@ export function ActionRow({
         {bareCapsule ? (
           <span className="flex items-center gap-1.5 text-[11.5px] text-muted">
             {t(status === "blocked" ? "inbox.blocked" : status === "needs_input" ? "inbox.needsInput" : "states.needs-you")}
-            {accessHref ? (
+            {!ttydEnabled ? null : accessHref ? (
               <Link href={accessHref} className="font-semibold text-body-ink">{t("expanded.openInTmux")}</Link>
             ) : (
               <span className="font-semibold text-muted">{t("expanded.openUnavailable")}</span>

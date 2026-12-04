@@ -13,8 +13,8 @@ import { STATE_STYLES, cardAccessHref, paneAccessHref } from "./cardStyles";
 import type { PendingUiAction } from "./PendingActions";
 
 export function ExpandedCard({
-  card, action, busy, onAction,
-}: { card: MissionCard; action: PendingUiAction; busy: boolean; onAction: (url: string, body: unknown) => void }) {
+  card, action, busy, ttydEnabled = true, onAction,
+}: { card: MissionCard; action: PendingUiAction; busy: boolean; ttydEnabled?: boolean; onAction: (url: string, body: unknown) => void }) {
   const t = useTranslations("mission");
   const scoped = card.scope !== undefined;
   const unlinked = card.scope?.kind === "unlinked";
@@ -54,7 +54,7 @@ export function ExpandedCard({
                     {s.lastEventTs ? (
                       <span className="ml-auto flex-none text-[11px] text-muted"><RelativeTime epochMs={Date.parse(s.lastEventTs)} /></span>
                     ) : null}
-                    {href ? (
+                    {ttydEnabled && href ? (
                       <Link href={href} className="flex-none rounded border border-line-strong px-1.5 py-0.5 text-[10.5px] font-semibold text-body-ink">
                         {t("expanded.openInTmux")}
                       </Link>
@@ -82,7 +82,7 @@ export function ExpandedCard({
                     {Number.isFinite(paneMs) ? (
                       <span className="ml-auto flex-none text-[11px] text-muted"><RelativeTime epochMs={paneMs} /></span>
                     ) : null}
-                    {href ? (
+                    {!ttydEnabled ? null : href ? (
                       <Link href={href} className="flex-none rounded border border-line-strong px-1.5 py-0.5 text-[10.5px] font-semibold text-body-ink">
                         {t("expanded.openInTmux")}
                       </Link>
@@ -128,12 +128,16 @@ export function ExpandedCard({
                   <GenericQuestionForm key={action.pendingQuestion.eventId} pendingQuestion={action.pendingQuestion} busy={busy} onAction={onAction} />
                 ) : null}
                 <span className="text-[11px] text-muted">
-                  {t("expanded.answerHint")}{" "}
-                  {accessHref ? (
-                    <Link href={accessHref} className="font-semibold text-brand">{t("expanded.openInTmux")}</Link>
-                  ) : (
-                    <span className="font-semibold text-muted">{t("expanded.openUnavailable")}</span>
-                  )}
+                  {t("expanded.answerHint")}
+                  {ttydEnabled ? (
+                    <>{" "}
+                      {accessHref ? (
+                        <Link href={accessHref} className="font-semibold text-brand">{t("expanded.openInTmux")}</Link>
+                      ) : (
+                        <span className="font-semibold text-muted">{t("expanded.openUnavailable")}</span>
+                      )}
+                    </>
+                  ) : null}
                 </span>
               </div>
             ) : null}

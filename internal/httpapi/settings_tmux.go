@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -45,36 +47,78 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.settingsResponse(data))
 }
 
+func hasAllTopSettingKeys(body map[string]json.RawMessage) bool {
+	for _, key := range core.TopSettingKeys {
+		if _, ok := body[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// handleSettingsPut is the unified 7-step contract shared 1:1 with the TS route:
+// same-origin -> capped bytes -> UTF-8/BOM -> syntax+depth -> top-level object ->
+// duplicate keys -> serialized read/merge/write/audit inside BEGIN IMMEDIATE.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	body, ok := readJSONObject(w, r, smallJSONCap)
-	if !ok {
+	if !requireSameOrigin(w, r) {
 		return
 	}
-	current, err := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
-	var base core.GeneralSettings
-	switch {
-	case errors.Is(err, core.ErrSettingsUnreadable):
-		writeErr(w, http.StatusOK, "settings-unreadable")
+	raw, msg := readBodyCapped(r, smallJSONCap)
+	if msg != "" {
+		writeErr(w, http.StatusOK, msg)
 		return
-	case errors.Is(err, core.ErrSettingsMalformed):
-		base = core.DefaultSettings(s.opts.UserHome)
-	case err != nil:
-		writeCollectorErr(w, err)
-		return
-	default:
-		base = current
 	}
-	validated, err := core.MergeSettingsPutBody(base, body, s.opts.UserHome)
+	if err := core.ValidateSettingsJSON(raw); err != nil {
+		writeErr(w, http.StatusOK, "invalid JSON")
+		return
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return
+	}
+	if err := core.RejectDuplicateJSONKeys(raw); err != nil {
+		writeErr(w, http.StatusOK, "settings-malformed")
+		return
+	}
+	body, err := core.DecodeStrictObject(raw)
 	if err != nil {
 		writeErr(w, http.StatusOK, "settings-malformed")
 		return
 	}
-	if err := db.WriteGeneralSettings(r.Context(), s.opts.DB.Writer(), s.opts.JaxosHome, validated, s.opts.Now()); err != nil {
+	validated, err := db.UpdateGeneralSettings(
+		r.Context(), s.opts.DB.Writer(), s.opts.JaxosHome, s.opts.UserHome, s.opts.Now(),
+		func(current core.GeneralSettings, readErr error) (core.GeneralSettings, error) {
+			if s.settingsAfterReadHook != nil {
+				s.settingsAfterReadHook()
+			}
+			base := current
+			switch {
+			case errors.Is(readErr, core.ErrSettingsUnreadable):
+				return core.GeneralSettings{}, core.ErrSettingsUnreadable
+			case errors.Is(readErr, core.ErrSettingsMalformed):
+				// The Geral form repairs a malformed file only with a full 6-key payload.
+				if !hasAllTopSettingKeys(body) {
+					return core.GeneralSettings{}, core.ErrSettingsMalformed
+				}
+				base = core.DefaultSettings(s.opts.UserHome)
+			case readErr != nil:
+				return core.GeneralSettings{}, readErr
+			}
+			return core.MergeSettingsPutBody(base, body, s.opts.UserHome)
+		})
+	if err != nil {
 		switch {
+		case errors.Is(err, core.ErrSettingsUnreadable):
+			writeErr(w, http.StatusOK, "settings-unreadable")
+		case errors.Is(err, core.ErrSettingsMalformed):
+			writeErr(w, http.StatusOK, "settings-malformed")
 		case errors.Is(err, db.ErrSettingsAuditUnavailable):
 			writeErr(w, http.StatusOK, "settings-audit-unavailable")
 		case errors.Is(err, db.ErrSettingsAuditFailed):
 			writeErr(w, http.StatusOK, "settings-audit-failed")
+		case errors.Is(err, core.ErrInvalidJSON):
+			writeErr(w, http.StatusOK, "invalid JSON")
 		default:
 			writeCollectorErr(w, err)
 		}

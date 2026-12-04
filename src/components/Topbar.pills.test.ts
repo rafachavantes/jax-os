@@ -20,6 +20,9 @@ vi.mock("@/lib/useMission", () => ({
   },
 }));
 vi.mock("@/lib/useTokensApi", () => ({ useTokensApi: () => ({ data: undefined }) }));
+vi.mock("@/lib/settingsQuery", () => ({
+  useGeneralSettings: () => ({ data: { ok: true, data: { integrations: { subscriptions: { claude: true, codex: true, opencodeGo: true, agy: true } } } } }),
+}));
 
 const board = vi.hoisted(() => ({ mission: undefined as unknown }));
 vi.mock("@/lib/mission", async (importOriginal) => {
