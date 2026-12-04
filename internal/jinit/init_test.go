@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -115,8 +118,11 @@ func TestFreshBootstrapCreatesBaseline(t *testing.T) {
 	setupGitIdentity(t)
 	root := t.TempDir()
 	target := filepath.Join(root, "demo")
-	result := runInit(t, Options{AllowlistRoot: root, GithubEnabled: func() bool { return false }},
-		argsFor(target, "Demo App")...)
+	result := runInit(t, Options{
+		AllowlistRoot: root,
+		LookupEnv:     func(string) (string, bool) { return "", false },
+		GithubEnabled: func() bool { return false },
+	}, argsFor(target, "Demo App")...)
 	if result.code != 0 {
 		t.Fatalf("exit = %d, stderr = %s", result.code, result.stderr)
 	}
@@ -797,5 +803,90 @@ func TestAllowlistRootFallsBackToHomeRepos(t *testing.T) {
 	result := runInit(t, Options{JaxosHome: filepath.Join(home, ".jax-os"), UserHome: home}, argsFor(target, "Demo")...)
 	if result.code != 0 {
 		t.Fatalf("exit = %d %s", result.code, result.stderr)
+	}
+}
+
+func TestWriteStatusSeedAtomicConcurrency(t *testing.T) {
+	wantSeed := statusSeed("Atomic App", "main", "tech-lead", fixedNow())
+	for round := 0; round < 30; round++ {
+		root := t.TempDir()
+		target := filepath.Join(root, "app")
+		jaxDir := filepath.Join(target, ".jax-os")
+		if err := os.MkdirAll(jaxDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		o, err := newOptions(Options{AllowlistRoot: root, Now: fixedNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		statusPath := filepath.Join(jaxDir, "status.md")
+
+		var stop atomic.Bool
+		var sawComplete atomic.Int64
+		errCh := make(chan error, 8)
+		var readers sync.WaitGroup
+		for i := 0; i < 6; i++ {
+			readers.Add(1)
+			go func() {
+				defer readers.Done()
+				for !stop.Load() {
+					raw, readErr := os.ReadFile(statusPath)
+					if readErr != nil {
+						if errors.Is(readErr, os.ErrNotExist) {
+							continue
+						}
+						errCh <- readErr
+						return
+					}
+					if !bytes.Equal(raw, wantSeed) {
+						errCh <- errors.New("observed partial or invalid status.md: " + string(raw))
+						return
+					}
+					sawComplete.Add(1)
+				}
+			}()
+		}
+
+		// Two concurrent writers racing on the same status.md seed must both
+		// succeed: one creates via RENAME_NOREPLACE and the other records kept.
+		states := [2]*state{{kept: []string{}}, {kept: []string{}}}
+		writeErrs := [2]error{}
+		var writers sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			writers.Add(1)
+			go func(idx int) {
+				defer writers.Done()
+				writeErrs[idx] = o.writeStatusSeed(target, wantSeed, states[idx], false)
+			}(i)
+		}
+		writers.Wait()
+		// Let readers observe the published file at least once before stopping.
+		deadline := time.Now().Add(50 * time.Millisecond)
+		for sawComplete.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		stop.Store(true)
+		readers.Wait()
+		close(errCh)
+		for rerr := range errCh {
+			t.Fatal(rerr)
+		}
+		for i, werr := range writeErrs {
+			if werr != nil {
+				t.Fatalf("writer %d failed: %v", i, werr)
+			}
+		}
+		createdCount := len(states[0].plan) + len(states[1].plan)
+		keptCount := len(states[0].kept) + len(states[1].kept)
+		if createdCount != 1 || keptCount != 1 {
+			t.Fatalf("round %d: created=%d kept=%d, want 1/1", round, createdCount, keptCount)
+		}
+		entries, err := os.ReadDir(jaxDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "status.md" {
+			t.Fatalf("stray files in .jax-os: %v", entries)
+		}
 	}
 }

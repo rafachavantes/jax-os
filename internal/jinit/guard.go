@@ -1,7 +1,10 @@
 package jinit
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 )
 
 func containsPath(path, root string) bool {
@@ -70,6 +75,73 @@ func writeNew(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return fd.Close()
+}
+
+func writeFileAtomicNoReplace(dir, name string, data []byte, mode uint32) (bool, error) {
+	dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = unix.Close(dirfd) }()
+
+	var randBuf [8]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return false, err
+	}
+	tmpName := fmt.Sprintf(".%s.tmp.%d.%s", name, os.Getpid(), hex.EncodeToString(randBuf[:]))
+	tmpfd, err := unix.Openat(dirfd, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode)
+	if err != nil {
+		return false, err
+	}
+	unlinkTmp := func() { _ = unix.Unlinkat(dirfd, tmpName, 0) }
+	f := os.NewFile(uintptr(tmpfd), filepath.Join(dir, tmpName))
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		unlinkTmp()
+		return false, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		unlinkTmp()
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		unlinkTmp()
+		return false, err
+	}
+	if err := unix.Renameat2(dirfd, tmpName, dirfd, name, unix.RENAME_NOREPLACE); err != nil {
+		unlinkTmp()
+		if errors.Is(err, unix.EEXIST) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = unix.Fsync(dirfd)
+	return true, nil
+}
+
+func (o *options) writeStatusSeed(canonical string, seed []byte, st *state, dryRun bool) error {
+	const rel = ".jax-os/status.md"
+	dest, err := o.resolveDest(canonical, rel)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		st.kept = append(st.kept, rel)
+		return nil
+	}
+	if !dryRun {
+		created, err := writeFileAtomicNoReplace(filepath.Dir(dest), filepath.Base(dest), seed, 0o644)
+		if err != nil {
+			return readerError(rel)
+		}
+		if !created {
+			st.kept = append(st.kept, rel)
+			return nil
+		}
+	}
+	st.record("create", rel)
+	return nil
 }
 
 func validName(name string) bool {

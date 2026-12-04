@@ -114,7 +114,7 @@ func (o *options) bootstrapBaseline(canonical, name, stack, branch string, dryRu
 		return err
 	}
 	seed := statusSeed(name, branch, detectBuilder(o.lookup), o.now())
-	return o.createOnly(canonical, ".jax-os/status.md", seed, st, dryRun)
+	return o.writeStatusSeed(canonical, seed, st, dryRun)
 }
 
 func (o *options) bootstrapGitignore(canonical, stack string, dryRun bool, st *state) error {
