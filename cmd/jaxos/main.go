@@ -5,31 +5,58 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 )
+
+const version = "dev"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: jaxos <command> [flags]
 
 Commands:
-  serve    Start the loopback HTTP API server`)
+  serve      Start the loopback HTTP API server
+  hook       Translate harness hook events
+  init       Bootstrap a project baseline
+  version    Print the jaxos version`)
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
+	os.Exit(runMain(os.Args))
+}
+
+func runMain(argv []string) int {
+	switch filepath.Base(argv[0]) {
+	case "jaxflow-hook":
+		return runHookCLI(argv[1:])
+	case "jax-init":
+		return runInitCLI(argv[1:])
+	case "jaxflow":
+		fmt.Fprintln(os.Stderr, "jaxos: the jaxflow alias is implemented in a later phase")
+		return 2
 	}
-	switch os.Args[1] {
+	if len(argv) < 2 {
+		usage()
+		return 2
+	}
+	switch argv[1] {
 	case "serve":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		if err := runServeCLI(ctx, os.Args[2:]); err != nil {
+		if err := runServeCLI(ctx, argv[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "jaxos:", err)
-			os.Exit(1)
+			return 1
 		}
+		return 0
+	case "hook":
+		return runHookCLI(argv[2:])
+	case "init":
+		return runInitCLI(argv[2:])
+	case "version", "--version":
+		fmt.Println("jaxos " + version)
+		return 0
 	default:
 		usage()
-		os.Exit(2)
+		return 2
 	}
 }
