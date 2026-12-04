@@ -245,9 +245,7 @@ func sortStates(states []KanbanState) {
 func mapStateNodes(nodes []linearStateNode) []KanbanState {
 	states := make([]KanbanState, 0, len(nodes))
 	for _, s := range nodes {
-		states = append(states, KanbanState{
-			ID: s.ID, Name: s.Name, Color: s.Color, Position: s.Position, Type: s.Type,
-		})
+		states = append(states, KanbanState(s))
 	}
 	return states
 }
@@ -289,7 +287,7 @@ func mapIssue(n linearIssueNode) KanbanIssue {
 	if n.Labels != nil && n.Labels.Nodes != nil {
 		out.Labels = make([]KanbanLabel, 0, len(n.Labels.Nodes))
 		for _, l := range n.Labels.Nodes {
-			out.Labels = append(out.Labels, KanbanLabel{ID: l.ID, Name: l.Name, Color: l.Color})
+			out.Labels = append(out.Labels, KanbanLabel(l))
 		}
 	}
 	if n.Children != nil && len(n.Children.Nodes) > 0 {
@@ -335,9 +333,7 @@ func mapBoard(raw json.RawMessage) (BoardData, error) {
 		if excludedStateTypes[s.Type] {
 			continue
 		}
-		states = append(states, KanbanState{
-			ID: s.ID, Name: s.Name, Color: s.Color, Position: s.Position, Type: s.Type,
-		})
+		states = append(states, KanbanState(s))
 	}
 	sortStates(states)
 	issues := make([]KanbanIssue, 0, len(env.Data.Team.Issues.Nodes))
@@ -520,7 +516,7 @@ func mapIssueDetail(node *linearIssueNode) (IssueDetail, error) {
 	attachments := make([]IssueAttachment, 0)
 	if node.Attachments != nil && node.Attachments.Nodes != nil {
 		for _, a := range node.Attachments.Nodes {
-			attachments = append(attachments, IssueAttachment{ID: a.ID, Title: a.Title, URL: a.URL})
+			attachments = append(attachments, IssueAttachment(a))
 		}
 	}
 	var parent *IssueParentLink

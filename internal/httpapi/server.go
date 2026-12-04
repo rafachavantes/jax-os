@@ -11,6 +11,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/files"
 	"github.com/rafachavantes/jax-os/internal/host"
+	"github.com/rafachavantes/jax-os/internal/integrations"
 )
 
 // Options carries every dependency the HTTP layer needs, so handlers never
@@ -30,6 +31,8 @@ type Options struct {
 	Runner          host.CmdRunner
 	PackageObserver *host.PackageObserver
 	EnvRuntime      *host.EnvironmentRuntime
+	LinearClient    *integrations.LinearClient
+	Subscriptions   *integrations.SubscriptionCollector
 }
 
 type Server struct {
@@ -40,6 +43,8 @@ type Server struct {
 	hostRunner      host.CmdRunner
 	pkgObserver     *host.PackageObserver
 	envRuntime      *host.EnvironmentRuntime
+	linearClient    *integrations.LinearClient
+	subsCollector   *integrations.SubscriptionCollector
 }
 
 // New applies production defaults for nil dependencies.
@@ -71,6 +76,20 @@ func New(opts Options) *Server {
 		filesIndexCache: core.NewSingleFlightCache[string, files.IndexResult](files.IndexTTL, 32),
 		projectsCache:   core.NewSingleFlightCache[string, host.ProjectScan](5*time.Second, 8),
 		hostRunner:      opts.Runner,
+		linearClient:    opts.LinearClient,
+		subsCollector:   opts.Subscriptions,
+	}
+	// Integration clients keep their own timeouts: never reuse the 800ms ttyd
+	// probe client for GraphQL or quota polling.
+	if server.linearClient == nil {
+		server.linearClient = integrations.NewLinearClient(&http.Client{Timeout: 5 * time.Second}, func() string {
+			return opts.Env.Get("LINEAR_API_KEY")
+		})
+	}
+	if server.subsCollector == nil {
+		server.subsCollector = integrations.NewSubscriptionCollector(&http.Client{Timeout: 10 * time.Second}, opts.UserHome, func() string {
+			return opts.Env.Get("OPENCODE_GO_API_KEY")
+		}, opts.Now)
 	}
 	if opts.PackageObserver != nil {
 		server.pkgObserver = opts.PackageObserver
@@ -131,6 +150,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tmux/panes-tail", s.handleTmuxPanesTail)
 	mux.HandleFunc("POST /api/tmux/release-control", s.handleTmuxReleaseControl)
 	mux.HandleFunc("GET /api/environment", s.handleEnvironment)
+	mux.HandleFunc("GET /api/kanban/teams", s.handleKanbanTeams)
+	mux.HandleFunc("GET /api/kanban/board", s.handleKanbanBoard)
+	mux.HandleFunc("GET /api/kanban/issue", s.handleKanbanIssue)
+	mux.HandleFunc("GET /api/kanban/labels", s.handleKanbanLabels)
+	mux.HandleFunc("GET /api/kanban/members", s.handleKanbanMembers)
+	mux.HandleFunc("GET /api/kanban/project-counts", s.handleKanbanProjectCounts)
+	mux.HandleFunc("POST /api/kanban/comment", s.handleKanbanComment)
+	mux.HandleFunc("POST /api/kanban/create", s.handleKanbanCreate)
+	mux.HandleFunc("POST /api/kanban/move", s.handleKanbanMove)
+	mux.HandleFunc("POST /api/kanban/update", s.handleKanbanUpdate)
+	mux.HandleFunc("GET /api/mission/prs", s.handleMissionPrs)
+	mux.HandleFunc("GET /api/tokens/subscriptions", s.handleTokensSubscriptions)
 	return noStoreMiddleware(mux)
 }
 
