@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -963,4 +964,65 @@ func TestWorkflowPollCallbackRejectsSymlinks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkflowPollUnreadableSettingsKeepsDeferredPending(t *testing.T) {
+	t.Run("malformed settings recovers on next tick", func(t *testing.T) {
+		ph := newPollHarness(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"answers":{"status":{"choice":"done","confidence":0.95,"probabilities":{"done":0.95}}},"model":"jev-test"}`))
+		}))
+		defer server.Close()
+		ph.jevURL = server.URL
+		ph.env["TYPESAFE_API"] = "key"
+		id := ph.insertDeferred()
+
+		settingsPath := filepath.Join(ph.jaxosHome, "settings.json")
+		if err := os.WriteFile(settingsPath, []byte(`{corrupt`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts := ph.opts()
+		opts.Settings = nil
+		ph.now = ph.now.Add(time.Minute)
+		err := WorkflowPollWorker(opts).Run(context.Background())
+		if !errors.Is(err, core.ErrSettingsMalformed) {
+			t.Fatalf("err = %v, want ErrSettingsMalformed", err)
+		}
+		if status, rule := ph.deferredState(id); rule != "deferred" {
+			t.Fatalf("deferred row settled on malformed settings: %s/%s", status, rule)
+		}
+
+		ph.settings.Integrations.Classifier = true
+		valid, err := json.Marshal(ph.settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settingsPath, valid, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := WorkflowPollWorker(opts).Run(context.Background()); err != nil {
+			t.Fatalf("recovery tick: %v", err)
+		}
+		if status, rule := ph.deferredState(id); status != "done" || rule != "classified" {
+			t.Fatalf("recovery state = %s/%s, want done/classified", status, rule)
+		}
+	})
+
+	t.Run("unreadable settings file leaves deferred row pending", func(t *testing.T) {
+		ph := newPollHarness(t)
+		id := ph.insertDeferred()
+		if err := os.Mkdir(filepath.Join(ph.jaxosHome, "settings.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		opts := ph.opts()
+		opts.Settings = nil
+		ph.now = ph.now.Add(time.Minute)
+		err := WorkflowPollWorker(opts).Run(context.Background())
+		if !errors.Is(err, core.ErrSettingsUnreadable) {
+			t.Fatalf("err = %v, want ErrSettingsUnreadable", err)
+		}
+		if status, rule := ph.deferredState(id); rule != "deferred" {
+			t.Fatalf("deferred row settled on unreadable settings: %s/%s", status, rule)
+		}
+	})
 }

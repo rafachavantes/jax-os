@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -97,8 +98,7 @@ func (w *workflowPoll) httpClient(timeout time.Duration) *http.Client {
 func (w *workflowPoll) run(ctx context.Context) error {
 	settings, err := w.settings()
 	if err != nil {
-		w.logger().Warn("workflow poll: settings unreadable", "error", err)
-		settings = core.GeneralSettings{}
+		return fmt.Errorf("read settings: %w", err)
 	}
 	phases := []struct {
 		name string
