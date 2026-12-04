@@ -627,6 +627,73 @@ func TestMergePRHeadMovedAndNotCompleted(t *testing.T) {
 	}
 }
 
+func TestMergePRChecksCommittingChangeRefusedBeforeMerge(t *testing.T) {
+	repo, e, sha := setupPRRepo(t, "single-branch-pr")
+	project := "proj"
+	e.DBPath = makeLedger(t)
+	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
+		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
+		"pr_number": float64(5), "pr_url": "https://github.com/owner/repo/pull/5", "kind": "feature",
+	})
+	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
+	gitCmd(t, repo, "worktree", "add", worktree, "feat")
+	mock := &ghMock{
+		view: map[string]any{
+			"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+			"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
+		},
+	}
+	realRun := e.Run
+	e.Run = func(argv []string, cwd string) RunResult {
+		if result, ok := mock.run(e, argv, cwd); ok {
+			return result
+		}
+		if len(argv) > 1 && argv[0] == "git" && argv[1] == "fetch" {
+			return RunResult{}
+		}
+		return realRun(argv, cwd)
+	}
+	posted := 0
+	e.Post = func(url string, payload any) (int, map[string]any, error) {
+		posted++
+		return 200, map[string]any{"ok": true}, nil
+	}
+
+	checks := "echo sneaky >> tracked.txt && git add tracked.txt && git -c user.name=Test -c user.email=t@example.invalid commit -m sneaky"
+	_, err := RunMerge(e, mergeArgs(repo, "feat", sha, checks))
+	r, ok := asRefusal(err)
+	if !ok || r.Code != "checks-dirtied-tree" {
+		t.Fatalf("err = %#v, want checks-dirtied-tree", err)
+	}
+	if mock.merged {
+		t.Fatal("gh pr merge was called after checks moved HEAD")
+	}
+	if posted != 0 {
+		t.Fatalf("posted %d events after checks moved HEAD", posted)
+	}
+	// Verify the working tree is indeed clean at a new HEAD (the exact bypass scenario).
+	if status := gitCmd(t, worktree, "status", "--porcelain", "--untracked-files=no"); status != "" {
+		t.Fatalf("expected clean tree after commit, got %q", status)
+	}
+	if head := gitCmd(t, worktree, "rev-parse", "HEAD"); head == sha {
+		t.Fatal("checks command did not advance HEAD as test intended")
+	}
+}
+
+func TestLocalMergeChecksCommittingChangeRefused(t *testing.T) {
+	repo, e, posted := makeRepo(t)
+	sha := addFeatureCommit(t, repo, "feat", "feat.txt", "two\n", "feature")
+	checks := "git -c user.name=Test -c user.email=t@example.invalid commit -m sneaky"
+	_, err := RunMerge(e, mergeArgs(repo, "feat", sha, checks))
+	r, ok := asRefusal(err)
+	if !ok || r.Code != "checks-dirtied-tree" {
+		t.Fatalf("err = %#v, want checks-dirtied-tree", err)
+	}
+	if len(*posted) != 0 {
+		t.Fatalf("posted %d events after checks moved HEAD", len(*posted))
+	}
+}
+
 func TestReleaseChecksSymlinkRefusedBeforeWorktreeAdd(t *testing.T) {
 	repo, e, sha := setupPRRepo(t, "dual-branch-pr")
 	project := "proj"

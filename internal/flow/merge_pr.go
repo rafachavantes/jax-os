@@ -221,6 +221,10 @@ func prRunChecksInDir(e *Env, args MergeArgs, repo, project, checksDir string, i
 		if after.Code != 0 || strings.TrimSpace(after.Stdout) != "" {
 			return nil, Refuse("checks-dirtied-tree", "hint: the checks command modified a tracked file")
 		}
+		headAfter := e.run([]string{"git", "rev-parse", "--verify", "HEAD^{commit}"}, checksDir)
+		if headAfter.Code != 0 || strings.TrimSpace(headAfter.Stdout) != args.SHA {
+			return nil, Refuse("checks-dirtied-tree", "hint: the checks command moved HEAD from the approved "+firstN(args.SHA, 12))
+		}
 	}
 	return audit, nil
 }

@@ -133,6 +133,10 @@ func mergeStageCheckCommit(e *Env, args MergeArgs, repo, project, worktree, targ
 		if checked.Code != 0 {
 			return "", nil, Refuse("checks-failed", fmt.Sprintf("hint: %s exit %d%s", args.Checks, checked.Code, abortMerge(e, repo, method)))
 		}
+		headAfter := e.run([]string{"git", "rev-parse", "--verify", "HEAD^{commit}"}, repo)
+		if headAfter.Code != 0 || (targetTip != "" && strings.TrimSpace(headAfter.Stdout) != targetTip) {
+			return "", nil, Refuse("checks-dirtied-tree", "hint: the checks command moved HEAD"+abortMerge(e, repo, method))
+		}
 		treeAfterProbe := e.run([]string{"git", "write-tree"}, repo)
 		treeAfter := strings.TrimSpace(treeAfterProbe.Stdout)
 		if treeAfterProbe.Code != 0 || !shaRe.MatchString(treeAfter) {
