@@ -23,12 +23,15 @@ import (
 )
 
 type childLogCapture struct {
-	file       *os.File
-	headCap    int
-	tailCap    int
-	headWriten int
-	postHead   int
-	tail       []byte
+	file         *os.File
+	headCap      int
+	tailCap      int
+	headWriten   int
+	postHead     int
+	tail         []byte
+	finalizeOnce sync.Once
+	finalText    string
+	finalErr     error
 }
 
 func newChildLogCapture(path string, headCap, tailCap int) (*childLogCapture, error) {
@@ -65,13 +68,22 @@ func (c *childLogCapture) writeChunk(chunk []byte) error {
 }
 
 func (c *childLogCapture) finalize() (string, error) {
+	c.finalizeOnce.Do(func() {
+		c.finalText, c.finalErr = c.finalizeLocked()
+	})
+	return c.finalText, c.finalErr
+}
+
+func (c *childLogCapture) finalizeLocked() (string, error) {
 	if c.postHead > c.tailCap {
 		omitted := c.postHead - c.tailCap
 		if _, err := fmt.Fprintf(c.file, "[jaxflow: %d bytes omitted]\n", omitted); err != nil {
+			_ = c.file.Close()
 			return "", err
 		}
 	}
 	if _, err := c.file.Write(c.tail); err != nil {
+		_ = c.file.Close()
 		return "", err
 	}
 	path := c.file.Name()
@@ -97,6 +109,11 @@ func (c *childLogCapture) finalize() (string, error) {
 			_ = file.Close()
 			_ = os.Remove(tmp)
 			return "", writeErr
+		}
+		if syncErr := file.Sync(); syncErr != nil {
+			_ = file.Close()
+			_ = os.Remove(tmp)
+			return "", syncErr
 		}
 		if closeErr := file.Close(); closeErr != nil {
 			_ = os.Remove(tmp)
@@ -197,10 +214,12 @@ func interruptedPayload(e *Env, ctx *workerSignalContext, signalName, lastLine s
 	return payload
 }
 
-func handleWorkerSignal(e *Env, ctx *workerSignalContext, signalName string) {
-	lastLine := ""
-	if raw, err := os.ReadFile(ctx.logPath); err == nil {
-		lastLine = lastNonEmptyLine(core.RedactSecrets(string(raw)))
+func handleWorkerSignal(e *Env, ctx *workerSignalContext, signalName, logText string) {
+	lastLine := lastNonEmptyLine(core.RedactSecrets(logText))
+	if lastLine == "" && logText == "" {
+		if raw, err := os.ReadFile(ctx.logPath); err == nil {
+			lastLine = lastNonEmptyLine(core.RedactSecrets(string(raw)))
+		}
 	}
 	payload := interruptedPayload(e, ctx, signalName, lastLine)
 	if ctx.persist {
@@ -320,21 +339,22 @@ func runChild(e *Env, spec childSpec) childResult {
 
 	var terminated atomic.Bool
 	teardownDone := make(chan struct{})
-	var once sync.Once
+	var finishOnce sync.Once
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigCh)
 	go func() {
 		select {
 		case sig := <-sigCh:
-			once.Do(func() {
+			finishOnce.Do(func() {
 				terminated.Store(true)
 				terminateGroup(cmd, signalGrace(e))
 				<-waitFinished
 				<-drainDone
 				removePID()
+				logText, _ := capture.finalize()
 				if spec.signalContext != nil {
-					handleWorkerSignal(e, spec.signalContext, sig.String())
+					handleWorkerSignal(e, spec.signalContext, sig.String(), logText)
 				}
 				close(teardownDone)
 			})
@@ -344,7 +364,12 @@ func runChild(e *Env, spec childSpec) childResult {
 
 	<-drainDone
 	<-waitFinished
-	if terminated.Load() {
+	signal.Stop(sigCh)
+	normalFinish := false
+	finishOnce.Do(func() {
+		normalFinish = true
+	})
+	if !normalFinish || terminated.Load() {
 		select {
 		case <-teardownDone:
 		case <-time.After(15 * time.Second):

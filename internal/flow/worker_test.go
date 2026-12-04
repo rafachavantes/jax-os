@@ -130,9 +130,10 @@ func TestRunChildSignalTeardownSingleEntry(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	sessionID := "11111111-1111-4111-8111-111111111111"
 	manifest := map[string]any{
 		"run_id": runID, "project": "proj", "kind": "diff", "caller": "claude",
-		"caller_session": "11111111-1111-4111-8111-111111111111", "no_callback": true,
+		"caller_session": sessionID, "no_callback": false,
 	}
 	ctx := &workerSignalContext{
 		e: e, manifest: manifest, role: "reviewer", kind: "diff", outcome: "no verdict",
@@ -142,14 +143,20 @@ func TestRunChildSignalTeardownSingleEntry(t *testing.T) {
 	done := make(chan childResult, 1)
 	go func() {
 		done <- runChild(e, childSpec{
-			argv: []string{"sh", "-c", "sleep 5"}, cwd: work, env: os.Environ(),
+			argv: []string{"sh", "-c", "printf 'API_KEY=supersecretvalue\\n'; sleep 5"}, cwd: work, env: os.Environ(),
 			promptPath: prompt, logPath: logPath, pidPath: pidPath, signalContext: ctx,
 		})
 	}()
 	if !waitForFile(t, pidPath, 3*time.Second) {
 		t.Fatal("child.pid was not written")
 	}
-	time.Sleep(100 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, err := os.Stat(logPath); err == nil && info.Size() > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +173,13 @@ func TestRunChildSignalTeardownSingleEntry(t *testing.T) {
 	}
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
 		t.Fatal("child.pid survived teardown")
+	}
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read child.log: %v", err)
+	}
+	if strings.Contains(string(logBytes), "supersecretvalue") || !strings.Contains(string(logBytes), "[REDACTED]") {
+		t.Fatalf("child.log was not redacted on signal teardown: %q", string(logBytes))
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -184,6 +198,27 @@ func TestRunChildSignalTeardownSingleEntry(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(controlRepo, ".local", "runs", runID, "finished.json")); !os.IsNotExist(err) {
 		t.Fatal("delivered spool survived")
+	}
+	cbDir := filepath.Join(e.CallbacksRoot, sessionID)
+	cbEntries, err := os.ReadDir(cbDir)
+	if err != nil {
+		t.Fatalf("read callback dir: %v", err)
+	}
+	lineFiles := 0
+	for _, entry := range cbEntries {
+		if strings.HasSuffix(entry.Name(), ".line") {
+			lineFiles++
+		}
+	}
+	if lineFiles != 1 {
+		t.Fatalf(".line callback files = %d (entries=%v)", lineFiles, cbEntries)
+	}
+	cbContent, err := os.ReadFile(filepath.Join(cbDir, runID+".line"))
+	if err != nil {
+		t.Fatalf("read callback .line: %v", err)
+	}
+	if !strings.Contains(string(cbContent), "[JAXFLOW] diff "+runID+" finished") {
+		t.Fatalf("callback line = %q", string(cbContent))
 	}
 }
 
