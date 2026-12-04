@@ -15,6 +15,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/files"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/integrations"
+	"github.com/rafachavantes/jax-os/internal/usage"
 	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
@@ -49,6 +50,8 @@ type Options struct {
 	WorkflowCodexEnabled  func() bool
 	WorkflowCodexPresent  func() bool
 	WorkflowWebhookClient *http.Client
+
+	UsageCollector *usage.Collector
 }
 
 type Server struct {
@@ -66,6 +69,7 @@ type Server struct {
 	linearClient          *integrations.LinearClient
 	subsCollector         *integrations.SubscriptionCollector
 	openRouterClient      *integrations.OpenRouterClient
+	usageCollector        *usage.Collector
 }
 
 // New applies production defaults for nil dependencies.
@@ -115,6 +119,7 @@ func New(opts Options) *Server {
 		linearClient:          opts.LinearClient,
 		subsCollector:         opts.Subscriptions,
 		openRouterClient:      opts.OpenRouterClient,
+		usageCollector:        opts.UsageCollector,
 	}
 	// Integration clients keep their own timeouts: never reuse the 800ms ttyd
 	// probe client for GraphQL or quota polling.
@@ -140,6 +145,16 @@ func New(opts Options) *Server {
 		server.envRuntime = opts.EnvRuntime
 	} else {
 		server.envRuntime = host.NewEnvironmentRuntime(server.defaultEnvironmentDeps(), server.pkgObserver)
+	}
+	if server.usageCollector == nil {
+		xdgDataHome, _ := opts.LookupEnv("XDG_DATA_HOME")
+		server.usageCollector = usage.NewCollector(usage.CollectorOptions{
+			DB:          opts.DB,
+			JaxosHome:   opts.JaxosHome,
+			UserHome:    opts.UserHome,
+			XDGDataHome: xdgDataHome,
+			Now:         opts.Now,
+		})
 	}
 	return server
 }
@@ -217,6 +232,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/kanban/update", s.handleKanbanUpdate)
 	mux.HandleFunc("GET /api/mission/prs", s.handleMissionPrs)
 	mux.HandleFunc("GET /api/tokens/subscriptions", s.handleTokensSubscriptions)
+	mux.HandleFunc("GET /api/tokens/usage", s.handleTokensUsage)
+	mux.HandleFunc("POST /api/tokens/usage/collect", s.handleUsageCollect)
 	mux.HandleFunc("GET /api/agent-settings", s.handleAgentSettingsGet)
 	mux.HandleFunc("POST /api/agent-settings", s.handleAgentSettingsPost)
 	mux.HandleFunc("GET /api/opencode-providers", s.handleOpenCodeProvidersGet)
