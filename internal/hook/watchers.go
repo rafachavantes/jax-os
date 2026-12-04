@@ -2,6 +2,7 @@ package hook
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +13,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+const maxDeliveryBytes = 4096
 
 var (
 	runIDRe = sync.OnceValue(func() *regexp.Regexp {
@@ -104,7 +109,7 @@ func watchForLine(sessionDir, runID, kind, claimedPath string, o *options) (int,
 	linePath := filepath.Join(sessionDir, runID+".line")
 	deadline := time.Now().Add(o.watchDeadline)
 	for {
-		if info, err := os.Stat(linePath); err == nil && info.Mode().IsRegular() {
+		if info, err := os.Lstat(linePath); err == nil && info.Mode().IsRegular() {
 			return deliverLine(linePath, claimedPath, o), nil
 		}
 		if !time.Now().Before(deadline) {
@@ -118,13 +123,27 @@ func watchForLine(sessionDir, runID, kind, claimedPath string, o *options) (int,
 	}
 }
 
+func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, errors.New("not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
 func deliverLine(linePath, claimedPath string, o *options) int {
-	raw, err := os.ReadFile(linePath)
+	raw, err := readBoundedRegularFile(linePath, maxDeliveryBytes)
 	if err != nil {
 		raw = nil
-	}
-	if len(raw) > 4096 {
-		raw = raw[:4096]
 	}
 	text := ""
 	if strings.TrimSpace(string(raw)) != "" {
@@ -146,13 +165,10 @@ func watchForAnswer(sessionDir string, eventID int, o *options) (int, error) {
 			_ = os.Remove(answerPath)
 			return 0, nil
 		}
-		if info, err := os.Stat(answerPath); err == nil && info.Mode().IsRegular() {
-			raw, err := os.ReadFile(answerPath)
+		if info, err := os.Lstat(answerPath); err == nil && info.Mode().IsRegular() {
+			raw, err := readBoundedRegularFile(answerPath, maxDeliveryBytes)
 			if err != nil {
 				raw = nil
-			}
-			if len(raw) > 4096 {
-				raw = raw[:4096]
 			}
 			text := strings.TrimSpace(string(raw))
 			_ = os.Remove(armedPath)

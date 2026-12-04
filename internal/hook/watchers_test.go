@@ -203,3 +203,51 @@ func TestClaudeStopDoesNotArmWhenPostFails(t *testing.T) {
 		t.Fatal("failed post must not arm")
 	}
 }
+
+func TestClaudeCallbackBoundsOversizedLineFile(t *testing.T) {
+	opts := baseOptions(t, envMap{})
+	runID := "abcdef012345"
+	dir := writeCallbackPointer(t, opts.Home, testUUID, runID, `{"run_id":"`+runID+`","kind":"build"}`)
+	oversized := strings.Repeat("A", 70*1024) + "\nsecond line\n"
+	writeFile(t, filepath.Join(dir, runID+".line"), oversized)
+
+	code, _, stderr := runHook(t, opts, `{"session_id":"`+testUUID+`"}`, "claude-callback")
+	if code != 2 {
+		t.Fatalf("exit = %d", code)
+	}
+	delivered := strings.TrimSuffix(stderr.String(), "\n")
+	if len(delivered) != maxDeliveryBytes || delivered != strings.Repeat("A", maxDeliveryBytes) {
+		t.Fatalf("delivered len = %d, want %d", len(delivered), maxDeliveryBytes)
+	}
+	for _, name := range []string{runID + ".claimed", runID + ".line"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s still exists", name)
+		}
+	}
+}
+
+func TestClaudeStopBoundsOversizedAnswerFile(t *testing.T) {
+	opts := baseOptions(t, envMap{"TMUX": "x", "TMUX_PANE": "%1"})
+	runner, _ := testRunner(t, "/repos/app", "sess")
+	opts.Run = runner
+	poster, _ := testPoster(map[string]any{"ok": true, "data": map[string]any{"id": 42}})
+	opts.Post = poster
+	dir := filepath.Join(opts.Home, "callbacks", testUUID)
+	oversized := strings.Repeat("B", 70*1024) + "\n"
+	writeFile(t, filepath.Join(dir, "answer-42.answer"), oversized)
+
+	code, _, stderr := runHook(t, opts, stopPayloadBody(""), "claude-stop")
+	if code != 2 {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr.String())
+	}
+	delivered := strings.TrimSpace(stderr.String())
+	if len(delivered) != maxDeliveryBytes || delivered != strings.Repeat("B", maxDeliveryBytes) {
+		t.Fatalf("delivered len = %d, want %d", len(delivered), maxDeliveryBytes)
+	}
+	if len(armedFiles(t, opts.Home)) != 0 {
+		t.Fatal("armed file left behind")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "answer-42.answer")); !os.IsNotExist(err) {
+		t.Fatal("answer file left behind")
+	}
+}
