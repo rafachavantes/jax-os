@@ -8,7 +8,9 @@ vi.mock("use-intl", () => ({
 }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({}),
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
+  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
   useQuery: () => ({ data: { ok: true, data: { integrations: { github: true } } } }),
 }));
 

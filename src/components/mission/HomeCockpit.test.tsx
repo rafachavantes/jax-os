@@ -13,7 +13,9 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({}),
+  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+
+  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
   useQuery: (opts: { queryKey: unknown[]; enabled?: boolean }) => {
     const key = opts.queryKey.join(":");
     harness.calls.push({ key, enabled: opts.enabled });
