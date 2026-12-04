@@ -218,3 +218,30 @@ func TestGuardRefusesSymlinkedUserHomeAndAncestors(t *testing.T) {
 		t.Fatalf("sentinel mutated: %q", raw)
 	}
 }
+
+func TestShellSafePathRejectsMetacharacters(t *testing.T) {
+	for _, good := range []string{
+		"/usr/local/bin/jaxos",
+		"/home/rafa/.local/bin/jaxflow-hook",
+		"/opt/jax-os_v1.2+build/bin/jaxos",
+	} {
+		if err := shellSafePath(good); err != nil {
+			t.Fatalf("shellSafePath(%q) unexpected error: %v", good, err)
+		}
+	}
+
+	if err := shellSafePath(""); err == nil {
+		t.Fatal("expected empty path refusal")
+	}
+	badChars := []rune{
+		';', '&', '|', '<', '>', '(', ')', '$', '`', '\\', '"', '\'',
+		'*', '?', '[', ']', '{', '}', '~', '#', '!',
+		' ', '\t', '\n', '\r', 0x00, 0x1f, 0x7f,
+	}
+	for _, ch := range badChars {
+		path := "/tmp/dir" + string(ch) + "name/jaxos"
+		if err := shellSafePath(path); err == nil {
+			t.Fatalf("shellSafePath(%q) should have rejected %q", path, ch)
+		}
+	}
+}

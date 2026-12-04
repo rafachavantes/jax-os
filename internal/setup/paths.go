@@ -257,9 +257,14 @@ func (g *guard) jaxosBinary(opts Options) (string, error) {
 	return absolute, nil
 }
 
+const shellMetaChars = ";&|<>()$`\\\"'*?[]{}~#!"
+
 func shellSafePath(path string) error {
+	if path == "" {
+		return fmt.Errorf("setup-refused: empty path cannot be embedded in a hook command")
+	}
 	for _, r := range path {
-		if unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune("\"'`$\\", r) {
+		if r <= 0x1f || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune(shellMetaChars, r) {
 			return fmt.Errorf("setup-refused: path %q cannot be embedded in a hook command", path)
 		}
 	}

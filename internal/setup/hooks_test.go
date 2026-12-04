@@ -312,3 +312,39 @@ func TestInstallHooksAgyPreservesSiblingGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestHookCommandsRejectShellMetacharacters(t *testing.T) {
+	operators := []string{";", "&", "|", "<", ">", "$"}
+	for _, op := range operators {
+		// Native binary command: <jaxos-bin> hook
+		opts := testOptions(t)
+		opts.PathEnv = filepath.Join(opts.UserHome, "empty-bin")
+		badBin := filepath.Join(opts.UserHome, "a"+op+"id", "jaxos")
+		opts.Executable = func() (string, error) { return badBin, nil }
+		cfg := DefaultConfig(opts.UserHome)
+		cfg.InstallShims = false
+
+		if _, err := hookPrefix(opts, cfg, badBin); err == nil {
+			t.Fatalf("native hookPrefix accepted operator %q in %q", op, badBin)
+		}
+		if err := InstallHooks(&Plan{}, opts, cfg); err == nil {
+			t.Fatalf("native InstallHooks accepted operator %q in %q", op, badBin)
+		}
+
+		// Absolute shim command: <userHome>/.local/bin/jaxflow-hook
+		badHome := filepath.Join(t.TempDir(), "home"+op+"id")
+		shimOpts := testOptions(t)
+		shimOpts.UserHome = badHome
+		shimOpts.JaxosHome = filepath.Join(badHome, ".jax-os")
+		shimOpts.PathEnv = filepath.Join(t.TempDir(), "empty-bin")
+		shimCfg := DefaultConfig(badHome)
+		shimCfg.InstallShims = true
+
+		if _, err := hookPrefix(shimOpts, shimCfg, "/usr/local/bin/jaxos"); err == nil {
+			t.Fatalf("absolute-shim hookPrefix accepted operator %q in %q", op, badHome)
+		}
+		if err := InstallHooks(&Plan{}, shimOpts, shimCfg); err == nil {
+			t.Fatalf("absolute-shim InstallHooks accepted operator %q in %q", op, badHome)
+		}
+	}
+}
