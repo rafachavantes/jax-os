@@ -165,6 +165,78 @@ func TestLocalMergeDirtiedTreeAborts(t *testing.T) {
 	}
 }
 
+func TestMergeRefusesPhaseExceedingHubCapBeforeMutations(t *testing.T) {
+	t.Run("local", func(t *testing.T) {
+		repo, e, posted := makeRepo(t)
+		sha := addFeatureCommit(t, repo, "feat", "feat.txt", "two\n", "feature")
+		before := gitCmd(t, repo, "rev-parse", "main")
+		pushes := 0
+		realRun := e.Run
+		e.Run = func(argv []string, cwd string) RunResult {
+			if len(argv) > 1 && argv[0] == "git" && argv[1] == "push" {
+				pushes++
+			}
+			return realRun(argv, cwd)
+		}
+		for _, phase := range []string{strings.Repeat("a", 65), strings.Repeat("🦊", 32) + "a"} {
+			args := mergeArgs(repo, "feat", sha, "true")
+			args.Phase = phase
+			_, err := RunMerge(e, args)
+			r, ok := asRefusal(err)
+			if !ok || r.Code != "phase-invalid" {
+				t.Fatalf("phase len=%d err = %#v, want phase-invalid", core.UTF16Len(phase), err)
+			}
+		}
+		if after := gitCmd(t, repo, "rev-parse", "main"); after != before {
+			t.Fatal("local merge committed despite over-cap phase")
+		}
+		if pushes != 0 || len(*posted) != 0 {
+			t.Fatalf("mutations occurred: pushes=%d posted=%d", pushes, len(*posted))
+		}
+	})
+
+	t.Run("pr", func(t *testing.T) {
+		repo, e, sha := setupPRRepo(t, "single-branch-pr")
+		e.DBPath = makeLedger(t)
+		mock := &ghMock{
+			view: map[string]any{
+				"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+				"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
+			},
+		}
+		realRun := e.Run
+		ghCalls := 0
+		pushes := 0
+		e.Run = func(argv []string, cwd string) RunResult {
+			if len(argv) > 0 && argv[0] == "gh" {
+				ghCalls++
+			}
+			if len(argv) > 1 && argv[0] == "git" && argv[1] == "push" {
+				pushes++
+			}
+			if result, ok := mock.run(e, argv, cwd); ok {
+				return result
+			}
+			return realRun(argv, cwd)
+		}
+		posted := 0
+		e.Post = func(url string, payload any) (int, map[string]any, error) {
+			posted++
+			return 200, map[string]any{"ok": true}, nil
+		}
+		args := mergeArgs(repo, "feat", sha, "true")
+		args.Phase = strings.Repeat("a", 65)
+		_, err := RunMerge(e, args)
+		r, ok := asRefusal(err)
+		if !ok || r.Code != "phase-invalid" {
+			t.Fatalf("err = %#v, want phase-invalid", err)
+		}
+		if mock.merged || ghCalls != 0 || pushes != 0 || posted != 0 {
+			t.Fatalf("mutations occurred: merged=%v ghCalls=%d pushes=%d posted=%d", mock.merged, ghCalls, pushes, posted)
+		}
+	})
+}
+
 func TestLocalMergeChecksReuse(t *testing.T) {
 	repo, e, posted := makeRepo(t)
 	sha := addFeatureCommit(t, repo, "feat", "feat.txt", "two\n", "feature")

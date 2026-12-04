@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 type MergeArgs struct {
@@ -25,8 +27,9 @@ func validateMergeInputs(e *Env, repo string, args MergeArgs) (string, string, e
 		return "", "", Refuse("branch-invalid", "hint: --branch must be a non-empty ref of at most 512 UTF-16 code units (emoji count as two) with no whitespace")
 	}
 	phase := strings.TrimSpace(args.Phase)
-	if phase == "" || phase != args.Phase || coreUTF16Len(phase) > 200 || strings.ContainsAny(phase, "\r\n\t\ufeff") {
-		return "", "", Refuse("phase-invalid", "hint: --phase must be a single line of at most 200 UTF-16 code units (emoji count as two) with no leading or trailing whitespace")
+	phaseCap := HubCaps["phase"]
+	if phase == "" || phase != args.Phase || core.UTF16Len(phase) > phaseCap || strings.ContainsAny(phase, "\r\n\t\ufeff") {
+		return "", "", Refuse("phase-invalid", fmt.Sprintf("hint: --phase must be a single line of at most %d UTF-16 code units (emoji count as two) with no leading or trailing whitespace", phaseCap))
 	}
 	if !validTargetShape(args.Target) {
 		return "", "", Refuse("target-invalid", "hint: --target must be a literal branch name of 1-512 UTF-16 code units with no whitespace or leading dash")
