@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -261,14 +260,6 @@ func (p *Plan) Lines() []string {
 		lines = append(lines, line)
 	}
 	return lines
-}
-
-func loadConfigFile(path string) ([]byte, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
-	}
-	return raw, nil
 }
 
 // Warnings reports non-blocking configuration hazards.

@@ -18,6 +18,13 @@ type setupJSONEnvelope struct {
 	Code  string `json:"code,omitempty"`
 }
 
+func cliLine(w io.Writer, format string, args ...any) {
+	if w == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, format+"\n", args...)
+}
+
 func runSetupCLI(args []string, opts setup.Options) int {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -29,11 +36,11 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	home := fs.String("home", "", "override $JAXOS_HOME")
 	jsonOut := fs.Bool("json", false, "machine-readable output")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(opts.Stderr, "jaxos setup:", err)
+		cliLine(opts.Stderr, "jaxos setup:", err)
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(opts.Stderr, "jaxos setup: unexpected argument %q\n", fs.Arg(0))
+		cliLine(opts.Stderr, "jaxos setup: unexpected argument %q", fs.Arg(0))
 		return 2
 	}
 	if *home != "" {
@@ -41,7 +48,7 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	}
 	headless := *nonInteractive || *yes || *check || *dryRun
 	if !headless && !opts.IsTTY {
-		fmt.Fprintln(opts.Stderr, "jaxos setup: stdin is not a TTY; pass --non-interactive, --yes, --check or --dry-run")
+		cliLine(opts.Stderr, "jaxos setup: stdin is not a TTY; pass --non-interactive, --yes, --check or --dry-run")
 		return 1
 	}
 
@@ -63,7 +70,7 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	if !headless {
 		code, err := setup.RunWizard(opts, cfg)
 		if err != nil {
-			fmt.Fprintln(opts.Stderr, "jaxos setup:", err)
+			cliLine(opts.Stderr, "jaxos setup:", err)
 		}
 		return code
 	}
@@ -71,13 +78,13 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	plan := &setup.Plan{DryRun: *dryRun}
 	applyErr := setup.Apply(context.Background(), plan, opts, cfg)
 	for _, warning := range plan.Warnings {
-		fmt.Fprintln(opts.Stderr, "warning:", warning)
+		cliLine(opts.Stderr, "warning:", warning)
 	}
 	if applyErr != nil {
 		if *jsonOut {
 			writeSetupJSON(opts.Stdout, setupJSONEnvelope{OK: false, Code: "setup-failed", Error: applyErr.Error()})
 		} else {
-			fmt.Fprintln(opts.Stderr, "jaxos setup:", applyErr)
+			cliLine(opts.Stderr, "jaxos setup:", applyErr)
 		}
 		return 1
 	}
@@ -96,18 +103,18 @@ func runSetupCLI(args []string, opts setup.Options) int {
 		return 0
 	}
 	for _, line := range plan.Lines() {
-		fmt.Fprintln(opts.Stdout, line)
+		cliLine(opts.Stdout, line)
 	}
 	if *dryRun {
 		return 0
 	}
-	fmt.Fprintln(opts.Stdout, "\nDoctor:")
+	cliLine(opts.Stdout, "\nDoctor:")
 	for _, line := range card.Lines {
-		fmt.Fprintln(opts.Stdout, line)
+		cliLine(opts.Stdout, line)
 	}
-	fmt.Fprintln(opts.Stdout, "\nTailscale connect card:")
-	fmt.Fprintln(opts.Stdout, card.ServeCommand)
-	fmt.Fprintln(opts.Stdout, card.ConnectURL)
+	cliLine(opts.Stdout, "\nTailscale connect card:")
+	cliLine(opts.Stdout, card.ServeCommand)
+	cliLine(opts.Stdout, card.ConnectURL)
 	return 0
 }
 
@@ -115,7 +122,7 @@ func setupFailure(opts setup.Options, jsonOut bool, err error) int {
 	if jsonOut {
 		writeSetupJSON(opts.Stdout, setupJSONEnvelope{OK: false, Code: "invalid-config", Error: err.Error()})
 	} else {
-		fmt.Fprintln(opts.Stderr, "jaxos setup:", err)
+		cliLine(opts.Stderr, "jaxos setup:", err)
 	}
 	return 1
 }
@@ -144,10 +151,10 @@ func printPreflight(w io.Writer, preflight setup.Preflight) {
 		if check.Status != setup.StatusPass && check.Hint != "" {
 			line += " (" + check.Hint + ")"
 		}
-		fmt.Fprintln(w, line)
+		cliLine(w, line)
 	}
 	if preflight.TailnetHost != "" {
-		fmt.Fprintln(w, "tailnet:", preflight.TailnetHost)
+		cliLine(w, "tailnet:", preflight.TailnetHost)
 	}
 }
 

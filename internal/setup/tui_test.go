@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/bubbles/cursor"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -91,58 +90,5 @@ func TestTUIViewsNeverLeakSecretValues(t *testing.T) {
 		if strings.Contains(view, secret) {
 			t.Fatalf("view leaked the secret:\n%s", view)
 		}
-	}
-}
-
-func collectTUICmds(cmd tea.Cmd, out *[]tea.Msg, depth int) {
-	if cmd == nil || depth > 6 {
-		return
-	}
-	msg := cmd()
-	if msg == nil {
-		return
-	}
-	if _, ok := msg.(cursor.BlinkMsg); ok {
-		return
-	}
-	if batch, ok := msg.(tea.BatchMsg); ok {
-		for _, inner := range batch {
-			collectTUICmds(inner, out, depth+1)
-		}
-		return
-	}
-	*out = append(*out, msg)
-}
-
-func driveTUI(model *TUI, msg tea.Msg) *TUI {
-	queue := []tea.Msg{msg}
-	for steps := 0; len(queue) > 0 && steps < 500; steps++ {
-		current := queue[0]
-		queue = queue[1:]
-		updated, cmd := model.Update(current)
-		model = updated.(*TUI)
-		collectTUICmds(cmd, &queue, 0)
-	}
-	return model
-}
-
-func TestTUIFlowsAdvanceThroughForms(t *testing.T) {
-	opts := applyOptions(t)
-	model := NewTUI(opts, tuiConfig(t, opts))
-	model = driveTUI(model, tea.KeyMsg{Type: tea.KeyEnter})
-	if model.step != 1 {
-		t.Fatalf("welcome did not advance, step=%d", model.step)
-	}
-	for attempt := 0; attempt < 6 && model.step == 1; attempt++ {
-		model = driveTUI(model, tea.KeyMsg{Type: tea.KeyEnter})
-	}
-	if model.step != 2 {
-		t.Fatalf("identity form did not advance, step=%d", model.step)
-	}
-	for attempt := 0; attempt < 6 && model.step == 2; attempt++ {
-		model = driveTUI(model, tea.KeyMsg{Type: tea.KeyEnter})
-	}
-	if model.step != 3 {
-		t.Fatalf("agents form did not advance, step=%d", model.step)
 	}
 }

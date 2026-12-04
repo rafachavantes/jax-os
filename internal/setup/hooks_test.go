@@ -228,7 +228,9 @@ func TestHookPrefixSelection(t *testing.T) {
 		t.Fatalf("PATH prefix = %q", prefix)
 	}
 
-	os.Remove(filepath.Join(binDir, "jaxflow-hook"))
+	if err := os.Remove(filepath.Join(binDir, "jaxflow-hook")); err != nil {
+		t.Fatal(err)
+	}
 	cfg.InstallShims = true
 	opts.PathEnv = string(filepath.ListSeparator) + filepath.Join(opts.UserHome, ".local", "bin")
 	prefix, err = hookPrefix(opts, cfg, jaxos)
