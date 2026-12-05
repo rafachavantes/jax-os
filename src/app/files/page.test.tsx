@@ -132,6 +132,8 @@ function stubFilesApi(): void {
   }));
 }
 
+let activeClient: QueryClient | null = null;
+
 async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
@@ -139,10 +141,25 @@ async function flush(): Promise<void> {
   });
 }
 
+async function waitForValue<T>(probe: () => T | null | undefined, timeoutMs = 1500): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = probe();
+    if (value !== null && value !== undefined) return value;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+  const final = probe();
+  if (final !== null && final !== undefined) return final;
+  throw new Error("timed out waiting for expected element");
+}
+
 async function mountFiles(initialEntries: string[], storage: Record<string, string> = {}): Promise<MountedHarness> {
   dom = installTestDom({ storage });
   stubFilesApi();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  activeClient = client;
   await dom.mountAsync(
     createElement(
       QueryClientProvider,
@@ -169,7 +186,13 @@ async function mountFiles(initialEntries: string[], storage: Record<string, stri
   return dom;
 }
 
-afterEach(() => {
+afterEach(async () => {
+  if (activeClient) {
+    activeClient.cancelQueries();
+    activeClient.clear();
+    activeClient = null;
+  }
+  await flush();
   dom?.unmount();
   dom = null;
   vi.unstubAllGlobals();
@@ -195,10 +218,12 @@ describe("FilesPage URL sync on a real MemoryRouter with production controls", (
     });
     await flush();
 
-    const quickOpenDialog = env.findAll((el) => el.getAttribute("role") === "dialog" && el.getAttribute("aria-label") === "quickOpenLabel")[0];
-    expect(quickOpenDialog).toBeDefined();
-    const bResult = env.findAll((el) => el.tagName === "BUTTON" && quickOpenDialog.contains(el) && el.textContent.includes("b.md"))[0];
-    expect(bResult).toBeDefined();
+    const quickOpenDialog = await waitForValue(
+      () => env.findAll((el) => el.getAttribute("role") === "dialog" && el.getAttribute("aria-label") === "quickOpenLabel")[0],
+    );
+    const bResult = await waitForValue(
+      () => env.findAll((el) => el.tagName === "BUTTON" && quickOpenDialog.contains(el) && el.textContent.includes("b.md"))[0],
+    );
 
     env.click(bResult);
     await flush();
@@ -236,14 +261,13 @@ describe("FilesPage URL sync on a real MemoryRouter with production controls", (
     expect(env.findByTestId("active")?.textContent).toBe("");
 
     // Pick the "demo" repo using the real scope button rendered from /api/files/tree.
-    const demoButton = env.findButton("demo");
-    expect(demoButton).not.toBeNull();
-    env.click(demoButton!);
-    await flush();
+    const demoButton = await waitForValue(() => env.findButton("demo"));
+    env.click(demoButton);
 
     // Click "a.md" in the real file list to open a preview tab (replace, not push).
-    const fileButton = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("a.md"))[0];
-    expect(fileButton).toBeDefined();
+    const fileButton = await waitForValue(
+      () => env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("a.md"))[0],
+    );
     env.click(fileButton);
     await flush();
 
