@@ -184,3 +184,82 @@ func TestSetupDryRunTouchesNothing(t *testing.T) {
 		t.Fatalf("dry-run wrote the home: %v", err)
 	}
 }
+
+func TestSetupCheckPrintsTailnetAndDynamicPercentCleanly(t *testing.T) {
+	opts := cliOptions(t)
+	bin := opts.PathEnv
+	tsPath := filepath.Join(bin, "tailscale")
+	gitPath := filepath.Join(bin, "git")
+	cliExecutable(t, tsPath)
+	opts.Run = cliRunner(map[string]setup.CmdResult{
+		tsPath + " status --json": {Stdout: `{"Self":{"DNSName":"example.ts.net."}}`},
+		gitPath + " --version":    {Stdout: "git version 2.45.0 100%s\n"},
+	})
+	target := filepath.Join(t.TempDir(), "check-home")
+
+	code, stdout, stderr := runCLI(t, opts, "--check", "--home", target)
+	if code != 0 {
+		t.Fatalf("check exit = %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "tailnet: example.ts.net\n") {
+		t.Fatalf("tailnet line malformed:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "100%s") {
+		t.Fatalf("percent literal mangled:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "%!(") || strings.Contains(stderr, "%!(") {
+		t.Fatalf("format verb artifact in output:\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+}
+
+func TestSetupErrorsAndWarningsFormatCleanly(t *testing.T) {
+	opts := cliOptions(t)
+
+	// Invalid flag error (exercises flag parse error path with % in input).
+	code, stdout, stderr := runCLI(t, opts, "--bad%sflag")
+	if code != 2 {
+		t.Fatalf("invalid flag exit = %d, stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "jaxos setup: ") || strings.Contains(stderr, "%!(") || strings.Contains(stdout, "%!(") {
+		t.Fatalf("malformed flag error:\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+
+	// Missing config file whose path contains % (exercises setupFailure).
+	missingCfg := filepath.Join(t.TempDir(), "answers-100%s.json")
+	code, stdout, stderr = runCLI(t, opts, "--check", "--config", missingCfg)
+	if code != 1 {
+		t.Fatalf("missing config exit = %d, stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "jaxos setup: ") || !strings.Contains(stderr, "answers-100%s.json") || strings.Contains(stderr, "%!(") {
+		t.Fatalf("malformed config error:\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+
+	// Warning + apply error + dynamic plan line with % in home path.
+	opts.PortAvailable = func(string, int) bool { return false }
+	opts.Health = func(string) (int, []byte, error) { return 404, []byte("other"), nil }
+	cfgPath := filepath.Join(t.TempDir(), "port3000.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"port":3000,"agents":["claude"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	percentHome := filepath.Join(t.TempDir(), "jaxos-100%s-home")
+	code, stdout, stderr = runCLI(t, opts, "--non-interactive", "--yes", "--config", cfgPath, "--home", percentHome)
+	if code != 1 {
+		t.Fatalf("port 3000 apply exit = %d, stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "warning: config: port 3000") || !strings.Contains(stderr, "jaxos setup: ") {
+		t.Fatalf("missing warning or error:\nstderr=%s", stderr)
+	}
+	if strings.Contains(stderr, "%!(") || strings.Contains(stdout, "%!(") {
+		t.Fatalf("format verb artifact in apply output:\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+
+	// Dry-run plan lines with % in home path (exercises plan line printing).
+	opts.PortAvailable = func(string, int) bool { return true }
+	code, stdout, stderr = runCLI(t, opts, "--non-interactive", "--dry-run", "--home", percentHome)
+	if code != 0 {
+		t.Fatalf("dry-run exit = %d, stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "jaxos-100%s-home") || strings.Contains(stdout, "%!(") || strings.Contains(stderr, "%!(") {
+		t.Fatalf("format verb artifact in dry-run:\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+}

@@ -243,7 +243,7 @@ func doctorSkill(harness, repoRoot string, skillDirs map[string]string) (bool, s
 		if len(missing) == 0 {
 			return true, ""
 		}
-		return false, "missing or mislinked " + strings.Join(missing, ", ") + " skill dir under " + base + " -> " + skillsRoot
+		return false, "missing " + strings.Join(missing, ", ") + " skill dir under " + base + " (expected installed SKILL.md directory or symlink -> " + skillsRoot + ")"
 	}
 	for _, name := range []string{"jaxflow", "jax-init"} {
 		candidate := filepath.Join(base, name)
@@ -251,14 +251,27 @@ func doctorSkill(harness, repoRoot string, skillDirs map[string]string) (bool, s
 			return true, ""
 		}
 	}
-	return false, "no jaxflow/jax-init skill dir under " + base + " resolves into " + skillsRoot + " — dashboard-only installs may run none"
+	return false, "no jaxflow/jax-init skill dir under " + base + " (expected installed SKILL.md directory or symlink -> " + skillsRoot + ") — dashboard-only installs may run none"
 }
 
 func skillResolves(candidate, target string) bool {
-	if _, err := os.Stat(candidate); err != nil {
+	info, err := os.Stat(candidate)
+	if err != nil {
 		return false
 	}
-	return ResolveLoose(candidate) == ResolveLoose(target)
+	if ResolveLoose(candidate) == ResolveLoose(target) {
+		return true
+	}
+	if !info.IsDir() {
+		return false
+	}
+	skillPath := filepath.Join(candidate, "SKILL.md")
+	skillInfo, err := os.Stat(skillPath)
+	if err != nil || !skillInfo.Mode().IsRegular() || skillInfo.Size() == 0 {
+		return false
+	}
+	raw, err := os.ReadFile(skillPath)
+	return err == nil && len(raw) > 0
 }
 
 func doctorHook(harness, repoRoot string, hookFiles map[string]string) (bool, bool, string) {

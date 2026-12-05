@@ -9,63 +9,77 @@ import (
 )
 
 func (m *TUI) identityForm() *huh.Form {
-	repos := huh.NewInput().Title("Repos root").Value(&m.cfg.ReposRoot)
-	vault := huh.NewInput().Title("Vault path (optional)").Value(&m.cfg.VaultPath)
-	port := huh.NewInput().Title("Loopback port").Value(&m.portText).Validate(func(raw string) error {
-		value, err := strconv.Atoi(strings.TrimSpace(raw))
-		if err != nil || value < 1 || value > 65535 {
-			return fmt.Errorf("port must be between 1 and 65535")
-		}
-		return nil
-	})
-	locale := huh.NewSelect[string]().Title("Locale").
-		Options(huh.NewOption("pt-BR", "pt-BR"), huh.NewOption("en-US", "en-US")).
+	owner := huh.NewInput().
+		Title("Owner name").
+		Description("Shown in the cockpit header").
+		Value(&m.cfg.OwnerName)
+
+	locale := huh.NewSelect[string]().
+		Title("Locale").
+		Description("Interface language for the dashboard").
+		Options(
+			huh.NewOption("pt-BR", "pt-BR"),
+			huh.NewOption("en-US", "en-US"),
+		).
 		Value(&m.cfg.Locale)
-	owner := huh.NewInput().Title("Owner name").Value(&m.cfg.OwnerName)
-	return huh.NewForm(huh.NewGroup(owner, locale, repos, vault, port).Title("Identity & Workspace"))
+
+	repos := huh.NewInput().
+		Title("Repos root").
+		Description("Directory containing your git repositories").
+		Value(&m.cfg.ReposRoot)
+
+	vault := huh.NewInput().
+		Title("Vault path (optional)").
+		Description("Obsidian vault or notes folder browsable in /files — leave blank to skip.").
+		Value(&m.cfg.VaultPath)
+
+	port := huh.NewInput().
+		Title("Loopback port").
+		Description("Local HTTP port on 127.0.0.1 (default 3100)").
+		Value(&m.portText).
+		Validate(func(raw string) error {
+			value, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil || value < 1 || value > 65535 {
+				return fmt.Errorf("port must be between 1 and 65535")
+			}
+			return nil
+		})
+
+	return huh.NewForm(huh.NewGroup(owner, locale, repos, vault, port)).
+		WithTheme(jaxosHuhTheme(m.theme.noColor)).
+		WithShowHelp(false).
+		WithWidth(cardOuterWidth(m.width))
 }
 
 func (m *TUI) agentsForm() *huh.Form {
-	agents := huh.NewMultiSelect[string]().Title("Coding agents").
-		Options(huh.NewOption("Claude Code", "claude"), huh.NewOption("Codex", "codex"), huh.NewOption("OpenCode", "opencode"), huh.NewOption("Antigravity", "agy")).
+	agents := huh.NewMultiSelect[string]().
+		Title("Coding agents").
+		Description("Select the AI CLIs installed on this host").
+		Options(
+			huh.NewOption("Claude Code — Anthropic CLI", "claude"),
+			huh.NewOption("Codex — OpenAI CLI", "codex"),
+			huh.NewOption("OpenCode — Open-source builder runtime", "opencode"),
+			huh.NewOption("Antigravity (agy) — Google Gemini CLI", "agy"),
+		).
 		Value(&m.cfg.Agents)
-	integrations := huh.NewMultiSelect[string]().Title("Integrations").
-		Options(huh.NewOption("GitHub", "github"), huh.NewOption("Linear", "linear"), huh.NewOption("Webhook", "webhook"), huh.NewOption("Classifier", "classifier"), huh.NewOption("ttyd", "ttyd"), huh.NewOption("Vault", "vault")).
-		Value(&m.cfg.Integrations)
-	groups := []*huh.Group{
-		huh.NewGroup(agents, integrations).Title("Agents, Integrations & Secrets"),
-		m.secretGroup("OPENCODE_GO_API_KEY", "OpenCode Go API key", func() bool {
-			return !containsValue(m.cfg.Agents, "opencode")
-		}),
-		m.secretGroup("LINEAR_API_KEY", "Linear API key", func() bool {
-			return !containsValue(m.cfg.Integrations, "linear")
-		}),
-		m.secretGroup("NOTIFICATION_WEBHOOK_URL", "Notification webhook URL", func() bool {
-			return !containsValue(m.cfg.Integrations, "webhook")
-		}),
-		m.secretGroup("NOTIFICATION_WEBHOOK_SECRET", "Notification webhook secret", func() bool {
-			return !containsValue(m.cfg.Integrations, "webhook")
-		}),
-		m.secretGroup("TTYD_RO_URL", "ttyd read-only URL", func() bool {
-			return !containsValue(m.cfg.Integrations, "ttyd")
-		}),
-		m.secretGroup("TTYD_RW_URL", "ttyd read-write URL", func() bool {
-			return !containsValue(m.cfg.Integrations, "ttyd")
-		}),
-		m.secretGroup("TYPESAFE_API", "Typesafe classifier key", func() bool {
-			return !containsValue(m.cfg.Integrations, "classifier")
-		}),
-		m.secretGroup("OPENROUTER_API_KEY_BUILDER", "OpenRouter builder key", func() bool {
-			return !containsValue(m.cfg.Integrations, "classifier")
-		}),
-	}
-	return huh.NewForm(groups...)
-}
 
-func (m *TUI) secretGroup(key, title string, hide func() bool) *huh.Group {
-	input := huh.NewInput().Title(title).EchoMode(huh.EchoModePassword).Value(m.secretValues[key]).
-		Description("Leave blank to keep the current .env value.")
-	return huh.NewGroup(input).WithHideFunc(hide)
+	integrations := huh.NewMultiSelect[string]().
+		Title("Integrations").
+		Description("Enable the capabilities you want in Jax OS").
+		Options(
+			huh.NewOption("GitHub — PR status, CI checks & workflow merges", "github"),
+			huh.NewOption("Linear — Kanban board sync & issue tracking", "linear"),
+			huh.NewOption("Webhook — Stop/finish alerts to Hermes or Telegram", "webhook"),
+			huh.NewOption("Classifier — Detect when an agent stalls waiting for input", "classifier"),
+			huh.NewOption("ttyd — Interactive browser terminal tab (/tmux)", "ttyd"),
+			huh.NewOption("Vault — Read & edit notes folder in /files", "vault"),
+		).
+		Value(&m.cfg.Integrations)
+
+	return huh.NewForm(huh.NewGroup(agents, integrations)).
+		WithTheme(jaxosHuhTheme(m.theme.noColor)).
+		WithShowHelp(false).
+		WithWidth(cardOuterWidth(m.width))
 }
 
 func (m *TUI) collectIdentity() error {
@@ -84,13 +98,6 @@ func (m *TUI) collectIdentity() error {
 
 func (m *TUI) collectAgents() error {
 	next := m.cfg
-	secrets := make(map[string]string, len(SecretKeys))
-	for _, key := range SecretKeys {
-		if value := *m.secretValues[key]; value != "" {
-			secrets[key] = value
-		}
-	}
-	next.Secrets = secrets
 	if err := next.Normalize(m.opts); err != nil {
 		return err
 	}

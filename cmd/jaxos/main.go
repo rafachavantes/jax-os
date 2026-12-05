@@ -22,6 +22,7 @@ Commands:
   init       Bootstrap a project baseline
   flow       Dispatch and inspect jaxflow runs
   setup      Install Jax OS interactively or headless
+  uninstall  Remove Jax OS service, hooks, shims and skills
   version    Print the jaxos version`)
 }
 
@@ -59,6 +60,8 @@ func runMain(argv []string) int {
 		return runFlowCLI(argv[2:])
 	case "setup":
 		return runSetupCLI(argv[2:], setup.DefaultOptions())
+	case "uninstall":
+		return runUninstallCLI(argv[2:], setup.DefaultOptions())
 	case "version", "--version":
 		fmt.Println("jaxos " + version)
 		return 0

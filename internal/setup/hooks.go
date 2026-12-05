@@ -78,6 +78,150 @@ func InstallHooks(plan *Plan, opts Options, cfg Config) error {
 	return nil
 }
 
+// UninstallHooks surgically removes Jax OS hook entries from each harness
+// config file, preserving all unrelated keys and user hooks. Files are backed
+// up and rewritten only when at least one Jax OS hook entry was removed.
+func UninstallHooks(plan *Plan, opts Options) error {
+	guard := newGuard(opts)
+	prefix := ""
+	if bin, err := guard.jaxosBinary(opts); err == nil && bin != "" {
+		prefix = bin + " hook"
+	}
+	for _, target := range hookFiles(opts) {
+		if err := uninstallHookFile(guard, plan, target, prefix); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func uninstallHookFile(guard *guard, plan *Plan, target hookFile, prefix string) error {
+	existingRaw, readErr := guard.readNoSymlink(target.path)
+	if errors.Is(readErr, os.ErrNotExist) {
+		return nil
+	}
+	if readErr != nil {
+		return readErr
+	}
+
+	var (
+		payload []byte
+		changed bool
+		err     error
+	)
+	if target.harness == "agy" {
+		payload, changed, err = removeAgyHooksWithPrefix(existingRaw, prefix)
+	} else {
+		payload, changed, err = removeStandardHooks(existingRaw, target.path, prefix)
+	}
+	if err != nil {
+		return err
+	}
+	if !changed {
+		plan.Add("hooks", target.path, target.harness+" keep")
+		return nil
+	}
+	if plan.DryRun {
+		plan.Add("hooks", target.path, target.harness+" remove")
+		return nil
+	}
+	if backup, err := guard.backupFile(target.path); err != nil {
+		return err
+	} else if backup != "" {
+		plan.Add("backup", backup, target.harness)
+	}
+	if err := guard.atomicReplace(target.path, payload, 0o600); err != nil {
+		return err
+	}
+	plan.Add("hooks", target.path, target.harness+" remove")
+	return nil
+}
+
+func removeStandardHooks(raw []byte, path, prefix string) ([]byte, bool, error) {
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, false, fmt.Errorf("setup-refused: %s is not a JSON object: %w", path, err)
+	}
+	if root == nil {
+		return nil, false, fmt.Errorf("setup-refused: %s is not a JSON object", path)
+	}
+	rawHooks, exists := root["hooks"]
+	if !exists || rawHooks == nil {
+		return raw, false, nil
+	}
+	hooks, ok := rawHooks.(map[string]any)
+	if !ok {
+		return nil, false, fmt.Errorf("setup-refused: %q is not a JSON object", "hooks")
+	}
+	changed := false
+	for event, rawGroups := range hooks {
+		groups, ok := rawGroups.([]any)
+		if !ok {
+			continue
+		}
+		kept, eventChanged := filterHookEntries(groups, prefix)
+		if !eventChanged {
+			continue
+		}
+		changed = true
+		if len(kept) == 0 {
+			delete(hooks, event)
+		} else {
+			hooks[event] = kept
+		}
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	if len(hooks) == 0 {
+		delete(root, "hooks")
+	} else {
+		root["hooks"] = hooks
+	}
+	payload, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return nil, false, err
+	}
+	return append(payload, '\n'), true, nil
+}
+
+func filterHookEntries(entries []any, prefix string) ([]any, bool) {
+	kept := make([]any, 0, len(entries))
+	changed := false
+	for _, entry := range entries {
+		object, ok := entry.(map[string]any)
+		if !ok {
+			kept = append(kept, entry)
+			continue
+		}
+		if isJaxflowHookEntry(object, prefix) {
+			changed = true
+			continue
+		}
+		if inner, hasInner := object["hooks"].([]any); hasInner {
+			filteredInner, innerChanged := filterHookEntries(inner, prefix)
+			if innerChanged {
+				changed = true
+				if len(filteredInner) == 0 {
+					continue
+				}
+				object["hooks"] = filteredInner
+			}
+		}
+		kept = append(kept, object)
+	}
+	return kept, changed
+}
+
+func isJaxflowHookEntry(object map[string]any, prefix string) bool {
+	command, ok := object["command"].(string)
+	if !ok {
+		return false
+	}
+	mode, matched := jaxflowHookMode(command, prefix)
+	return matched && mode != ""
+}
+
 func installHookFile(guard *guard, plan *Plan, target hookFile, prefix string) error {
 	exampleRaw, err := workflowhooks.FS.ReadFile(target.example)
 	if err != nil {

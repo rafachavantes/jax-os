@@ -45,6 +45,13 @@ type Options struct {
 	Stderr                io.Writer
 	IsTTY                 bool
 	OverrideFailedPrereqs bool
+	OnProgress            func(stage, status, detail string)
+}
+
+func (o Options) emitProgress(stage, status, detail string) {
+	if o.OnProgress != nil {
+		o.OnProgress(stage, status, detail)
+	}
 }
 
 // DefaultOptions wires the real host.

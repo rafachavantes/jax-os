@@ -36,7 +36,7 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	home := fs.String("home", "", "override $JAXOS_HOME")
 	jsonOut := fs.Bool("json", false, "machine-readable output")
 	if err := fs.Parse(args); err != nil {
-		cliLine(opts.Stderr, "jaxos setup:", err)
+		cliLine(opts.Stderr, "jaxos setup: %v", err)
 		return 2
 	}
 	if fs.NArg() > 0 {
@@ -70,7 +70,7 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	if !headless {
 		code, err := setup.RunWizard(opts, cfg)
 		if err != nil {
-			cliLine(opts.Stderr, "jaxos setup:", err)
+			cliLine(opts.Stderr, "jaxos setup: %v", err)
 		}
 		return code
 	}
@@ -78,13 +78,13 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	plan := &setup.Plan{DryRun: *dryRun}
 	applyErr := setup.Apply(context.Background(), plan, opts, cfg)
 	for _, warning := range plan.Warnings {
-		cliLine(opts.Stderr, "warning:", warning)
+		cliLine(opts.Stderr, "warning: %s", warning)
 	}
 	if applyErr != nil {
 		if *jsonOut {
 			writeSetupJSON(opts.Stdout, setupJSONEnvelope{OK: false, Code: "setup-failed", Error: applyErr.Error()})
 		} else {
-			cliLine(opts.Stderr, "jaxos setup:", applyErr)
+			cliLine(opts.Stderr, "jaxos setup: %v", applyErr)
 		}
 		return 1
 	}
@@ -103,18 +103,18 @@ func runSetupCLI(args []string, opts setup.Options) int {
 		return 0
 	}
 	for _, line := range plan.Lines() {
-		cliLine(opts.Stdout, line)
+		cliLine(opts.Stdout, "%s", line)
 	}
 	if *dryRun {
 		return 0
 	}
 	cliLine(opts.Stdout, "\nDoctor:")
 	for _, line := range card.Lines {
-		cliLine(opts.Stdout, line)
+		cliLine(opts.Stdout, "%s", line)
 	}
 	cliLine(opts.Stdout, "\nTailscale connect card:")
-	cliLine(opts.Stdout, card.ServeCommand)
-	cliLine(opts.Stdout, card.ConnectURL)
+	cliLine(opts.Stdout, "%s", card.ServeCommand)
+	cliLine(opts.Stdout, "%s", card.ConnectURL)
 	return 0
 }
 
@@ -122,7 +122,7 @@ func setupFailure(opts setup.Options, jsonOut bool, err error) int {
 	if jsonOut {
 		writeSetupJSON(opts.Stdout, setupJSONEnvelope{OK: false, Code: "invalid-config", Error: err.Error()})
 	} else {
-		cliLine(opts.Stderr, "jaxos setup:", err)
+		cliLine(opts.Stderr, "jaxos setup: %v", err)
 	}
 	return 1
 }
@@ -151,10 +151,10 @@ func printPreflight(w io.Writer, preflight setup.Preflight) {
 		if check.Status != setup.StatusPass && check.Hint != "" {
 			line += " (" + check.Hint + ")"
 		}
-		cliLine(w, line)
+		cliLine(w, "%s", line)
 	}
 	if preflight.TailnetHost != "" {
-		cliLine(w, "tailnet:", preflight.TailnetHost)
+		cliLine(w, "tailnet: %s", preflight.TailnetHost)
 	}
 }
 
