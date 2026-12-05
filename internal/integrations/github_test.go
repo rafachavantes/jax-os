@@ -53,7 +53,9 @@ func TestParsePrListRollupMatrix(t *testing.T) {
 	}{
 		{"empty", `[]`, CiNone, true},
 		{"check pending null", `[{"__typename":"CheckRun","conclusion":null}]`, CiPending, false},
+		{"check pending empty string", `[{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":""}]`, CiPending, false},
 		{"check pending absent", `[{"__typename":"CheckRun"}]`, CiPending, false},
+		{"check non-string conclusion failing", `[{"__typename":"CheckRun","conclusion":123}]`, CiFailing, false},
 		{"check green", `[{"__typename":"CheckRun","conclusion":"SUCCESS"}]`, CiGreen, true},
 		{"check neutral", `[{"__typename":"CheckRun","conclusion":"NEUTRAL"}]`, CiGreen, true},
 		{"check failing", `[{"__typename":"CheckRun","conclusion":"FAILURE"}]`, CiFailing, false},
