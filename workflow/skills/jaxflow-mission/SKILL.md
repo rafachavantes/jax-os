@@ -79,9 +79,9 @@ only if they are independent of the stopped one.
 
 **2.4 Repetition brake (observational in v1).** The tally is the line `tally: N findings
 — R repeated (F2≈prev F3 0.34), K new` that `jaxflow result <review_run_id>` prints for a
-review whose previous ok round exists (`scripts/jaxflow_cli.py:520-522`; it comes from
+review whose previous ok round exists (`internal/flow/`; it comes from
 `payload["tally"]` of the reviewer's run-finished event, built by
-`scripts/jaxflow_workerkit.py:98` `build_review_tally`). Read it right after each review
+`internal/flow/tally.go` `buildReviewTally`). Read it right after each review
 round, when you write that run id into the mission log's round counter. Copy every pair
 with score >= 0.60 into ONE brake note in the mission log, with both run ids (this round
 and the previous): "brake would have fired here: <finding ids, score, run ids>". The tally
@@ -184,7 +184,7 @@ active mission left). `mission cancel` is also how the owner revokes an autonomo
 `jaxflow mission show` prints the mission's name and goal, `id: <n>`, `mode:
 normal|autonomous`, the status line and the milestone checklist, or `no active mission`.
 It is read-only but CAN refuse: `mission-hub-unreachable` on a transport failure or a
-non-ok hub reply (`scripts/jaxflow_cli.py:380-387`). Use it to confirm what the owner sees
+non-ok hub reply (`internal/flow/`). Use it to confirm what the owner sees
 on the Mission Control block before reporting progress. Before relying on the autonomous
 merge exception you must have a successful `show` that printed `mode: autonomous`; if it
 refuses, fall back to the normal merge question (pinned SHA, owner's agreement).

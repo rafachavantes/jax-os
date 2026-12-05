@@ -6,11 +6,12 @@ instead of copying it.
 
 ## Collectors boundary
 
-All system access lives in `src/server/collectors/` as pure, typed functions.
-Parse functions take the raw input (command output, file text) as an injected
-string, so a collector is testable without a live system, and API routes are
-thin wrappers: read, call the collector, return its result. No route or
-component talks to the system directly.
+All system access lives in the Go `internal/host/`, `internal/integrations/`
+and `internal/files/` packages as typed functions. Parse functions take the raw
+input (command output, file text) as an injected string, so a collector is
+testable without a live system, and the `internal/httpapi/` routes are thin
+wrappers: read, call the collector, return its result. No route or component
+talks to the system directly.
 
 ## Error contract
 
@@ -69,7 +70,7 @@ Three files, each with one writer:
 - **`$JAXOS_HOME/settings.json`** — general settings (`ownerName`, `locale`,
   `reposRoot`, `vaultPath`, `monitoredUnits`, `integrations.agents`), written by the app when the
   owner saves `/settings`. The schema, reader, and writer live in
-  `src/server/settings.ts`.
+  `internal/db/settings_store.go`.
 - **`$JAXOS_HOME/.env`** — the owner's secrets (`LINEAR_API_KEY`,
   `OPENCODE_GO_API_KEY`, `NOTIFICATION_WEBHOOK_URL`,
   `NOTIFICATION_WEBHOOK_SECRET`, `TYPESAFE_API`), filled in by hand with mode

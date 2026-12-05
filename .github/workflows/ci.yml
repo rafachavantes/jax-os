@@ -42,18 +42,14 @@ jobs:
       - name: Typecheck
         run: pnpm exec tsc --noEmit
 
-      # Lean by design: type checks, static repo rules and the build. The full vitest +
-      # pytest suite (integration tests that need agent CLIs, a real HOME, a specific
+      # Lean by design: type checks, static repo rules and the build. The full vitest
+      # suite (integration tests that need agent CLIs, a real HOME, a specific
       # filesystem) runs locally and in every jaxflow build's --verify.
       - name: Static checks
-        run: |
-          pnpm exec vitest run src/messages.test.ts src/hex-scope.test.ts
-          python3 scripts/check_oss_docs.py
+        run: pnpm exec vitest run src/messages.test.ts src/hex-scope.test.ts src/oss-copy.test.ts src/oss-docs.test.ts src/types/no-server-imports.test.ts
 
       - name: Build
-        run: |
-          pnpm build
-          pnpm build:web
+        run: pnpm build:web:embed
 
       - name: Go
         uses: actions/setup-go@v5
@@ -74,6 +70,7 @@ jobs:
         run: |
           go vet ./...
           go test -race ./...
+          go test -tags embedweb -race ./cmd/jaxos
 
       - name: Go lint
         uses: golangci/golangci-lint-action@v7
@@ -81,7 +78,7 @@ jobs:
           version: latest
 
       - name: Go build
-        run: go build -o /tmp/jaxos ./cmd/jaxos
+        run: CGO_ENABLED=0 go build -tags embedweb -o /tmp/jaxos ./cmd/jaxos
 
       - name: Go vulnerability check
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

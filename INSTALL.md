@@ -2,12 +2,12 @@
 
 Agent-executable end to end: every step is a command or a clearly marked
 manual edit, and the last step (`jaxflow doctor`) tells you whether the result
-is wired up. No installer script.
+is wired up.
 
 ## Prerequisites
 
-- Linux with systemd user services (units and timers below run as user units).
-- Python ≥ 3.11 — `.python-version` pins the version the project is tested with.
+- Linux with systemd user services (`jaxos setup` installs a user unit).
+- Go ≥ 1.26 — the version pinned by `go.mod`.
 - Node and pnpm per `.nvmrc`, `package.json`'s `engines`, and
   `packageManager` — use those pins, not a version from an old blog post.
 - `tmux`, `git`, and `rg` on `PATH`.
@@ -23,21 +23,59 @@ cd "$JAXOS_REPO"
 pnpm install --frozen-lockfile
 ```
 
-`pnpm install` runs the `postinstall` script
-(`scripts/copy-monaco.mjs`), which vendors the editor bundle and its license
-files into `public/`.
-
-If `pnpm install` fails on `@swc/core` with a cache permission error, your shell
-has a restrictive `umask` (for example `077`): run `umask 022` and repeat the
-install in the same shell.
-
 Every later step that needs the checkout refers to `$JAXOS_REPO` — keep it
 exported in the same shell, or re-export the same value.
+
+## Build and install the binary
+
+The SPA is embedded into a single Go binary:
+
+```bash
+pnpm build:web:embed
+mkdir -p ~/.local/bin
+CGO_ENABLED=0 go build -tags embedweb -o ~/.local/bin/jaxos ./cmd/jaxos
+```
+
+`~/.local/bin` must be on `PATH` for the `jaxos`, `jaxflow`, `jaxflow-hook`
+and `jax-init` names to resolve: if `command -v jaxos` fails, add
+`export PATH="$HOME/.local/bin:$PATH"` to your shell rc file and re-source it.
+
+## Install the service, hooks and skills
+
+```bash
+jaxos setup
+```
+
+`jaxos setup` is the installer: it writes `~/.config/systemd/user/jaxos.service`
+(`--port <port>` and `Environment="PORT=<port>"`, default `3100`), merges the
+harness hook entries, copies the workflow skills into the harness skill
+directories, and creates the `~/.local/bin` shims. Never hand-link skills with
+`ln -sfn`; re-run `jaxos setup` instead. `jaxos setup --check` is a read-only
+preflight audit, and `jaxos uninstall` removes the service, hooks, shims and
+copied skills.
+
+To run the server in the foreground instead of the service:
+
+```bash
+jaxos serve            # default 127.0.0.1:3101
+jaxos serve --port 3100
+```
+
+The server binds `127.0.0.1` only — never `0.0.0.0`.
 
 ## Secrets & runtime settings
 
 `$JAXOS_HOME` is where the app keeps its own state; it defaults to `~/.jax-os`
 and is only overridden if you export it.
+
+`jaxos serve` and `jaxos.service` read **two sources only**, highest first:
+
+1. the process environment (shell exports or systemd `Environment=` lines);
+2. `$JAXOS_HOME/.env` (default `~/.jax-os/.env`) — a regular file owned by the
+   user with mode `0600`, skipped if missing, symlinked, wrong owner or wrong
+   mode.
+
+Neither `.env.local` nor `~/.hermes/.env` is read.
 
 **Secrets (6)** — create `$JAXOS_HOME/.env` (default `~/.jax-os/.env`), fill
 in what you actually use, and lock it down:
@@ -60,15 +98,22 @@ If you exported a custom `$JAXOS_HOME`, use that directory instead of
 | `TYPESAFE_API` | TypeSafe (Jev) key for the message classifier | `classifier` |
 | `OPENROUTER_API_KEY_BUILDER` | API key for the classifier's fallback endpoint (OpenRouter unless `CLASSIFIER_FALLBACK_URL` points elsewhere) | `classifier` |
 
-**Runtime settings (3)** — not secrets, and never put them in
-`$JAXOS_HOME/.env`:
+`LINEAR_API_KEY`, `OPENCODE_GO_API_KEY`, `TYPESAFE_API` and both `TTYD_*`
+values are preloaded once at boot — restart `jaxos.service` after editing them.
+`NOTIFICATION_WEBHOOK_URL`, `NOTIFICATION_WEBHOOK_SECRET` and
+`OPENROUTER_API_KEY_BUILDER` (plus the optional `CLASSIFIER_FALLBACK_URL` /
+`CLASSIFIER_FALLBACK_MODEL`) are hot-read on every call; an explicitly present
+process env value (even `""`) wins, otherwise the file is read fresh.
 
-- `PORT` — the port `next start` binds. Set it as the systemd unit's
-  `Environment=` line for a persistent install, or export it in the shell for
-  the Run step below.
+**Runtime settings (3)** — not secrets:
+
+- `PORT` — never read from `$JAXOS_HOME/.env`. Precedence: `--port` flag >
+  process env `PORT` > default `3101`. `jaxos setup` writes the port (default
+  `3100`) into `jaxos.service`; for a manual `jaxos serve`, pass `--port` or
+  export `PORT` in the shell.
 - `TTYD_RO_URL` / `TTYD_RW_URL` — the ttyd listener addresses for the tmux
-  viewer. Put these in `$JAXOS_REPO/.env.local` (Next's own env file, read
-  directly as `process.env`, per `src/app/api/tmux/config/route.ts`).
+  viewer. Boot-preloaded from the process environment or
+  `$JAXOS_HOME/.env`; `jaxos setup` prompts for both.
 
 The complete key set, for a quick copy:
 
@@ -111,31 +156,17 @@ One row per integration that ever leaves the box:
    gate, and BOTH the RO and RW listeners need it, not just the one you
    remember to check. See [`SECURITY.md`](SECURITY.md) for the trust model.
 
-## Run (quick start)
+## Local frontend development
+
+`pnpm dev` serves the Vite frontend at **`http://127.0.0.1:5173`** and proxies
+`/api` to `http://127.0.0.1:3101` by default (a separate dev Go backend). To
+target an installed `jaxos.service` on port `3100` instead, run:
 
 ```bash
-pnpm build
-PORT=3100 pnpm start
+JAXOS_API_URL=http://127.0.0.1:3100 pnpm dev
 ```
 
-The server binds `127.0.0.1` only — never `0.0.0.0`. Open
-`http://127.0.0.1:3100/settings`.
-
-This foreground `pnpm start` is the disposable way to reach `/settings` for
-the next step; the systemd units below are the persistent alternative once
-configuration is done.
-
-To background it instead (for example to run `jaxflow doctor` in the same
-shell), run the `next` binary directly rather than `pnpm start &` — pnpm
-forks a child process, so `$!` captures pnpm's own PID and `kill "$PID"`
-leaves the real `next-server` listening:
-
-```bash
-./node_modules/.bin/next start -H 127.0.0.1 -p "${PORT:-3100}" &
-PID=$!
-# ... run jaxflow doctor, curl, etc ...
-kill "$PID"
-```
+The browser still opens `http://127.0.0.1:5173`.
 
 ## Settings
 
@@ -217,108 +248,9 @@ set this field. See `jaxflow merge --help`, `jax-init --help`, and
 `core.hooksPath`; an existing hook route or a hook supplied by a Git template is
 preserved and reported instead.
 
-## systemd
-
-```bash
-mkdir -p ~/.config/systemd/user
-cp "$JAXOS_REPO"/systemd/*.example ~/.config/systemd/user/
-for f in ~/.config/systemd/user/*.example; do mv "$f" "${f%.example}"; done
-systemctl --user daemon-reload
-systemctl --user enable --now jaxos.service
-```
-
-The units use `%h`, which resolves to your home directory — no path
-substitution needed for the default clone path. If you cloned `$JAXOS_REPO`
-somewhere else, edit the paths inside the copied units before enabling them.
-The metrics timer, the workflow poll timer and the usage collection timer
-(`jaxos-metrics.timer`, `jaxos-workflow-poll.timer`, `jaxos-usage.timer`) are
-optional extras; enable them with `systemctl --user enable --now <unit>` the
-same way.
-
-`jaxos-usage.timer` feeds the /tokens page in the background: every minute it
-asks the running app for one bounded catch-up collection pass, so usage keeps
-updating whether or not the page is open.
-
-This is the persistent alternative to the Run step's foreground `pnpm start`.
-
-## Hooks
-
-Merge — never overwrite — the blocks from
-[`workflow/hooks/`](workflow/hooks/):
-
-- `claude-hooks.example.json` → the `hooks` key of `~/.claude/settings.json`.
-- `codex-hooks.example.json` → `~/.codex/hooks.json`.
-
-Keep any existing entries alongside the new ones. To remove them later, delete
-only the matching `jaxflow-hook <event>` command entries.
-
-On a fresh harness install the settings file may not exist yet — create the
-parent directory and an empty `{}` file first, then back up and merge with
-`jq`. This keeps every other key in the file and concatenates hook arrays per
-event instead of overwriting them:
-
-```bash
-mkdir -p ~/.claude
-[ -f ~/.claude/settings.json ] || echo '{}' > ~/.claude/settings.json
-cp ~/.claude/settings.json ~/.claude/settings.json.bak-$(date +%s)
-jq -s '.[0] as $old | .[1].hooks as $new | $old * {hooks: (($old.hooks // {}) as $oh |
-  reduce ($new | keys[]) as $k ($oh; .[$k] = (($oh[$k] // []) + $new[$k])))}' \
-  ~/.claude/settings.json "$JAXOS_REPO/workflow/hooks/claude-hooks.example.json" \
-  > /tmp/settings.merged.json && mv /tmp/settings.merged.json ~/.claude/settings.json
-```
-
-The same pattern applies to `~/.codex/hooks.json` with
-`codex-hooks.example.json`:
-
-```bash
-mkdir -p ~/.codex
-[ -f ~/.codex/hooks.json ] || echo '{}' > ~/.codex/hooks.json
-cp ~/.codex/hooks.json ~/.codex/hooks.json.bak-$(date +%s)
-jq -s '.[0] as $old | .[1].hooks as $new | $old * {hooks: (($old.hooks // {}) as $oh |
-  reduce ($new | keys[]) as $k ($oh; .[$k] = (($oh[$k] // []) + $new[$k])))}' \
-  ~/.codex/hooks.json "$JAXOS_REPO/workflow/hooks/codex-hooks.example.json" \
-  > /tmp/hooks.merged.json && mv /tmp/hooks.merged.json ~/.codex/hooks.json
-```
-
-## Skills
-
-Symlink the workflow skills into whichever harnesses you have installed (a
-fresh `$HOME` has none of these directories yet):
-
-```bash
-mkdir -p ~/.claude/skills ~/.codex/skills ~/.agents/skills
-for d in ~/.claude/skills ~/.codex/skills ~/.agents/skills; do
-  for s in jaxflow jax-init jaxflow-mission; do
-    ln -sfn "$JAXOS_REPO/workflow/skills/$s" "$d/$s"
-  done
-done
-```
-
-## PATH wrappers
-
-```bash
-mkdir -p ~/.local/bin
-ln -sf "$JAXOS_REPO/bin/jaxflow" "$JAXOS_REPO/bin/jaxflow-hook" "$JAXOS_REPO/bin/jax-init" ~/.local/bin/
-```
-
-The wrappers resolve their own location at runtime, so the symlink is enough.
-`~/.local/bin` must be on `PATH` for the wrapper names to resolve anywhere
-else in this document: if `command -v jaxflow` fails after linking, add
-`export PATH="$HOME/.local/bin:$PATH"` to your shell rc file and re-source it.
-
-## Inventory helper
-
-One-time setup for the Tools → Inventory workspace, exactly as
-[`workflow/contracts/tools-inventory-setup.md`](workflow/contracts/tools-inventory-setup.md)
-specifies (that file is the authority on what the script does and refuses):
-
-```bash
-bash "$JAXOS_REPO/scripts/setup-inventory-helper.sh" ~/.jax-os/inventory-venv
-```
-
 ## Verification
 
-With the app running (Run or systemd):
+With the app running (service or `jaxos serve`):
 
 ```bash
 jaxflow doctor

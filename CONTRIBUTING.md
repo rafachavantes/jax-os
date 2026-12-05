@@ -6,20 +6,31 @@ this file tells you how a change gets through review without guessing.
 ## Local checks
 
 CI is deliberately lean: it type-checks, runs the static repo checks (locale key
-parity, no raw hex outside the design tokens, the OSS docs check) and builds. Before
-opening a PR, run the full suite locally too — it includes integration tests that need
-the agent CLIs and a real home directory, which a clean CI runner does not have:
+parity, no raw hex outside the design tokens, OSS docs, the no-Next/no-server
+import guard) and builds the embedded single binary. Before opening a PR, run
+the full suite locally too — it includes integration tests that need the agent
+CLIs and a real home directory, which a clean CI runner does not have:
 
 ```bash
 pnpm exec tsc --noEmit
-pnpm exec vitest run --dir src
-python3 -m pytest scripts -q
-pnpm build
+pnpm test
+pnpm build:web:embed
+go test -race ./...
+go test -tags embedweb -race ./cmd/jaxos
+CGO_ENABLED=0 go build -tags embedweb ./cmd/jaxos
 ```
 
-A few Python tests need the inventory helper's site-packages on `PYTHONPATH`;
-[workflow/contracts/tools-inventory-setup.md](workflow/contracts/tools-inventory-setup.md)
-("Development and tests") has the one-line recipe.
+## Local frontend development
+
+`pnpm dev` serves the Vite frontend at **`http://127.0.0.1:5173`** and proxies
+`/api` to `http://127.0.0.1:3101` by default (a separate dev Go backend). To
+target an installed `jaxos.service` on port `3100` instead, run:
+
+```bash
+JAXOS_API_URL=http://127.0.0.1:3100 pnpm dev
+```
+
+The browser still opens `http://127.0.0.1:5173`.
 
 ## Commit hook
 
@@ -37,18 +48,20 @@ path.
 
 ## How an external PR is reviewed
 
-`jaxflow review --diff` takes a build `run_id` — `python3 scripts/jaxflow.py
-review --help` says it plainly: "RUN ID of a finished 'jaxflow build' whose
-diff to review -- NOT a path and NOT a branch name". A fork PR was never built
-through `jaxflow`, so there is no `run_id` for it. The maintainer reviews it as
-an ordinary human code review, or — at the maintainer's own choice — runs a
-manual companion-script pass per the project's bypass rule. Do not expect
-`--diff` to work on a bare branch name.
+`jaxflow review --diff` takes a build `run_id` — `jaxflow review --help` says
+it plainly: "RUN ID of a finished 'jaxflow build' whose diff to review -- NOT
+a path and NOT a branch name". A fork PR was never built through `jaxflow`, so
+there is no `run_id` for it. The maintainer reviews it as an ordinary human
+code review, or — at the maintainer's own choice — runs a manual
+companion-script pass per the project's bypass rule. Do not expect `--diff` to
+work on a bare branch name.
 
-## `jaxflow.py`'s shape
+## CLI layout
 
-`scripts/jaxflow.py` is a single Python 3 stdlib CLI that drives spec/plan
-cold review, build dispatch, and merge. Run `python3 scripts/jaxflow.py
---help`, or the installed `jaxflow` wrapper once `INSTALL.md`'s PATH-wrappers
-step is done, for the authoritative command list — read it there instead of
-trusting a copy that can drift.
+The `jaxos` binary is one Go program: `cmd/jaxos/` holds the thin command
+entry points, and the work lives in `internal/flow/` (dispatch, review, merge,
+ledger, worker), `internal/hook/` (harness hook translation), `internal/workflow/`
+(native session and webhook ingress), and `internal/db/` (SQLite state). It
+also responds to the `jaxflow`, `jaxflow-hook` and `jax-init` names. Run
+`jaxos flow --help` (or the installed `jaxflow` shim) for the authoritative
+command list — read it there instead of trusting a copy that can drift.
