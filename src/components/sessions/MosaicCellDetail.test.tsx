@@ -7,8 +7,8 @@ vi.mock("use-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, string>) => (values ? `${key}:${JSON.stringify(values)}` : key),
   useLocale: () => "en-US",
 }));
-vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) => createElement("a", { href }, children),
+vi.mock("react-router", () => ({
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => createElement("a", { href: to }, children),
 }));
 // Plan correction: the plan's spy inferred `{ ok: true; data: {} }` as its resolved type, so the
 // failure-case `mockResolvedValueOnce({ ok: false, error })` below failed tsc (TS2353, a 19th

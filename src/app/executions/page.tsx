@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { History } from "lucide-react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslations } from "use-intl";
 import { Suspense } from "react";
 import { fetchEnvelope } from "@/lib/api";
@@ -157,9 +157,9 @@ export function ExecutionsBody({
 
 export function ExecutionsPageInner() {
   const t = useTranslations("executions");
-  const params = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
   const search = params.toString();
   const urlParams = new URLSearchParams(search);
   const parsed = parseExecutionSearch(urlParams);
@@ -185,18 +185,18 @@ export function ExecutionsPageInner() {
   });
 
   const onFilter = (next: ExecutionFilters) => {
-    router.replace(searchHref(pathname, serializeExecutionSearch(new URLSearchParams(), next)), { scroll: false });
+    navigate(searchHref(pathname, serializeExecutionSearch(new URLSearchParams(), next)), { replace: true });
   };
   // Explicit Refresh must run a fresh first-page query even when already on the first page; a
-  // same-URL router.replace never forces one. The cursor is still cleared for an older page.
+  // same-URL replace never forces one. The cursor is still cleared for an older page.
   const onRefresh = () => {
     const next = new URLSearchParams(urlParams);
     next.delete("cursor");
-    if (cursor !== null) router.replace(searchHref(pathname, next), { scroll: false });
+    if (cursor !== null) navigate(searchHref(pathname, next), { replace: true });
     void page.refetch();
     void inspection.refetch();
   };
-  const onReset = () => router.replace(pathname, { scroll: false });
+  const onReset = () => navigate(pathname, { replace: true });
 
   let olderHref: string | null = null;
   const nextCursor = page.data?.data.nextCursor ?? null;

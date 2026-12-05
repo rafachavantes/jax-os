@@ -14,9 +14,9 @@ const tokensSpy = vi.hoisted(() => vi.fn());
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key, useLocale: () => "en-US" }));
 const nav = vi.hoisted(() => ({ pathname: "/" }));
-vi.mock("next/navigation", () => ({ usePathname: () => nav.pathname }));
-vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) => createElement("a", { href }, children),
+vi.mock("react-router", () => ({
+  useLocation: () => ({ pathname: nav.pathname }),
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => createElement("a", { href: to }, children),
 }));
 vi.mock("./MobileNav", () => ({ MobileNav: () => null }));
 vi.mock("./LanguageSelector", () => ({ LanguageSelector: () => null }));

@@ -1,21 +1,20 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { MemoryRouter, useLocation } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installTestDom, type MountedHarness } from "@/spa/testDom";
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
-vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
-vi.mock("next/link", () => ({
-  default: ({ href, children, className, title }: { href: string; children: React.ReactNode; className?: string; title?: string }) =>
-    createElement("a", { href, className, title }, children),
-}));
-vi.mock("@/components/files/FilesWorkspaceProvider", () => ({ useFilesEditWorkspace: () => ({ dirty: false }) }));
 
 const harness = vi.hoisted(() => ({
   linearEnabled: true,
   ttyd: true as boolean | undefined,
   bare: false,
+  dirty: false,
+}));
+vi.mock("@/components/files/FilesWorkspaceProvider", () => ({
+  useFilesEditWorkspace: () => ({ dirty: harness.dirty }),
 }));
 vi.mock("@/lib/settingsQuery", () => ({
   useGeneralSettings: () => ({
@@ -27,17 +26,68 @@ vi.mock("@/lib/settingsQuery", () => ({
 
 import { NavList } from "./NavList";
 
+let dom: MountedHarness | null = null;
+
+function LocationEcho() {
+  const { pathname } = useLocation();
+  return createElement("span", { "data-testid": "location" }, pathname);
+}
+
+function mountNav(path = "/files", mode: "expanded" | "collapsed" = "expanded"): MountedHarness {
+  dom = installTestDom();
+  dom.mount(
+    createElement(
+      MemoryRouter,
+      { initialEntries: [path] },
+      createElement(LocationEcho),
+      createElement(NavList, { mode }),
+    ),
+  );
+  return dom;
+}
+
+function hrefs(env: MountedHarness): string[] {
+  return env.findAll((el) => el.tagName === "A").map((el) => el.getAttribute("href") ?? "");
+}
+
+function linkTo(env: MountedHarness, href: string) {
+  const link = env.findAll((el) => el.tagName === "A" && el.getAttribute("href") === href)[0];
+  expect(link).toBeDefined();
+  return link;
+}
+
+function confirmSpy(env: MountedHarness, result: boolean) {
+  const spy = vi.fn(() => result);
+  (env.window as unknown as { confirm: (message?: string) => boolean }).confirm = spy;
+  return spy;
+}
+
+beforeEach(() => {
+  harness.linearEnabled = true;
+  harness.ttyd = true;
+  harness.bare = false;
+  harness.dirty = false;
+});
+
+afterEach(() => {
+  dom?.unmount();
+  dom = null;
+  vi.unstubAllGlobals();
+});
+
 describe("NavList — hidden nav items (round-1 F9)", () => {
   it("shows the Environment (/health) destination and keeps only /audit hidden", () => {
-    const expanded = renderToStaticMarkup(createElement(NavList, { mode: "expanded" }));
-    expect(expanded).toContain('href="/health"');
-    expect(expanded).not.toContain('href="/audit"');
-    for (const href of ["/", "/kanban", "/tmux", "/executions", "/files", "/tokens", "/settings"]) expect(expanded).toContain(`href="${href}"`);
+    const env = mountNav("/");
+    const expanded = hrefs(env);
+    expect(expanded).toContain("/health");
+    expect(expanded).not.toContain("/audit");
+    for (const href of ["/", "/kanban", "/tmux", "/executions", "/files", "/tokens", "/settings"]) expect(expanded).toContain(href);
+    env.unmount();
 
-    const collapsed = renderToStaticMarkup(createElement(NavList, { mode: "collapsed" }));
-    expect(collapsed).toContain('href="/health"');
-    expect(collapsed).not.toContain('href="/audit"');
-    expect(collapsed).toContain('href="/"');
+    const collapsed = hrefs(mountNav("/", "collapsed"));
+    expect(collapsed).toContain("/health");
+    expect(collapsed).not.toContain("/audit");
+    expect(collapsed).toContain("/");
   });
 
   it("no longer imports the combined useFilesWorkspace hook (spec §3 — must use the narrow edit hook)", () => {
@@ -48,41 +98,70 @@ describe("NavList — hidden nav items (round-1 F9)", () => {
 
   it("omits /kanban when linear is disabled (spec per-integration table)", () => {
     harness.linearEnabled = false;
-    try {
-      expect(renderToStaticMarkup(createElement(NavList, { mode: "expanded" }))).not.toContain('href="/kanban"');
-      expect(renderToStaticMarkup(createElement(NavList, { mode: "collapsed" }))).not.toContain('href="/kanban"');
-    } finally {
-      harness.linearEnabled = true;
-    }
+    const env = mountNav("/");
+    expect(hrefs(env)).not.toContain("/kanban");
+    env.unmount();
+    expect(hrefs(mountNav("/", "collapsed"))).not.toContain("/kanban");
   });
 
   it("keeps /kanban when linear is enabled (regression)", () => {
-    expect(renderToStaticMarkup(createElement(NavList, { mode: "expanded" }))).toContain('href="/kanban"');
+    expect(hrefs(mountNav("/"))).toContain("/kanban");
   });
 
   it("shows /tmux when integrations.ttyd is true in both modes", () => {
     harness.ttyd = true;
-    expect(renderToStaticMarkup(createElement(NavList, { mode: "expanded" }))).toContain('href="/tmux"');
-    expect(renderToStaticMarkup(createElement(NavList, { mode: "collapsed" }))).toContain('href="/tmux"');
+    const env = mountNav("/");
+    expect(hrefs(env)).toContain("/tmux");
+    env.unmount();
+    expect(hrefs(mountNav("/", "collapsed"))).toContain("/tmux");
   });
 
   it("hides /tmux when integrations.ttyd is explicitly false in both modes", () => {
     harness.ttyd = false;
-    try {
-      expect(renderToStaticMarkup(createElement(NavList, { mode: "expanded" }))).not.toContain('href="/tmux"');
-      expect(renderToStaticMarkup(createElement(NavList, { mode: "collapsed" }))).not.toContain('href="/tmux"');
-    } finally {
-      harness.ttyd = true;
-    }
+    const env = mountNav("/");
+    expect(hrefs(env)).not.toContain("/tmux");
+    env.unmount();
+    expect(hrefs(mountNav("/", "collapsed"))).not.toContain("/tmux");
   });
 
   it("keeps /tmux visible without crashing when settings has no integrations object (fail-open)", () => {
     harness.bare = true;
-    try {
-      const html = renderToStaticMarkup(createElement(NavList, { mode: "expanded" }));
-      expect(html).toContain('href="/tmux"');
-    } finally {
-      harness.bare = false;
+    expect(hrefs(mountNav("/"))).toContain("/tmux");
+  });
+});
+
+describe("NavList — dirty-leave confirmation on a real MemoryRouter", () => {
+  it("(a) a primary click while dirty cancels navigation when window.confirm returns false", () => {
+    harness.dirty = true;
+    const env = mountNav("/files");
+    const confirm = confirmSpy(env, false);
+
+    env.click(linkTo(env, "/health"));
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(env.findByTestId("location")?.textContent).toBe("/files");
+  });
+
+  it("(b) a primary click while dirty navigates when window.confirm returns true", () => {
+    harness.dirty = true;
+    const env = mountNav("/files");
+    const confirm = confirmSpy(env, true);
+
+    env.click(linkTo(env, "/health"));
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(env.findByTestId("location")?.textContent).toBe("/health");
+  });
+
+  it("(c) Ctrl, Cmd, Shift, Alt and middle clicks bypass window.confirm", () => {
+    harness.dirty = true;
+    const env = mountNav("/files");
+    const confirm = confirmSpy(env, false);
+
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+      env.click(linkTo(env, "/health"), init);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(env.findByTestId("location")?.textContent).toBe("/files");
     }
   });
 });

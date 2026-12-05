@@ -14,10 +14,10 @@ type FetchMock = {
 const api = vi.hoisted(() => ({ fetchEnvelope: vi.fn() })) as unknown as { fetchEnvelope: FetchMock };
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string, values?: Record<string, unknown>) => values ? `${key}:${Object.values(values).join("/")}` : key }));
-vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(nav.search),
-  useRouter: () => ({ replace: nav.replace }),
-  usePathname: () => "/executions",
+vi.mock("react-router", () => ({
+  useSearchParams: () => [new URLSearchParams(nav.search)],
+  useNavigate: () => nav.replace,
+  useLocation: () => ({ pathname: "/executions" }),
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: (options: { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown> }) => {
@@ -141,7 +141,7 @@ describe("ExecutionsPageInner explicit refresh", () => {
     const element = ExecutionsPageInner();
     const props = element.props as Parameters<typeof ExecutionsBody>[0];
     props.onRefresh();
-    expect(nav.replace).toHaveBeenCalledWith("/executions", { scroll: false });
+    expect(nav.replace).toHaveBeenCalledWith("/executions", { replace: true });
     expect(rq.refetch).toHaveBeenCalledTimes(2);
     nav.search = "";
   });

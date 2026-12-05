@@ -9,13 +9,15 @@ const navHarness = vi.hoisted(() => ({
   replace: vi.fn(),
 }));
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: navHarness.push, replace: navHarness.replace }),
-  useSearchParams: () => new URLSearchParams(navHarness.search),
-}));
-vi.mock("next/link", () => ({
-  default: ({ href, children, ...rest }: { href: string; children?: unknown }) =>
-    createElement("a", { href, ...rest }, children as never),
+vi.mock("react-router", () => ({
+  useNavigate: () => (href: string, opts?: { replace?: boolean }) => {
+    if (opts?.replace) navHarness.replace(href);
+    else navHarness.push(href);
+  },
+  useSearchParams: () => [new URLSearchParams(navHarness.search)],
+  useLocation: () => ({ pathname: "/tmux" }),
+  Link: ({ to, children, ...rest }: { to: string; children?: unknown } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children as never),
 }));
 vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,

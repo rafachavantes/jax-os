@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { installTestDom } from "@/spa/testDom";
 import type { Envelope } from "@/lib/api";
 import type { MutationPage, MutationRow } from "@/types/audit";
 
@@ -11,10 +12,12 @@ const harness = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({ replace: vi.fn() }),
-  usePathname: () => "/audit",
+const nav = vi.hoisted(() => ({ navigate: vi.fn() }));
+
+vi.mock("react-router", () => ({
+  useSearchParams: () => [new URLSearchParams()],
+  useNavigate: () => nav.navigate,
+  useLocation: () => ({ pathname: "/audit" }),
 }));
 vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -85,5 +88,27 @@ describe("RowPair", () => {
     const open = renderToStaticMarkup(createElement(RowPair, { row: baseRow(), open: true, onToggle: () => {} }));
     expect(open).toContain("aria-expanded=\"true\"");
     expect(open).toContain("repos");
+  });
+});
+
+describe("AuditPage navigation (replace mode)", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("replaces history with the exact destination URL when a preset changes", () => {
+    harness.query = {
+      data: { ok: true, data: { rows: [], kinds: [], total: 0, nextCursor: null } },
+      isError: false,
+    };
+    nav.navigate.mockReset();
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(AuditPage));
+      const button = dom.findButton("range7d");
+      expect(button).not.toBeNull();
+      dom.click(button!);
+      expect(nav.navigate).toHaveBeenCalledWith("/audit?preset=7d", { replace: true });
+    } finally {
+      dom.unmount();
+    }
   });
 });

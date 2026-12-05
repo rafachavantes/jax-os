@@ -38,7 +38,7 @@
   --color-info-soft: var(--info-soft);
   --color-focus-ring: var(--focus-ring);
 
-  /* next/font variables referenced directly (never var(--font-sans) — circular) */
+  /* self-hosted font variables referenced directly (never var(--font-sans) — circular) */
   --font-sans: var(--font-geist-sans), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
   --font-display: var(--font-orbitron), var(--font-geist-sans), sans-serif;
@@ -51,7 +51,7 @@
 }
 
 :root {
-  /* Point DS font tokens at the self-hosted next/font families
+  /* Point DS font tokens at the self-hosted font families
      (vendored typography.css names raw families the app doesn't load). */
   --font-sans: var(--font-geist-sans), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;

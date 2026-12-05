@@ -9,9 +9,9 @@ vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
 }));
 
-vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) =>
-    createElement("a", { href }, children),
+vi.mock("react-router", () => ({
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) =>
+    createElement("a", { href: to }, children),
 }));
 
 import { FilesWorkspaceProvider, UnsavedFilesNotice } from "./FilesWorkspaceProvider";

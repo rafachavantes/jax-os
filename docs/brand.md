@@ -26,7 +26,7 @@ The browser icon always uses the dark colours on a warm-950 `#16120F` tile, so t
 
 ## Usage
 
-In the app, `src/components/BrandImage.tsx` renders the dark and light file of a pair and CSS shows the one matching the server-rendered `data-theme` (rules in `src/app/globals.css`). Fixed `width` / `height` reserve the layout. The README uses a `<picture>` with a dark source and a light fallback. Icons are registered only through the Next.js file convention (`src/app/icon.svg`, `src/app/favicon.ico`).
+In the app, `src/components/BrandImage.tsx` renders the dark and light file of a pair and CSS shows the one matching the `data-theme` set by the SPA `index.html` inline script (rules in `src/app/globals.css`). Fixed `width` / `height` reserve the layout. The README uses a `<picture>` with a dark source and a light fallback. Icons are registered in `index.html` with `<link rel="icon">` entries pointing at `src/app/icon.svg` and `src/app/favicon.ico`.
 
 ## Provenance
 

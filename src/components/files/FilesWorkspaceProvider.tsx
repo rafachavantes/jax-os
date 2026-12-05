@@ -2,7 +2,7 @@
 import { apiFetch } from "@/api/client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import Link from "next/link";
+import { Link } from "react-router";
 import { useTranslations } from "use-intl";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import type { Root, RepoRef, SearchScope } from "@/types/files";
@@ -111,7 +111,7 @@ export function UnsavedFilesNotice() {
   return (
     <p aria-live="polite" className="border-b border-line bg-warning-soft px-4 py-2 text-[12px] text-body-ink">
       {t("unsavedNotice")}{" "}
-      <Link href="/files" className="font-semibold text-brand underline">
+      <Link to="/files" className="font-semibold text-brand underline">
         {t("returnToFiles")}
       </Link>
     </p>

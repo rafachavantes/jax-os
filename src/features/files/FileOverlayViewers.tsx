@@ -43,7 +43,6 @@ export function SvgPreview({
       {imgError ? (
         <p aria-live="polite" className="text-[12px] text-danger">{t("imageLoadError")}</p>
       ) : (
-        // eslint-disable-next-line @next/next/no-img-element -- loopback raw endpoint, never DOM-injected SVG
         <img src={rawSrc} alt={rel} onError={onImgError} className="max-w-full" />
       )}
     </div>
@@ -116,7 +115,6 @@ export function FileOverlayViewers({
           {imgError ? (
             <p aria-live="polite" className="text-[12px] text-danger">{t("imageLoadError")}</p>
           ) : (
-            // eslint-disable-next-line @next/next/no-img-element -- loopback raw endpoint, next/image adds nothing here
             <img
               src={rawSrc}
               alt={rel}

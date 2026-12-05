@@ -89,12 +89,12 @@ describe("favicon.ico (acceptance 2)", () => {
 });
 
 describe("icon registration", () => {
-  it("registers icons by the Next.js file convention only: no manual icon links or metadata.icons", () => {
+  it("registers both app icons from the SPA index.html", () => {
     expect(existsSync(file("src/app/icon.svg"))).toBe(true);
     expect(existsSync(file("src/app/favicon.ico"))).toBe(true);
-    const layout = text("src/app/layout.tsx");
-    expect(layout).not.toMatch(/\bicons\s*:/);
-    expect(layout).not.toContain('rel="icon"');
+    const html = text("index.html");
+    expect(html).toContain('href="/src/app/icon.svg"');
+    expect(html).toContain('href="/src/app/favicon.ico"');
   });
 });
 

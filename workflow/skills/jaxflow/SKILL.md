@@ -562,5 +562,6 @@ a few refusals inherited from the underlying engine are printed as plain English
 - Never create a build's worktree yourself — `jaxflow build` reserves its own.
 - Never poll `status` in a tight loop — dispatch, then wait for the callback line
   (`jaxflow wait <run_id>` on Antigravity).
-- Never invoke `scripts/jaxflow.py --run-worker` directly; it is `jaxflow`'s own internal
-  entry point for the background tmux session, not a user-facing verb.
+- Never invoke `jaxos flow --run-worker` / `jaxflow --run-worker` directly; it is
+  `jaxflow`'s own internal entry point for the background tmux session, not a
+  user-facing verb.

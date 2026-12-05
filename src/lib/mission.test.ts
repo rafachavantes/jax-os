@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { answerEventId, artifactRel, boardCards, bucketOf, buildMission, buildTicker, cardAccessPane, paneAccessSelector, composeIndexedReply, dispatchBodyFor, elapsedMinutesSince, formatClock, gateWaitingLine, hasQuestionText, heartbeatPath, isMergeAskEligible, liveSessions, mosaicPaneAction, mosaicPaneState, newestPr, pageSlice, paneState, physicalSessionPanes, PIPELINE_STAGES, postWorkflowAction, selectPendingAction, stageDotIndex, statusPillSuffix, stripPresentation, stuckLine, summarizeBuckets, tickerSentence, worstFinding, worstPaneState, type DispatchFields, type TickerItem } from "./mission";
 import { parseIndexedReply } from "./workflow";
 import type { Envelope } from "./api";
-import type { Project, ProjectScan } from "@/types/mission";
-import type { Capsule, HubActiveRun, HubEnvelopeData, HubLastRun, HubPane, HubProject, PendingQuestion } from "@/types/workflow";
+import type { CiState, Pr, Project, ProjectScan } from "@/types/mission";
+import type { Capsule, HubActiveRun, HubCodexSession, HubEnvelopeData, HubLastRun, HubPane, HubProject, PendingQuestion, ProjectPrefs } from "@/types/workflow";
 import type { PrResult } from "@/types/mission";
 import type { MissionModel, MissionReadiness, LastRunLabelKey, MissionState, MissionCard, MissionPane, MissionPendingQuestion, MissionSession, MissionTimelineEntry } from "./mission";
 import en from "../../messages/en-US.json";
@@ -931,7 +931,7 @@ describe("buildMission — lastRun classification (spec §12.4 rendering table)"
 });
 
 describe("buildMission — native Codex sessions", () => {
-  const mkCodex = (overrides: Partial<import("../server/db/workflows").HubCodexSession> = {}) => ({
+  const mkCodex = (overrides: Partial<HubCodexSession> = {}) => ({
     threadId: overrides.threadId ?? "0191f0aa-1234-7000-8000-000000000001",
     status: overrides.status ?? "idle",
     activeFlags: overrides.activeFlags ?? [],
@@ -1036,7 +1036,7 @@ describe("buildMission — native Codex sessions", () => {
 });
 
 describe("buildMission — live corrections: dead panes and unavailable sessions carry no current attention", () => {
-  const mkCodex = (overrides: Partial<import("../server/db/workflows").HubCodexSession> = {}) => ({
+  const mkCodex = (overrides: Partial<HubCodexSession> = {}) => ({
     threadId: overrides.threadId ?? "0191f0aa-7777-7000-8000-000000000077",
     status: overrides.status ?? "idle",
     activeFlags: overrides.activeFlags ?? [],
@@ -1449,7 +1449,7 @@ describe("Phase 3 — visibility derivation (spec §10, Decisions 14/15)", () =>
   const HUB_BASE: HubProject = { panes: [], codexSessions: [], codexUntracked: false, pendingQuestion: null, freshnessCount: 0,
     newestEventTs: null, timeline: [], heartbeat: new Array(60).fill(0), lastAction: null, activeRun: undefined, activeRuns: [], lastRun: null };
   const NOW5 = Date.parse("2026-09-19T12:00:00.000Z");
-  const hub = (byProject: Record<string, HubProject>, prefs: Record<string, import("../server/db/workflows").ProjectPrefs> = {}, archiveAfterDays = 14) => ({
+  const hub = (byProject: Record<string, HubProject>, prefs: Record<string, ProjectPrefs> = {}, archiveAfterDays = 14) => ({
     ok: true as const,
     data: { byProject, historicalTruncated: false, codexSource: "ok" as const, tmuxSource: "ok" as const, prefs, settings: { archiveAfterDays } },
   });
@@ -1543,7 +1543,7 @@ describe("Phase 3 — visibility derivation (spec §10, Decisions 14/15)", () =>
   describe("open-work rule: the board shows only projects with a live session or a run in flight", () => {
     const fresh = { ...projectBase, statusMtime: "2026-09-19T11:30:00.000Z" };
     const livePane = { pane: "%1", tmuxIncarnation: "i1", session: "s", role: "lead", live: true, working: false, capsule: null, pendingQuestion: null, subagentCount: 0, lastEventTs: "2026-09-19T11:59:00.000Z" } as unknown as HubProject["panes"][number];
-    const vis = (hp: HubProject, prefs: Record<string, import("../server/db/workflows").ProjectPrefs> = {}, tmuxSource: "ok" | "failed" = "ok") => {
+    const vis = (hp: HubProject, prefs: Record<string, ProjectPrefs> = {}, tmuxSource: "ok" | "failed" = "ok") => {
       const h = hub({ p1: hp }, prefs);
       return buildMission(scan([fresh]), { ...h, data: { ...h.data, tmuxSource } }, undefined, NOW5).model.cards[0].visibility;
     };
@@ -1890,8 +1890,8 @@ describe("buildMission — capsuleMinutes/capsuleDeclaredAt projected onto Missi
 });
 
 describe("buildMission — MissionCardPr.newest (spec item 12, round 3)", () => {
-  const prResult = (prs: import("../server/collectors/github").Pr[]) => ({ p1: { ok: true as const, prs, truncated: false } });
-  const pr = (n: number, updatedAt: string, ciState: import("../server/collectors/github").CiState = "green") =>
+  const prResult = (prs: Pr[]) => ({ p1: { ok: true as const, prs, truncated: false } });
+  const pr = (n: number, updatedAt: string, ciState: CiState = "green") =>
     ({ number: n, title: `PR ${n}`, url: `https://x/${n}`, isDraft: false, ciState, mergeReady: true, author: "a", reviewDecision: "unknown/not reported" as const, mergeStateStatus: "unknown" as const, updatedAt });
   it("picks the PR with the latest valid updatedAt as newest and carries its merge state", () => {
     const scan = scanOf([mkProject({ dir: "p1" })]);
@@ -1938,7 +1938,7 @@ describe("newestPr (direct, spec item 12 — Global Constraints: every pure help
   // Add `newestPr` to this file's own `./mission` import line at the top (Step 1's anchor list
   // above only covers the anchors this task edits in mission.ts itself — this is a one-name
   // addition to the existing `import { ... } from "./mission"` line already at the top of this file).
-  const pr = (n: number, updatedAt: string, ciState: import("../server/collectors/github").CiState = "green") =>
+  const pr = (n: number, updatedAt: string, ciState: CiState = "green") =>
     ({ number: n, title: `PR ${n}`, url: `https://x/${n}`, isDraft: false, ciState, mergeReady: true, author: "a", reviewDecision: "unknown/not reported" as const, mergeStateStatus: "unknown" as const, updatedAt });
   it("picks the PR with the latest valid updatedAt", () => {
     expect(newestPr([pr(1, "2026-09-19T00:00:00.000Z"), pr(2, "2026-09-20T00:00:00.000Z")])).toMatchObject({ number: 2, ci: "green" });

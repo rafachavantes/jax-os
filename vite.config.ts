@@ -21,9 +21,6 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),
-      "next/link": path.resolve(__dirname, "src/spa/compat/next-link.tsx"),
-      "next/navigation": path.resolve(__dirname, "src/spa/compat/next-navigation.ts"),
-      "next/dynamic": path.resolve(__dirname, "src/spa/compat/next-dynamic.tsx"),
     },
   },
 });

@@ -6,6 +6,10 @@ vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));
+vi.mock("react-router", () => ({
+  Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children),
+}));
 vi.mock("./SourceWarning", () => ({
   SourceWarning: ({ label, detail }: { label: string; detail: string }) =>
     createElement("div", { "data-testid": "source-warning" }, `${label} — ${detail}`),

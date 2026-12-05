@@ -1,5 +1,5 @@
 "use client";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useNavigate, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -31,8 +31,8 @@ export function SessionsPageInner() {
   const t = useTranslations("sessions");
   const tm = useTranslations("sessions.mosaic");
   const tTitle = useTranslations("title");
-  const router = useRouter();
-  const searchParams = useSearchParams();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const search = searchParams?.toString() ?? "";
   const initial = pageStateFromSearch(search);
 
@@ -276,14 +276,14 @@ export function SessionsPageInner() {
     const origin = focusRef.current?.origin ?? "mosaic";
     const selector: SessionAccessSelector = { kind: "tmux", session };
     openSelector(selector, origin);
-    router.replace(sessionAccessHref(selector, origin));
+    navigate(sessionAccessHref(selector, origin), { replace: true });
   }
 
   function openCard(card: MissionCard, pane: MissionPane) {
     const selector = paneAccessSelector(card.dir, pane);
     if (!selector) return;
     openSelector(selector, "mosaic");
-    router.push(sessionAccessHref(selector, "mosaic"));
+    navigate(sessionAccessHref(selector, "mosaic"));
   }
 
   const dataStamp = Math.max(projects.dataUpdatedAt, hub.dataUpdatedAt) || mountNow;

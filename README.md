@@ -52,7 +52,7 @@ A cold review is run by the opposite runtime from the one that wrote the documen
   <img alt="Mission Control on a phone" src="docs/screenshots/mobile-mission-control-dark.png" width="180">
 </p>
 
-Light theme: [Mission Control](docs/screenshots/mission-control-light.png), [Tokens](docs/screenshots/tokens-light.png), [Health](docs/screenshots/health-light.png), [mobile](docs/screenshots/mobile-mission-control-light.png). All screenshots are generated from invented data by `scripts/demo-shots.mjs`.
+Light theme: [Mission Control](docs/screenshots/mission-control-light.png), [Tokens](docs/screenshots/tokens-light.png), [Health](docs/screenshots/health-light.png), [mobile](docs/screenshots/mobile-mission-control-light.png).
 
 ## Support matrix
 
@@ -74,17 +74,18 @@ Each agent has its own switch in `/settings`. One agent is enough for the dashbo
 git clone https://github.com/rafachavantes/jax-os.git
 cd jax-os
 pnpm install --frozen-lockfile
-pnpm build
-PORT=3100 pnpm start   # then open http://127.0.0.1:3100
+pnpm build:web:embed
+CGO_ENABLED=0 go build -tags embedweb -o ./jaxos ./cmd/jaxos
+./jaxos setup
 ```
 
-In a second shell, run `python3 scripts/jaxflow.py doctor`. On a fresh machine it exits non-zero and prints a fix hint for every missing item (wrappers, hooks, skills); [`INSTALL.md`](INSTALL.md) walks through each one. You need Linux with systemd user services, Node and pnpm as pinned in `.nvmrc` and `package.json`, Python 3.11+, tmux, git and rg.
+In a second shell, run `jaxflow doctor`. On a fresh machine it exits non-zero and prints a fix hint for every missing item (service, hooks, skills, shims); [`INSTALL.md`](INSTALL.md) walks through each one. You need Linux with systemd user services, Node and pnpm as pinned in `.nvmrc` and `package.json`, Go 1.26+, tmux, git and rg.
 
 ## Core vs. integrations
 
 Everything runs locally on the same host.
 
-- **Core**, no external account: tmux, git, rg, Python; at least one agent CLI (`claude`, `codex` or `opencode`); Files, Mission Control and the `jaxflow` CLI.
+- **Core**, no external account: tmux, git, rg; at least one agent CLI (`claude`, `codex` or `opencode`); Files, Mission Control and the `jaxflow` CLI.
 - **Integrations**, off until you switch them on in `/settings`: Linear, ttyd, webhook, classifier, GitHub, vault.
 
 ## Documentation

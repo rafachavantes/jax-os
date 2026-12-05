@@ -3,7 +3,7 @@ import { apiFetch } from "@/api/client";
 
 import { useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslations } from "use-intl";
 import { Suspense, useEffect, useReducer, useRef, useLayoutEffect } from "react";
 import { parseAuditSearch, searchHref, serializeAuditSearch } from "@/lib/cockpitUrl";
@@ -28,9 +28,9 @@ function fromFor(preset: Preset): string | undefined {
 
 function AuditPageInner() {
   const t = useTranslations("audit");
-  const params = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
   const url = parseAuditSearch(new URLSearchParams(params.toString()));
   const kind = url.kind;
   const preset = url.preset;
@@ -72,9 +72,9 @@ function AuditPageInner() {
   useLayoutEffect(() => { viewRef.current = display; }, [display]);
 
   function setFilters(nextKind: string, nextPreset: Preset) {
-    router.replace(
+    navigate(
       searchHref(pathname, serializeAuditSearch(new URLSearchParams(params.toString()), { kind: nextKind, preset: nextPreset })),
-      { scroll: false },
+      { replace: true },
     );
   }
 

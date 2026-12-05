@@ -461,6 +461,8 @@ export class FakeElement extends FakeNode {
     this.dispatchEvent(new FakeMouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
   }
 
+  scrollIntoView(): void {}
+
   attachEvent(): void {}
   detachEvent(): void {}
 }
@@ -612,6 +614,7 @@ export function installTestDom(options: {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
+  vi.stubGlobal("history", window.history);
   vi.stubGlobal("localStorage", storage);
   vi.stubGlobal("Node", FakeNode);
   vi.stubGlobal("Element", FakeElement);

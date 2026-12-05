@@ -1,15 +1,18 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installTestDom } from "@/spa/testDom";
 
 const harness = vi.hoisted(() => ({
   queries: new Map<string, { data?: unknown; isError: boolean; dataUpdatedAt?: number; error?: unknown }>(),
 }));
 
-vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({ replace: vi.fn() }),
-  usePathname: () => "/health",
+const nav = vi.hoisted(() => ({ search: "", navigate: vi.fn() }));
+
+vi.mock("react-router", () => ({
+  useSearchParams: () => [new URLSearchParams(nav.search)],
+  useNavigate: () => nav.navigate,
+  useLocation: () => ({ pathname: "/health" }),
 }));
 vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -118,5 +121,25 @@ describe("HealthPage retained poll data and independent diagnostics (M5 Task 5)"
     expect(html).toContain("—");
     expect(html).not.toContain("undefined");
     expect(html).not.toContain("(0%)");
+  });
+});
+
+describe("HealthPage navigation (replace mode)", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("replaces history with the exact destination URL when the range changes", () => {
+    setQuery("health:24h", { data: { ok: true, data: payload }, isError: false });
+    nav.navigate.mockReset();
+    nav.search = "";
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(HealthPage));
+      const button = dom.findButton("ranges.1h");
+      expect(button).not.toBeNull();
+      dom.click(button!);
+      expect(nav.navigate).toHaveBeenCalledWith("/health?range=1h", { replace: true });
+    } finally {
+      dom.unmount();
+    }
   });
 });
