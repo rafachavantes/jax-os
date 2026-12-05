@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const SRC_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const SOURCE_EXT_RE = /\.(ts|tsx|mts|cts|mjs|cjs|js|jsx)$/;
 
 function isExcludedPath(relPath: string): boolean {
-  return /\.(test|spec)\./.test(relPath);
+  return /\.(test|spec)\./.test(basename(relPath));
 }
 
 function listSourceFiles(root: string): string[] {
@@ -20,19 +21,12 @@ function listSourceFiles(root: string): string[] {
     .filter((p) => statSync(`${root}/${p}`).isFile());
 }
 
-function stripCommentsPreserveLines(source: string): string {
-  return source.replace(
-    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g,
-    (match, literal, comment) => (literal ? literal : comment.replace(/[^\n]/g, " ")),
-  );
+function scriptKindFor(relPath: string): ts.ScriptKind {
+  if (relPath.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (relPath.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  if (/\.(js|mjs|cjs)$/.test(relPath)) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
 }
-
-// Every static import/export `from "..."` specifier (single or multiline, value or
-// type-only), plus side-effect imports, dynamic import() and require() forms.
-const STATIC_SPECIFIER_RE = /\bfrom\s*["']([^"']+)["']/g;
-const SIDE_EFFECT_SPECIFIER_RE = /\bimport\s*["']([^"']+)["']/g;
-const DYNAMIC_SPECIFIER_RE = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-const REQUIRE_SPECIFIER_RE = /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
 
 const BANNED_PACKAGES = ["next", "next-intl"];
 
@@ -56,20 +50,45 @@ export function findServerImports(root: string): string[] {
   const serverPrefix = `${serverRoot}${sep}`;
   const violations = new Set<string>();
   for (const rel of listSourceFiles(root)) {
-    const content = stripCommentsPreserveLines(readFileSync(join(root, rel), "utf-8"));
-    const patterns = [STATIC_SPECIFIER_RE, SIDE_EFFECT_SPECIFIER_RE, DYNAMIC_SPECIFIER_RE, REQUIRE_SPECIFIER_RE];
-    for (const pattern of patterns) {
-      for (const match of content.matchAll(pattern)) {
-        const specifier = match[1];
-        const resolved = resolveImportPath(root, rel, specifier);
-        const banned = isBannedPackage(specifier)
-          || (resolved !== null && (resolved === serverRoot || resolved.startsWith(serverPrefix)));
-        if (banned) {
-          const line = content.slice(0, match.index).split("\n").length;
-          violations.add(`${rel}:${line}`);
+    const content = readFileSync(join(root, rel), "utf-8");
+    const sourceFile = ts.createSourceFile(rel, content, ts.ScriptTarget.Latest, true, scriptKindFor(rel));
+    const checkSpecifier = (specNode: ts.StringLiteralLike) => {
+      const specifier = specNode.text;
+      const resolved = resolveImportPath(root, rel, specifier);
+      const banned = isBannedPackage(specifier)
+        || (resolved !== null && (resolved === serverRoot || resolved.startsWith(serverPrefix)));
+      if (banned) {
+        const { line } = sourceFile.getLineAndCharacterOfPosition(specNode.getStart(sourceFile));
+        violations.add(`${rel}:${line + 1}`);
+      }
+    };
+    const visit = (node: ts.Node) => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+        checkSpecifier(node.moduleSpecifier);
+      } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+        checkSpecifier(node.moduleSpecifier);
+      } else if (
+        ts.isImportEqualsDeclaration(node)
+        && ts.isExternalModuleReference(node.moduleReference)
+        && ts.isStringLiteralLike(node.moduleReference.expression)
+      ) {
+        checkSpecifier(node.moduleReference.expression);
+      } else if (
+        ts.isImportTypeNode(node)
+        && ts.isLiteralTypeNode(node.argument)
+        && ts.isStringLiteralLike(node.argument.literal)
+      ) {
+        checkSpecifier(node.argument.literal);
+      } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        if ((isDynamicImport || isRequire) && ts.isStringLiteralLike(node.arguments[0])) {
+          checkSpecifier(node.arguments[0]);
         }
       }
-    }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
   }
   return [...violations].sort();
 }
@@ -100,9 +119,9 @@ describe("frontend has zero @/server or Next.js imports", () => {
       expect(findServerImports(dir)).toEqual([
         "lib/foo.ts:1",
         "lib/leaky.ts:1",
-        "lib/multiline.ts:4",
-        "lib/multiline.ts:7",
-        "lib/sub/deep.ts:2",
+        "lib/multiline.ts:5",
+        "lib/multiline.ts:8",
+        "lib/sub/deep.ts:3",
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -144,30 +163,41 @@ describe("frontend has zero @/server or Next.js imports", () => {
     }
   });
 
-  it("rejects bare/subpath next and next-intl across static, side-effect, dynamic and require forms", () => {
+  it("rejects bare/subpath next and next-intl across static, side-effect, dynamic (with options), require, and ignores string literals (F4)", () => {
     const dir = mkdtempSync(join(tmpdir(), "no-server-imports-next-"));
     try {
+      mkdirSync(join(dir, "foo.test.dir"), { recursive: true });
       writeFileSync(join(dir, "a.ts"), 'import Link from "next/link";\nimport { useRouter } from "next/navigation";\n');
       writeFileSync(join(dir, "b.ts"), 'import "next-intl";\nexport * from "next-intl/server";\n');
-      writeFileSync(join(dir, "c.ts"), 'const cm = await import("next/dynamic");\n');
-      writeFileSync(join(dir, "d.ts"), 'const t = require("next-intl");\n');
-      writeFileSync(join(dir, "clean.ts"), 'import { Link } from "react-router";\n');
+      writeFileSync(join(dir, "c.ts"), 'const cm = await import("next/dynamic");\nconst opts = await import("next", {});\n');
+      writeFileSync(join(dir, "d.ts"), 'const t = require("next-intl");\nimport "next";\nimport nextApp from "next";\n');
+      writeFileSync(join(dir, "foo.test.dir", "prod.ts"), 'import next from "next";\n');
+      writeFileSync(
+        join(dir, "clean.ts"),
+        'import { Link } from "react-router";\nconst doc = "import \'next/link\'";\nconst note = \'from "@/server/db"\';\n',
+      );
       expect(findServerImports(dir)).toEqual([
         "a.ts:1",
         "a.ts:2",
         "b.ts:1",
         "b.ts:2",
         "c.ts:1",
+        "c.ts:2",
         "d.ts:1",
+        "d.ts:2",
+        "d.ts:3",
+        "foo.test.dir/prod.ts:1",
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("excludes test and spec files", () => {
+  it("excludes test and spec files by basename only (F4)", () => {
     expect(isExcludedPath("lib/boardView.test.ts")).toBe(true);
     expect(isExcludedPath("lib/boardView.spec.tsx")).toBe(true);
     expect(isExcludedPath("lib/boardView.ts")).toBe(false);
+    expect(isExcludedPath("foo.test.dir/prod.ts")).toBe(false);
+    expect(isExcludedPath("foo.spec.dir/prod.ts")).toBe(false);
   });
 });

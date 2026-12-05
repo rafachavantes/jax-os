@@ -20,7 +20,6 @@ const DOC_FILES = [
 ];
 const ENV_KEY_RE = /^([A-Z][A-Z0-9_]*)=/gm;
 const ENV_BLOCK_RE = /<!-- env-keys:start -->([\s\S]*?)<!-- env-keys:end -->/;
-const INLINE_LINK_RE = /\[[^\]]*\]\(([^)]+)\)/g;
 const REF_ANGLE_RE = /^\s*\[[^\]]+\]:\s*<([^>]+)>/;
 const REF_BARE_RE = /^\s*\[[^\]]+\]:\s*(\S+)/;
 const SCHEME_RE = /^[a-z]+:\/\//;
@@ -28,9 +27,10 @@ const SCHEME_RE = /^[a-z]+:\/\//;
 type Doc = { rel: string; text: string };
 
 function errorCode(error: unknown): string {
-  return typeof error === "object" && error !== null && "code" in error
-    ? String((error as { code: unknown }).code)
-    : "unknown";
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return String((error as { code: unknown }).code);
+  }
+  return error instanceof Error && error.message ? error.message : "unknown";
 }
 
 function pathExists(path: string): boolean {
@@ -58,28 +58,57 @@ function isContained(baseReal: string, targetReal: string, strict: boolean): boo
   return true;
 }
 
-function expandDocs(root: string): string[] {
+function validateInputDir(root: string, realRoot: string, relDir: string, failures: string[]): string | null {
+  const absDir = join(root, relDir);
+  if (!pathExists(absDir)) return null;
+  const prefixProblem = checkRawPrefixes(root, relDir, realRoot);
+  if (prefixProblem !== null) {
+    failures.push(`${relDir}: unsafe input directory (${prefixProblem})`);
+    return null;
+  }
+  const resolved = tryRealpath(absDir);
+  if (!resolved.ok) {
+    failures.push(`${relDir}: unsafe input directory (${resolved.code})`);
+    return null;
+  }
+  if (!statSync(resolved.real).isDirectory() || !isContained(realRoot, resolved.real, true)) {
+    failures.push(`${relDir}: unsafe input directory`);
+    return null;
+  }
+  return resolved.real;
+}
+
+function expandDocs(root: string, realRoot: string, failures: string[]): string[] {
   const paths = [...DOC_FILES];
   for (const dir of ["workflow/contracts", "workflow/templates"]) {
-    let entries: string[] = [];
-    try {
-      entries = readdirSync(join(root, dir));
-    } catch {
-      entries = [];
-    }
-    for (const entry of entries) {
-      if (entry.endsWith(".md") && statSync(join(root, dir, entry)).isFile()) paths.push(`${dir}/${entry}`);
+    const dirReal = validateInputDir(root, realRoot, dir, failures);
+    if (dirReal === null) continue;
+    for (const entry of readdirSync(dirReal)) {
+      if (entry.endsWith(".md")) paths.push(`${dir}/${entry}`);
     }
   }
-  let skills: string[] = [];
-  try {
-    skills = readdirSync(join(root, "workflow/skills"));
-  } catch {
-    skills = [];
-  }
-  for (const entry of skills) {
-    const rel = `workflow/skills/${entry}/SKILL.md`;
-    if (pathExists(join(root, rel)) && statSync(join(root, rel)).isFile()) paths.push(rel);
+  const skillsReal = validateInputDir(root, realRoot, "workflow/skills", failures);
+  if (skillsReal !== null) {
+    for (const entry of readdirSync(skillsReal)) {
+      const skillDirRel = `workflow/skills/${entry}`;
+      const skillDirAbs = join(root, skillDirRel);
+      let entryStat;
+      try {
+        entryStat = lstatSync(skillDirAbs);
+      } catch (error) {
+        failures.push(`${skillDirRel}: unsafe input directory (${errorCode(error)})`);
+        continue;
+      }
+      if (entryStat.isSymbolicLink()) {
+        const resolved = tryRealpath(skillDirAbs);
+        if (!resolved.ok || !isContained(realRoot, resolved.real, true)) {
+          failures.push(`${skillDirRel}: unsafe input directory`);
+          continue;
+        }
+      }
+      const rel = `${skillDirRel}/SKILL.md`;
+      if (pathExists(join(root, rel))) paths.push(rel);
+    }
   }
   return paths;
 }
@@ -98,7 +127,7 @@ function readDocuments(root: string): { docs: Doc[]; failures: string[] } {
   const realRoot = realpathSync.native(root);
   const docs: Doc[] = [];
   const failures: string[] = [];
-  for (const rel of expandDocs(root)) {
+  for (const rel of expandDocs(root, realRoot, failures)) {
     const abs = join(root, rel);
     if (!pathExists(abs)) continue;
     try {
@@ -173,11 +202,69 @@ export function checkEnvKeys(root: string): string[] {
 
 type LinkTarget = { line: number; target: string };
 
-function cleanInlineTarget(raw: string): string {
-  let target = raw.trim();
-  if (target.startsWith("<") && target.endsWith(">")) target = target.slice(1, -1);
-  else target = target.split(/\s+/, 1)[0];
-  return target.split("#", 1)[0];
+function findClosingParen(line: string, start: number): number {
+  let i = start;
+  while (i < line.length && /\s/.test(line[i])) i++;
+  if (i < line.length && line[i] === ")") return i;
+  if (i < line.length && (line[i] === '"' || line[i] === "'" || line[i] === "(")) {
+    const close = line[i] === "(" ? ")" : line[i];
+    i++;
+    while (i < line.length && line[i] !== close) {
+      if (line[i] === "\\") i++;
+      i++;
+    }
+    if (i >= line.length) return -1;
+    i++;
+    while (i < line.length && /\s/.test(line[i])) i++;
+    if (i < line.length && line[i] === ")") return i;
+  }
+  return -1;
+}
+
+function extractInlineTargets(line: string): string[] {
+  const targets: string[] = [];
+  const openRe = /\[[^\]]*\]\(/g;
+  let match: RegExpExecArray | null;
+  while ((match = openRe.exec(line)) !== null) {
+    let i = match.index + match[0].length;
+    while (i < line.length && /\s/.test(line[i])) i++;
+    if (i >= line.length) break;
+    if (line[i] === "<") {
+      let end = i + 1;
+      while (end < line.length && line[end] !== ">") {
+        if (line[end] === "\\") end++;
+        end++;
+      }
+      if (end >= line.length) continue;
+      const closeIdx = findClosingParen(line, end + 1);
+      if (closeIdx < 0) continue;
+      targets.push(line.slice(i + 1, end).split("#", 1)[0]);
+      openRe.lastIndex = closeIdx + 1;
+    } else {
+      let end = i;
+      let parenDepth = 0;
+      while (end < line.length) {
+        const ch = line[end];
+        if (ch === "\\") {
+          end += 2;
+          continue;
+        }
+        if (/\s/.test(ch)) break;
+        if (ch === "(") parenDepth++;
+        else if (ch === ")") {
+          if (parenDepth === 0) break;
+          parenDepth--;
+        }
+        end++;
+      }
+      if (parenDepth !== 0 || end === i) continue;
+      const closeIdx = findClosingParen(line, end);
+      if (closeIdx < 0) continue;
+      targets.push(line.slice(i, end).split("#", 1)[0]);
+      openRe.lastIndex = closeIdx + 1;
+    }
+  }
+  return targets;
 }
 
 export function extractLinkTargets(text: string): LinkTarget[] {
@@ -195,8 +282,8 @@ export function extractLinkTargets(text: string): LinkTarget[] {
       fence = { char: opening[1][0], len: opening[1].length };
       continue;
     }
-    for (const match of line.matchAll(INLINE_LINK_RE)) {
-      targets.push({ line: index + 1, target: cleanInlineTarget(match[1]) });
+    for (const target of extractInlineTargets(line)) {
+      targets.push({ line: index + 1, target });
     }
     const angle = REF_ANGLE_RE.exec(line);
     if (angle !== null) {
@@ -260,33 +347,6 @@ function screenshotExemption(
     return "unresolved link";
   }
 
-  const segments = rawTarget.split("/").filter((segment) => segment !== "");
-  let rawCursor = candidateBase;
-  let deepestReal = realpathSync.native(candidateBase);
-  let missingAt = -1;
-  for (let index = 0; index < segments.length; index++) {
-    rawCursor = rawCursor + sep + segments[index];
-    let stat;
-    try {
-      stat = lstatSync(rawCursor);
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") return "unresolvable link";
-      missingAt = index;
-      break;
-    }
-    if (stat.isSymbolicLink()) {
-      const resolved = tryRealpath(rawCursor);
-      if (!resolved.ok) return "link traverses a dangling symlink";
-      if (!isContained(realRoot, resolved.real, false)) return "link exits the repository";
-      deepestReal = resolved.real;
-      continue;
-    }
-    const resolved = tryRealpath(rawCursor);
-    if (!resolved.ok) return "unresolvable link";
-    if (!isContained(realRoot, resolved.real, false)) return "link exits the repository";
-    deepestReal = resolved.real;
-  }
-
   let targetScreenshotsReal: string;
   if (pathExists(screenshotsDir)) {
     const realScreenshots = tryRealpath(screenshotsDir);
@@ -303,9 +363,34 @@ function screenshotExemption(
     targetScreenshotsReal = canonicalScreenshotsDir;
   }
 
+  const segments = rawTarget.split("/").filter((segment) => segment !== "");
+  let rawCursor = candidateBase;
+  let deepestReal = realpathSync.native(candidateBase);
+  let enteredScreenshots = isContained(targetScreenshotsReal, deepestReal, false);
+  let missingAt = -1;
+  for (let index = 0; index < segments.length; index++) {
+    rawCursor = rawCursor + sep + segments[index];
+    let stat;
+    try {
+      stat = lstatSync(rawCursor);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") return "unresolvable link";
+      missingAt = index;
+      break;
+    }
+    const resolved = tryRealpath(rawCursor);
+    if (!resolved.ok) return stat.isSymbolicLink() ? "link traverses a dangling symlink" : "unresolvable link";
+    if (!isContained(realRoot, resolved.real, false)) return "link exits the repository";
+    if (enteredScreenshots) {
+      if (!isContained(targetScreenshotsReal, resolved.real, false)) return "unresolved link";
+    } else if (isContained(targetScreenshotsReal, resolved.real, false)) {
+      enteredScreenshots = true;
+    }
+    deepestReal = resolved.real;
+  }
+
   const remainingSegments = missingAt >= 0 ? segments.slice(missingAt) : [];
   let cursor = deepestReal;
-  let enteredScreenshots = isContained(targetScreenshotsReal, cursor, false);
   for (const segment of remainingSegments) {
     cursor = resolve(cursor, segment);
     if (!isContained(realRoot, cursor, false)) return "link exits the repository";
@@ -422,6 +507,30 @@ describe("OSS docs checks — (a) private paths", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a matching contract entry symlinked to an external directory and an external glob directory (F2)", () => {
+    const root = tempRoot("oss-a-dir-symlink-");
+    const outside = tempRoot("oss-a-dir-outside-");
+    const extGlobRoot = tempRoot("oss-a-glob-symlink-");
+    try {
+      mkdirSync(join(outside, "ext-dir"), { recursive: true });
+      mkdirSync(join(root, "workflow", "contracts"), { recursive: true });
+      write(root, "README.md", "# clean\n");
+      symlinkSync(join(outside, "ext-dir"), join(root, "workflow", "contracts", "example.md"));
+      expect(checkNoPrivatePaths(root)).not.toEqual([]);
+      expect(checkRelativeLinks(root)).not.toEqual([]);
+
+      mkdirSync(join(extGlobRoot, "workflow"), { recursive: true });
+      write(extGlobRoot, "README.md", "# clean\n");
+      symlinkSync(join(outside, "ext-dir"), join(extGlobRoot, "workflow", "contracts"));
+      expect(checkNoPrivatePaths(extGlobRoot)).not.toEqual([]);
+      expect(checkRelativeLinks(extGlobRoot)).not.toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(extGlobRoot, { recursive: true, force: true });
     }
   });
 });
@@ -541,9 +650,10 @@ describe("OSS docs checks — (d) relative links", () => {
     }
   });
 
-  it("rejects a missing screenshot that exits docs/screenshots and re-enters after a missing component", () => {
+  it("rejects a missing screenshot that exits docs/screenshots and re-enters before or after a missing component (F1)", () => {
     const withDir = tempRoot("oss-d-shot-reenter-");
     const withoutDir = tempRoot("oss-d-shot-reenter-absent-");
+    const existingBounce = tempRoot("oss-d-shot-reenter-existing-");
     try {
       write(withDir, "docs/screenshots/health-dark.png", "png");
       write(withDir, "README.md", "![shot](docs/screenshots/missing/../../docs/screenshots/shot.png)\n");
@@ -551,9 +661,14 @@ describe("OSS docs checks — (d) relative links", () => {
 
       write(withoutDir, "README.md", "![shot](docs/screenshots/missing/../../docs/screenshots/shot.png)\n");
       expect(checkRelativeLinks(withoutDir)).not.toEqual([]);
+
+      write(existingBounce, "docs/screenshots/health-dark.png", "png");
+      write(existingBounce, "README.md", "![shot](docs/screenshots/../screenshots/shot.png)\n");
+      expect(checkRelativeLinks(existingBounce)).not.toEqual([]);
     } finally {
       rmSync(withDir, { recursive: true, force: true });
       rmSync(withoutDir, { recursive: true, force: true });
+      rmSync(existingBounce, { recursive: true, force: true });
     }
   });
 
@@ -632,16 +747,22 @@ describe("OSS docs checks — (d) relative links", () => {
     }
   });
 
-  it("rejects a primary escape even when the root fallback exists, and out-of-repo prefixes before fallback", () => {
+  it("rejects a primary escape even when the root fallback exists, including missing targets behind an external symlink (F5)", () => {
     const outside = tempRoot("oss-d-bounce-outside-");
     const root = tempRoot("oss-d-nested-");
     try {
       write(outside, "sub/README.md", "# outside\n");
       write(root, "README.md", "# root\n");
       write(root, "links/README.md", "# root links\n");
+      write(root, "links/missing.md", "# root fallback\n");
       mkdirSync(join(root, "docs"), { recursive: true });
       symlinkSync(join(outside, "sub"), join(root, "docs/links"));
+
       write(root, "docs/ARCHITECTURE.md", "[x](links/README.md)\n");
+      expect(checkRelativeLinks(root)).not.toEqual([]);
+
+      // Primary resolves to ENOENT behind the external symlink while root/links/missing.md exists.
+      write(root, "docs/ARCHITECTURE.md", "[x](links/missing.md)\n");
       expect(checkRelativeLinks(root)).not.toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -709,6 +830,33 @@ describe("OSS docs checks — (d) relative links", () => {
       expect(checkRelativeLinks(root)).not.toEqual([]);
       write(root, "README.md", "[guide]: <docs/Setup Guide.md>\n");
       expect(checkRelativeLinks(root)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("parses angle-bracketed inline links with spaces/titles and balanced-parenthesis destinations (F3)", () => {
+    const root = tempRoot("oss-d-inline-forms-");
+    try {
+      write(root, "docs/Setup Guide.md", "# Setup\n");
+      write(root, "docs/foo(1).md", "# Foo 1\n");
+
+      write(root, "README.md", [
+        '[guide](<docs/Setup Guide.md> "Setup")',
+        '[guide-sec](<docs/Setup Guide.md#intro> "Setup")',
+        "[doc](docs/foo(1).md)",
+        '[doc-title](docs/foo(1).md#part "Part")',
+      ].join("\n"));
+      expect(checkRelativeLinks(root)).toEqual([]);
+
+      write(root, "README.md", [
+        '[missing-guide](<docs/Missing Guide.md> "Missing")',
+        "[missing-doc](docs/missing(1).md)",
+      ].join("\n"));
+      const failures = checkRelativeLinks(root);
+      expect(failures).toHaveLength(2);
+      expect(failures.join("\n")).toContain("docs/Missing Guide.md");
+      expect(failures.join("\n")).toContain("docs/missing(1).md");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

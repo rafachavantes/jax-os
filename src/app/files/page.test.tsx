@@ -1,18 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installTestDom, type MountedHarness } from "@/spa/testDom";
+import { FakeEvent, installTestDom, type MountedHarness } from "@/spa/testDom";
+import { RECENTS_KEY } from "@/lib/filesState";
 
-vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("use-intl", () => ({
+  useTranslations: () => (key: string) => key,
+  useLocale: () => "en-US",
+}));
 
-vi.mock("@/components/files/FileTree", () => ({ FileTree: () => null }));
-vi.mock("@/components/files/FileSearch", () => ({ FileSearch: () => null }));
-vi.mock("@/components/files/FileEditor", () => ({ FileEditor: () => null }));
-vi.mock("@/components/files/TabBar", () => ({ TabBar: () => null }));
-vi.mock("@/components/files/QuickOpen", () => ({ QuickOpen: () => null }));
-vi.mock("@/components/files/RepoSwitcher", () => ({ RepoSwitcher: () => null }));
-vi.mock("@/components/files/MobileFileNav", () => ({ MobileFileNav: () => null }));
+vi.mock("@/features/files/MonacoEditors", () => ({
+  MonacoEditor: () => null,
+  MonacoDiffViewer: () => null,
+}));
 
 import FilesPage from "./page";
 import { FilesWorkspaceProvider, useFilesWorkspace } from "@/components/files/FilesWorkspaceProvider";
@@ -30,22 +31,119 @@ function LocationProbe() {
   );
 }
 
-function WorkspaceProbe() {
+function ActiveProbe() {
   const ws = useFilesWorkspace();
   const active = ws.activeIdx !== null ? (ws.tabs[ws.activeIdx] ?? null) : null;
   return createElement(
-    "div",
-    null,
-    createElement("span", { "data-testid": "active" }, active ? `${active.root}:${active.rel}:${active.pinned ? "pinned" : "preview"}` : ""),
-    createElement("button", { "data-testid": "preview-a", onClick: () => ws.openFile("repos", "a.md") }, "preview-a"),
-    createElement("button", { "data-testid": "pin-b", onClick: () => ws.openFilePinned("repos", "b.md") }, "pin-b"),
+    "span",
+    { "data-testid": "active" },
+    active ? `${active.root}:${active.rel}:${active.pinned ? "pinned" : "preview"}` : "",
   );
 }
 
-function mountFiles(initialEntries: string[]): MountedHarness {
-  dom = installTestDom();
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function stubFilesApi(): void {
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+    const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(raw, "http://localhost:3101");
+    if (url.pathname === "/api/settings/general") {
+      return jsonResponse({
+        ok: true,
+        data: {
+          ownerName: "Owner",
+          locale: "en-US",
+          reposRoot: "/repos",
+          vaultPath: "",
+          monitoredUnits: [],
+          integrations: { linear: false, github: false, webhook: false, classifier: false },
+          agents: { claude: true, codex: true, opencode: true, agy: true },
+        },
+      });
+    }
+    if (url.pathname === "/api/files/tree") {
+      const root = url.searchParams.get("root") ?? "repos";
+      const rel = url.searchParams.get("rel") ?? "";
+      if (root === "repos" && rel === "") {
+        return jsonResponse({
+          ok: true,
+          data: {
+            root: "repos",
+            rel: "",
+            dirs: [{ name: "demo", mtime: "2026-01-01T00:00:00.000Z" }],
+            files: [],
+          },
+        });
+      }
+      if (root === "repos" && rel === "demo") {
+        return jsonResponse({
+          ok: true,
+          data: {
+            root: "repos",
+            rel: "demo",
+            dirs: [],
+            files: [
+              { name: "a.md", size: 12, mtime: "2026-01-01T00:00:00.000Z" },
+              { name: "b.md", size: 14, mtime: "2026-01-01T00:00:00.000Z" },
+            ],
+          },
+        });
+      }
+      return jsonResponse({ ok: true, data: { root, rel, dirs: [], files: [] } });
+    }
+    if (url.pathname === "/api/files/index") {
+      return jsonResponse({
+        ok: true,
+        data: [
+          { root: "repos", rel: "demo/a.md", name: "a.md" },
+          { root: "repos", rel: "demo/b.md", name: "b.md" },
+        ],
+        truncated: false,
+        truncatedRoots: [],
+        builtAt: "2026-01-01T00:00:00.000Z",
+      });
+    }
+    if (url.pathname === "/api/files/read") {
+      const root = url.searchParams.get("root") ?? "repos";
+      const rel = url.searchParams.get("rel") ?? "";
+      return jsonResponse({
+        ok: true,
+        data: {
+          root,
+          rel,
+          content: `# ${rel}\n`,
+          hash: `hash-${rel}`,
+          binary: false,
+          size: rel.length + 3,
+          mtime: "2026-01-01T00:00:00.000Z",
+        },
+      });
+    }
+    return jsonResponse({ ok: false, error: `unhandled ${url.pathname}` });
+  }));
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+async function mountFiles(initialEntries: string[], storage: Record<string, string> = {}): Promise<MountedHarness> {
+  dom = installTestDom({ storage });
+  stubFilesApi();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  dom.mount(
+  await dom.mountAsync(
     createElement(
       QueryClientProvider,
       { client },
@@ -56,7 +154,7 @@ function mountFiles(initialEntries: string[]): MountedHarness {
           MemoryRouter,
           { initialEntries },
           createElement(LocationProbe),
-          createElement(WorkspaceProbe),
+          createElement(ActiveProbe),
           createElement(
             Routes,
             null,
@@ -67,6 +165,7 @@ function mountFiles(initialEntries: string[]): MountedHarness {
       ),
     ),
   );
+  await flush();
   return dom;
 }
 
@@ -76,36 +175,85 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("FilesPage URL sync on a real MemoryRouter", () => {
-  it("pushes a pinned open, then Back restores the previous file URL and workspace state", () => {
-    const env = mountFiles(["/files", "/files?root=repos&rel=a.md"]);
+describe("FilesPage URL sync on a real MemoryRouter with production controls", () => {
+  it("pushes a pinned open via QuickOpen and TabBar switch, then Back restores previous file URL and workspace state", async () => {
+    const env = await mountFiles(["/files", "/files?root=repos&rel=demo/a.md"], {
+      [RECENTS_KEY]: JSON.stringify([{ root: "repos", rel: "demo/b.md" }]),
+    });
 
-    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=a.md");
-    expect(env.findByTestId("active")?.textContent).toBe("repos:a.md:pinned");
+    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=demo/a.md");
+    expect(env.findByTestId("active")?.textContent).toBe("repos:demo/a.md:pinned");
 
-    env.click(env.findByTestId("pin-b")!);
-    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=b.md");
-    expect(env.findByTestId("active")?.textContent).toBe("repos:b.md:pinned");
+    // Trigger QuickOpen via Ctrl+K on document.
+    const keydown = Object.assign(new FakeEvent("keydown", { bubbles: true, cancelable: true }), {
+      key: "k",
+      ctrlKey: true,
+      metaKey: false,
+    });
+    act(() => {
+      env.document.dispatchEvent(keydown);
+    });
+    await flush();
+
+    const quickOpenDialog = env.findAll((el) => el.getAttribute("role") === "dialog" && el.getAttribute("aria-label") === "quickOpenLabel")[0];
+    expect(quickOpenDialog).toBeDefined();
+    const bResult = env.findAll((el) => el.tagName === "BUTTON" && quickOpenDialog.contains(el) && el.textContent.includes("b.md"))[0];
+    expect(bResult).toBeDefined();
+
+    env.click(bResult);
+    await flush();
+
+    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=demo%2Fb.md");
+    expect(env.findByTestId("active")?.textContent).toBe("repos:demo/b.md:pinned");
+
+    // Back restores demo/a.md and its active tab state.
+    env.click(env.findByTestId("back")!);
+    await flush();
+
+    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=demo/a.md");
+    expect(env.findByTestId("active")?.textContent).toBe("repos:demo/a.md:pinned");
+
+    // Switching back to b.md via the real TabBar button pushes again; Back restores a.md.
+    const bTab = env.findButton("b.md");
+    expect(bTab).not.toBeNull();
+    env.click(bTab!);
+    await flush();
+
+    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=demo%2Fb.md");
+    expect(env.findByTestId("active")?.textContent).toBe("repos:demo/b.md:pinned");
 
     env.click(env.findByTestId("back")!);
+    await flush();
 
-    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=a.md");
-    expect(env.findByTestId("active")?.textContent).toBe("repos:a.md:pinned");
+    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=demo/a.md");
+    expect(env.findByTestId("active")?.textContent).toBe("repos:demo/a.md:pinned");
   });
 
-  it("replaces the entry for an in-place preview, so Back leaves Files instead of returning to the pre-action URL", () => {
-    const env = mountFiles(["/", "/files"]);
+  it("replaces the entry for an in-place preview opened through the production file list, so Back leaves Files", async () => {
+    const env = await mountFiles(["/", "/files"]);
 
     expect(env.findByTestId("url")?.textContent).toBe("/files");
     expect(env.findByTestId("active")?.textContent).toBe("");
 
-    env.click(env.findByTestId("preview-a")!);
-    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=a.md");
-    expect(env.findByTestId("active")?.textContent).toBe("repos:a.md:preview");
+    // Pick the "demo" repo using the real scope button rendered from /api/files/tree.
+    const demoButton = env.findButton("demo");
+    expect(demoButton).not.toBeNull();
+    env.click(demoButton!);
+    await flush();
+
+    // Click "a.md" in the real file list to open a preview tab (replace, not push).
+    const fileButton = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("a.md"))[0];
+    expect(fileButton).toBeDefined();
+    env.click(fileButton);
+    await flush();
+
+    expect(env.findByTestId("url")?.textContent).toBe("/files?root=repos&rel=demo%2Fa.md");
+    expect(env.findByTestId("active")?.textContent).toBe("repos:demo/a.md:preview");
 
     env.click(env.findByTestId("back")!);
+    await flush();
 
     expect(env.findByTestId("url")?.textContent).toBe("/");
-    expect(env.findByTestId("active")?.textContent).toBe("repos:a.md:preview");
+    expect(env.findByTestId("active")?.textContent).toBe("repos:demo/a.md:preview");
   });
 });

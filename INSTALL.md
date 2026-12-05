@@ -98,12 +98,16 @@ If you exported a custom `$JAXOS_HOME`, use that directory instead of
 | `TYPESAFE_API` | TypeSafe (Jev) key for the message classifier | `classifier` |
 | `OPENROUTER_API_KEY_BUILDER` | API key for the classifier's fallback endpoint (OpenRouter unless `CLASSIFIER_FALLBACK_URL` points elsewhere) | `classifier` |
 
-`LINEAR_API_KEY`, `OPENCODE_GO_API_KEY`, `TYPESAFE_API` and both `TTYD_*`
-values are preloaded once at boot — restart `jaxos.service` after editing them.
-`NOTIFICATION_WEBHOOK_URL`, `NOTIFICATION_WEBHOOK_SECRET` and
-`OPENROUTER_API_KEY_BUILDER` (plus the optional `CLASSIFIER_FALLBACK_URL` /
-`CLASSIFIER_FALLBACK_MODEL`) are hot-read on every call; an explicitly present
-process env value (even `""`) wins, otherwise the file is read fresh.
+- **Boot-preloaded** (`LINEAR_API_KEY`, `OPENCODE_GO_API_KEY`, `TYPESAFE_API`,
+  `TTYD_RO_URL`, `TTYD_RW_URL`): a non-empty process env value wins over
+  `$JAXOS_HOME/.env`, while an empty process env value falls back to
+  `$JAXOS_HOME/.env`. Loaded once at boot — restart `jaxos.service` after
+  editing.
+- **Hot-read per call** (`NOTIFICATION_WEBHOOK_URL`,
+  `NOTIFICATION_WEBHOOK_SECRET`, `OPENROUTER_API_KEY_BUILDER`, `TYPESAFE_API`,
+  `TTYD_RO_URL`, plus the optional `CLASSIFIER_FALLBACK_URL` /
+  `CLASSIFIER_FALLBACK_MODEL`): an explicitly present process env value (even
+  `""`) wins; otherwise `$JAXOS_HOME/.env` is read fresh on every call.
 
 **Runtime settings (3)** — not secrets:
 
@@ -112,8 +116,8 @@ process env value (even `""`) wins, otherwise the file is read fresh.
   `3100`) into `jaxos.service`; for a manual `jaxos serve`, pass `--port` or
   export `PORT` in the shell.
 - `TTYD_RO_URL` / `TTYD_RW_URL` — the ttyd listener addresses for the tmux
-  viewer. Boot-preloaded from the process environment or
-  `$JAXOS_HOME/.env`; `jaxos setup` prompts for both.
+  viewer. Both are boot-preloaded (`TTYD_RO_URL` is also hot-read per call by
+  the workflow poll worker); `jaxos setup` prompts for both.
 
 The complete key set, for a quick copy:
 
