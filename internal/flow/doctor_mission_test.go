@@ -110,6 +110,120 @@ func TestRunDoctorAllPassWithoutPython(t *testing.T) {
 	}
 }
 
+func TestRunDoctorStandaloneInstalledSkillDirs(t *testing.T) {
+	e, opts := doctorFixture(t)
+	// Simulate a standalone jaxos setup layout: RepoRoot is not a git checkout
+	// containing workflow/skills, wrappers resolve to the installed jaxos binary,
+	// and skills are copied directories containing SKILL.md.
+	standaloneBin := filepath.Join(opts.Home, ".local", "bin", "jaxos")
+	if err := os.MkdirAll(filepath.Dir(standaloneBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(standaloneBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts.RepoRoot = opts.Home
+	opts.Executable = func() (string, error) { return standaloneBin, nil }
+	baseWhich := opts.Which
+	opts.Which = func(name string) string {
+		switch name {
+		case "jaxflow", "jaxflow-hook", "jax-init":
+			return standaloneBin
+		default:
+			return baseWhich(name)
+		}
+	}
+
+	for _, base := range []string{
+		filepath.Join(opts.Home, ".claude", "skills"),
+		filepath.Join(opts.Home, ".codex", "skills"),
+		filepath.Join(opts.Home, ".agents", "skills"),
+	} {
+		if err := os.RemoveAll(base); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"jaxflow", "jax-init", "jaxflow-mission"} {
+			dir := filepath.Join(base, name)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# "+name+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	lines, code := RunDoctor(e, opts)
+	joined := strings.Join(lines, "\n")
+	if code != 0 {
+		t.Fatalf("code = %d, lines:\n%s", code, joined)
+	}
+	for _, want := range []string{"skill:claude ok", "skill:codex ok", "skill:opencode ok", "skill:agy ok"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, " missing") {
+		t.Fatalf("unexpected missing checks:\n%s", joined)
+	}
+}
+
+func TestRunDoctorSkillDirRequiresNonEmptySkillMD(t *testing.T) {
+	e, opts := doctorFixture(t)
+	opts.RepoRoot = opts.Home
+	for _, base := range []string{
+		filepath.Join(opts.Home, ".claude", "skills"),
+		filepath.Join(opts.Home, ".codex", "skills"),
+		filepath.Join(opts.Home, ".agents", "skills"),
+	} {
+		if err := os.RemoveAll(base); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// claude: empty directory (no SKILL.md) -> must fail.
+	if err := os.MkdirAll(filepath.Join(opts.Home, ".claude", "skills", "jaxflow"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// codex: 0-byte SKILL.md -> must fail.
+	codexDir := filepath.Join(opts.Home, ".codex", "skills", "jaxflow")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "SKILL.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// agents: jaxflow valid, jax-init has 0-byte SKILL.md -> opencode passes, agy fails (requires both).
+	agentsJaxflow := filepath.Join(opts.Home, ".agents", "skills", "jaxflow")
+	agentsJaxInit := filepath.Join(opts.Home, ".agents", "skills", "jax-init")
+	if err := os.MkdirAll(agentsJaxflow, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsJaxflow, "SKILL.md"), []byte("# jaxflow\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(agentsJaxInit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsJaxInit, "SKILL.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lines, _ := RunDoctor(e, opts)
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"skill:claude missing",
+		"skill:codex missing",
+		"skill:opencode ok",
+		"skill:agy missing",
+		"SKILL.md",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in:\n%s", want, joined)
+		}
+	}
+}
+
 func TestRunDoctorMissingRequiredTool(t *testing.T) {
 	e, opts := doctorFixture(t)
 	base := opts.Which

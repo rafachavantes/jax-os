@@ -49,39 +49,72 @@ func Apply(ctx context.Context, plan *Plan, opts Options, cfg Config) error {
 		}
 	}
 
+	progress := func(stage, status, detail string) {
+		if !plan.DryRun {
+			opts.emitProgress(stage, status, detail)
+		}
+	}
+
+	progress("state", "running", "Initializing ~/.jax-os state & settings")
 	if plan.DryRun {
 		plan.Add("state", opts.JaxosHome, "0700")
 	} else if err := guard.ensureDir(opts.JaxosHome, 0o700); err != nil {
+		progress("state", "error", err.Error())
 		return err
 	}
 	if err := applyEnvFile(plan, guard, opts, cfg); err != nil {
+		progress("state", "error", err.Error())
 		return err
 	}
 	if err := applyState(ctx, plan, guard, opts, cfg); err != nil {
+		progress("state", "error", err.Error())
 		return err
 	}
 	if err := applyAgentSettings(plan, guard, opts, cfg); err != nil {
+		progress("state", "error", err.Error())
 		return err
 	}
+	progress("state", "done", "Database & settings ready")
+
 	if cfg.InstallSkills {
+		progress("skills", "running", "Installing agent skills")
 		if err := applySkills(plan, guard, opts); err != nil {
+			progress("skills", "error", err.Error())
 			return err
 		}
+		progress("skills", "done", "3 skills across claude, codex & agents")
+	} else {
+		progress("skills", "skipped", "Skipped")
 	}
 	if cfg.InstallShims {
+		progress("shims", "running", "Installing CLI shims")
 		if err := applyShims(plan, guard, opts); err != nil {
+			progress("shims", "error", err.Error())
 			return err
 		}
+		progress("shims", "done", "~/.local/bin/{jaxflow, jaxflow-hook, jax-init}")
+	} else {
+		progress("shims", "skipped", "Skipped")
 	}
 	if cfg.InstallHooks {
+		progress("hooks", "running", "Wiring harness hooks")
 		if err := InstallHooks(plan, opts, cfg); err != nil {
+			progress("hooks", "error", err.Error())
 			return err
 		}
+		progress("hooks", "done", "Claude, Codex & AGY hooks wired")
+	} else {
+		progress("hooks", "skipped", "Skipped")
 	}
 	if cfg.InstallSystemd {
+		progress("systemd", "running", "Configuring jaxos.service")
 		if err := applySystemd(ctx, plan, guard, opts, cfg); err != nil {
+			progress("systemd", "error", err.Error())
 			return err
 		}
+		progress("systemd", "done", fmt.Sprintf("jaxos.service on 127.0.0.1:%d", cfg.Port))
+	} else {
+		progress("systemd", "skipped", "Skipped")
 	}
 	return nil
 }
