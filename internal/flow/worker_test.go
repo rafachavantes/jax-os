@@ -617,3 +617,22 @@ func TestRunWorkerSignalAfterExitBeforeRedactionCompletes(t *testing.T) {
 		t.Fatalf(".line callback files = %d, want 1", lineFiles)
 	}
 }
+
+func TestAssemblePromptFallsBackToEmbeddedContracts(t *testing.T) {
+	for _, repoRoot := range []string{"", filepath.Join(t.TempDir(), "standalone-local")} {
+		for _, role := range []string{"reviewer", "builder"} {
+			e := &Env{RepoRoot: repoRoot}
+			prompt, err := AssemblePrompt(e, role, map[string]string{
+				"run_id": "abc123def456", "project": "demo", "role": role,
+				"phase": "p1", "report": "/tmp/r.md", "tests": "/tmp/t.txt",
+				"scratch": "/tmp/s", "repo": "/tmp/repo",
+			}, "handoff body")
+			if err != nil {
+				t.Fatalf("AssemblePrompt(repoRoot=%q, role=%q) failed: %v", repoRoot, role, err)
+			}
+			if !strings.Contains(prompt, "run_id: abc123def456") || !strings.Contains(prompt, "handoff body") {
+				t.Fatalf("AssemblePrompt(repoRoot=%q, role=%q) missing injected handoff", repoRoot, role)
+			}
+		}
+	}
+}

@@ -4,12 +4,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	workflowcontracts "github.com/rafachavantes/jax-os/workflow/contracts"
 )
 
 // RunPaths is the run-owned directory set under a repo.
@@ -95,14 +97,26 @@ func AllocRun(e *Env, project, role, repo string) (string, string, RunPaths, err
 	}
 }
 
+func readWorkflowContract(e *Env, filename string) ([]byte, error) {
+	if e != nil && e.RepoRoot != "" {
+		raw, err := os.ReadFile(filepath.Join(e.RepoRoot, "workflow", "contracts", filename))
+		if err == nil {
+			return raw, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return workflowcontracts.Files.ReadFile(filename)
+}
+
 // AssemblePrompt composes contract + status contract + injected identity block + handoff.
 func AssemblePrompt(e *Env, role string, injected map[string]string, handoff string) (string, error) {
-	contractsDir := filepath.Join(e.RepoRoot, "workflow", "contracts")
-	contract, err := os.ReadFile(filepath.Join(contractsDir, role+"-contract.md"))
+	contract, err := readWorkflowContract(e, role+"-contract.md")
 	if err != nil {
 		return "", err
 	}
-	status, err := os.ReadFile(filepath.Join(contractsDir, "status-report-contract.md"))
+	status, err := readWorkflowContract(e, "status-report-contract.md")
 	if err != nil {
 		return "", err
 	}
