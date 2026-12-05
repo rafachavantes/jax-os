@@ -33,11 +33,6 @@ vi.mock("@/app/health/page", pages.health);
 vi.mock("@/app/audit/page", pages.audit);
 vi.mock("@/app/settings/page", pages.settings);
 
-// Route Next imports through the real Vite SPA compat shims in tests too.
-vi.mock("next/navigation", () => import("@/spa/compat/next-navigation"));
-vi.mock("next/link", () => import("@/spa/compat/next-link"));
-vi.mock("next/dynamic", () => import("@/spa/compat/next-dynamic"));
-
 const harness = vi.hoisted(() => ({
   settings: undefined as unknown,
 }));
@@ -141,6 +136,21 @@ describe("locale switching (mounted)", () => {
     expect(env.container.textContent).toContain(en.shell.tagline);
     expect(env.document.documentElement.lang).toBe("en-US");
     expect(env.storage.data.get("jax-os.locale")).toBe("en-US");
+  });
+
+  it("a fresh AppContent remount reads the persisted preference and restores the selected locale", () => {
+    const env = mountApp("/kanban");
+    env.click(env.findButton("PT")!);
+    expect(env.storage.data.get("jax-os.locale")).toBe("pt-BR");
+    expect(env.document.cookie).toContain("locale=pt-BR");
+
+    // Simulate a reload: fresh mount, same persisted storage.
+    env.unmount();
+    env.mount(createElement(MemoryRouter, { initialEntries: ["/kanban"] }, createElement(AppContent)));
+
+    expect(env.container.textContent).toContain(pt.shell.skipToContent);
+    expect(env.document.documentElement.lang).toBe("pt-BR");
+    expect(env.findButton("PT")).not.toBeNull();
   });
 
   it("SettingsLocaleSync adopts settings.locale while explicit locale is unset and never overrides an explicit choice", () => {

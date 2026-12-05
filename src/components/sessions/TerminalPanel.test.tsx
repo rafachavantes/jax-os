@@ -6,9 +6,9 @@ vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));
-vi.mock("next/link", () => ({
-  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode } & Record<string, unknown>) =>
-    createElement("a", { href, ...rest }, children),
+vi.mock("react-router", () => ({
+  Link: ({ to, children, ...rest }: { to: string; children: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children),
 }));
 
 import {

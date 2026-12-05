@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslations } from "use-intl";
 import { Search, X } from "lucide-react";
 import { FileTree } from "@/components/files/FileTree";
@@ -19,9 +19,9 @@ import type { Root, SearchScope } from "@/types/files"; // type-only: erased at 
 function FilesPageInner() {
   const ws = useFilesWorkspace();
   const t = useTranslations("files");
-  const params = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [urlError, setUrlError] = useState(false);
   const [searchScopeOverride, setSearchScopeOverride] = useState<SearchScope | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -69,11 +69,11 @@ function FilesPageInner() {
     }
     const active = ws.activeIdx !== null ? (ws.tabs[ws.activeIdx] ?? null) : null;
     lastWrittenUrlRef.current = syncToUrl(new URLSearchParams(params.toString()), pathname, active, prevActiveRef.current, {
-      push: (href) => router.push(href, { scroll: false }),
-      replace: (href) => router.replace(href, { scroll: false }),
+      push: (href) => navigate(href),
+      replace: (href) => navigate(href, { replace: true }),
     });
     prevActiveRef.current = active;
-  }, [ws.hydrated, ws.tabs, ws.activeIdx, params, pathname, router]);
+  }, [ws.hydrated, ws.tabs, ws.activeIdx, params, pathname, navigate]);
 
   const active = ws.activeIdx !== null ? (ws.tabs[ws.activeIdx] ?? null) : null;
 

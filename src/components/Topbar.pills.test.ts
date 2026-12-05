@@ -5,9 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 const harness = vi.hoisted(() => ({ mission: new Map<string, { data: unknown }>(), calls: [] as string[] }));
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key, useLocale: () => "en-US" }));
-vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
-vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) => createElement("a", { href }, children),
+vi.mock("react-router", () => ({
+  useLocation: () => ({ pathname: "/" }),
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => createElement("a", { href: to }, children),
 }));
 vi.mock("./MobileNav", () => ({ MobileNav: () => null }));
 vi.mock("./LanguageSelector", () => ({ LanguageSelector: () => null }));

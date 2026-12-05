@@ -1,7 +1,6 @@
 "use client";
 
 import { useLocale } from "use-intl";
-import { useRouter } from "next/navigation";
 import { writeLocalePref } from "@/lib/preferences";
 import { useSpaLocale } from "@/spa/SpaLocaleContext";
 import type { Locale } from "@/types/settings";
@@ -13,16 +12,13 @@ const LOCALES = [
 
 export function LanguageSelector() {
   const locale = useLocale();
-  const router = useRouter();
   const spa = useSpaLocale();
 
   function setLocale(value: Locale) {
     writeLocalePref(value);
     if (spa !== null) {
       spa.setLocale(value);
-      return;
     }
-    router.refresh();
   }
 
   return (

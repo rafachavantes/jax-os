@@ -26,15 +26,12 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(spyHarness.tmuxSearch),
-  usePathname: () => "/",
-}));
-
-vi.mock("next/link", () => ({
-  default: ({ href, children, ...rest }: { href: string; children?: unknown }) =>
-    createElement("a", { href, ...rest }, children as never),
+vi.mock("react-router", () => ({
+  useNavigate: () => vi.fn(),
+  useSearchParams: () => [new URLSearchParams(spyHarness.tmuxSearch)],
+  useLocation: () => ({ pathname: "/" }),
+  Link: ({ to, children, ...rest }: { to: string; children?: unknown } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children as never),
 }));
 
 // Lightweight child stubs so mounted HomeCockpit / Topbar exercise their REAL hooks,

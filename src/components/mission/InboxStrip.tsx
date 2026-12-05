@@ -2,7 +2,7 @@
 
 import { AlertCircle, Flag, GitPullRequest, HelpCircle } from "lucide-react";
 import { useTranslations } from "use-intl";
-import Link from "next/link";
+import { Link } from "react-router";
 import { sessionAccessHref } from "@/lib/sessionAccess";
 import { answerEventId, attentionRespondTarget, boardCardKeyFor, cancelAction, cardKey, confirmCancel, paneAccessSelector, postWorkflowAction, sessionDisplay, stripPresentation, stuckBoardCards, type InboxRow, type Mission, type MissionCard, type MissionPane } from "@/lib/mission";
 import { RelativeTime } from "@/components/RelativeTime";
@@ -180,7 +180,7 @@ function InboxLine({ row, card, onExpand, ttydEnabled }: { row: InboxRow; card: 
           <RowIcon kind="question" /><span className="truncate font-semibold text-ink">{row.name}</span>
           <span className="text-body-ink">{t(status === "blocked" ? "blocked" : "needsInput")}</span>
           {!ttydEnabled ? null : accessHref ? (
-            <Link href={accessHref} className="ml-auto flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">{t("openTmux")}</Link>
+            <Link to={accessHref} className="ml-auto flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">{t("openTmux")}</Link>
           ) : (
             // No proven exact owner: plain navigation to the sessions page, never a target claim.
             <a href="/tmux" className="ml-auto flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">{t("openTmux")}</a>
@@ -196,7 +196,7 @@ function InboxLine({ row, card, onExpand, ttydEnabled }: { row: InboxRow; card: 
         {card ? <QuestionRowActions card={card} eventId={row.eventId} onExpand={onExpand} /> : null}
         <span className="ml-auto flex-none font-mono text-[11px] text-muted">{row.pane}</span>
         {!ttydEnabled ? null : accessHref ? (
-          <Link href={accessHref} className="flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">
+          <Link to={accessHref} className="flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">
             {t("openTmux")}
           </Link>
         ) : (
@@ -229,7 +229,7 @@ function InboxLine({ row, card, onExpand, ttydEnabled }: { row: InboxRow; card: 
           {respond}
           <span className="ml-auto flex-none font-mono text-[11px] text-muted">{row.pane}</span>
           {!ttydEnabled ? null : accessHref ? (
-            <Link href={accessHref} className="flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">
+            <Link to={accessHref} className="flex-none rounded-full border border-line-strong px-2.5 py-0.5 text-[11px] font-semibold text-body-ink">
               {t("openTmux")}
             </Link>
           ) : (

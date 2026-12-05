@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { Link } from "react-router";
 import { useTranslations } from "use-intl";
 import {
   cancelAction, composeIndexedReply, confirmCancel, hasQuestionText, isMergeAskEligible, selectPendingAction,
@@ -173,7 +173,7 @@ export function ActionRow({
           <span className="flex items-center gap-1.5 text-[11.5px] text-muted">
             {t(status === "blocked" ? "inbox.blocked" : status === "needs_input" ? "inbox.needsInput" : "states.needs-you")}
             {!ttydEnabled ? null : accessHref ? (
-              <Link href={accessHref} className="font-semibold text-body-ink">{t("expanded.openInTmux")}</Link>
+              <Link to={accessHref} className="font-semibold text-body-ink">{t("expanded.openInTmux")}</Link>
             ) : (
               <span className="font-semibold text-muted">{t("expanded.openUnavailable")}</span>
             )}

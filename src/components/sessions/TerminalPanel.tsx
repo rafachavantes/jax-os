@@ -1,7 +1,7 @@
 "use client";
 
 import { Eye, ExternalLink, Keyboard, RotateCw } from "lucide-react";
-import Link from "next/link";
+import { Link } from "react-router";
 import { useTranslations } from "use-intl";
 import type { SessionAccessCode } from "@/lib/sessionAccess";
 import { RelativeTime } from "@/components/RelativeTime";
@@ -273,7 +273,7 @@ export function TerminalPanel({
         </button>
         {largerHref ? (
           <Link
-            href={largerHref}
+            to={largerHref}
             target="_blank"
             rel="noopener"
             className="flex h-8 flex-none items-center gap-1.5 rounded-full border border-line px-3 text-xs font-semibold text-body-ink"

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { Link } from "react-router";
 import type { ReactNode } from "react";
 import type { Agent } from "@/types/mission";
 import type { TtydConfig } from "@/lib/api";
@@ -59,7 +59,7 @@ export function TmuxDetailView({
     <div data-testid="focused-view" className="flex h-full min-h-0 flex-col gap-3 [animation:jax-rise_.4s_ease]">
       <h1 className="sr-only">{tTitle("sessions")}</h1>
       <div className="flex flex-wrap items-center gap-3">
-        <Link href={backHref(focus?.origin ?? null)} className="text-[12.5px] font-semibold text-body-ink">← {t("back")}</Link>
+        <Link to={backHref(focus?.origin ?? null)} className="text-[12.5px] font-semibold text-body-ink">← {t("back")}</Link>
         <span className="min-w-0 truncate font-mono text-[12.5px] font-semibold text-ink">{label ?? t("targetUnavailable")}</span>
         <span className="text-[11px] text-muted">{focus?.origin === "mosaic" ? t("openedFromMosaic") : t("openedFromHome")}</span>
         <span className="text-[11px] text-muted">{t("sharedSelection")}</span>

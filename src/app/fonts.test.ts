@@ -42,14 +42,15 @@ describe("self-hosted display font", () => {
   it("carries the upstream copyright line first", () => {
     expect(readFileSync(`${FONTS}OFL.txt`, "utf8").split("\n")[0]).toMatch(/^Copyright 2018 The Orbitron Project Authors/);
   });
-  it("loads the font through next/font/local with one src entry and a weight range, no remote URL", () => {
-    const src = readFileSync(at("./fonts.ts"), "utf8");
-    expect(src.match(/path:/g)?.length).toBe(1);
-    expect(src).toContain('path: "../fonts/Orbitron-VariableFont_wght.ttf"');
-    expect(src).toContain('weight: "400 900"');
-    expect(src).toContain('variable: "--font-orbitron"');
-    expect(src).not.toMatch(/https?:/);
-    expect(src).not.toContain(OLD_VAR);
+  it("loads Orbitron through the SPA fonts.css with one src entry and a weight range, no remote URL", () => {
+    const css = readFileSync(at("../spa/fonts.css"), "utf8");
+    expect(css.match(/Orbitron-VariableFont_wght\.ttf/g)?.length).toBe(1);
+    expect(css).toContain('src: url("../fonts/Orbitron-VariableFont_wght.ttf") format("truetype")');
+    expect(css).toContain('font-family: "Orbitron"');
+    expect(css).toContain("font-weight: 400 900");
+    expect(css).toContain('--font-orbitron: "Orbitron"');
+    expect(css).not.toMatch(/https?:/);
+    expect(css).not.toContain(OLD_VAR);
   });
   it("points --font-display at Orbitron in both globals.css declarations", () => {
     const css = readFileSync(at("./globals.css"), "utf8");

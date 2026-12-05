@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Cpu, Gauge, HardDrive, MemoryStick, Server } from "lucide-react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslations } from "use-intl";
 import { Suspense } from "react";
 import { fetchEnvelope } from "@/lib/api";
@@ -51,12 +51,12 @@ const DOT: Record<string, string> = {
 function HealthPageInner() {
   const t = useTranslations("health");
   const tTitle = useTranslations("title");
-  const params = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
   const range = parseHealthSearch(new URLSearchParams(params.toString())).range;
   function setRange(next: HealthRange) {
-    router.replace(searchHref(pathname, serializeHealthSearch(new URLSearchParams(params.toString()), { range: next })), { scroll: false });
+    navigate(searchHref(pathname, serializeHealthSearch(new URLSearchParams(params.toString()), { range: next })), { replace: true });
   }
 
   const q = useQuery({

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { Link } from "react-router";
 import { X } from "lucide-react";
 import { useTranslations } from "use-intl";
 import { mosaicPaneAction, paneAccessSelector, postWorkflowAction, type MissionCard, type MissionPane } from "@/lib/mission";
@@ -85,7 +85,7 @@ export function MosaicCellDetail({ card, pane, session, lines, busy, onAction, o
           <span className="min-w-0 truncate text-[13px] font-semibold text-ink">{card.name} · {pane.pane}</span>
           <div className="flex flex-none items-center gap-2">
             {openHref ? (
-              <Link href={openHref} className="flex min-h-11 items-center rounded-md border border-line-strong px-3 text-[12.5px] font-semibold text-body-ink">
+              <Link to={openHref} className="flex min-h-11 items-center rounded-md border border-line-strong px-3 text-[12.5px] font-semibold text-body-ink">
                 {tSessions("openTerminal")}
               </Link>
             ) : null}

@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { installTestDom } from "@/spa/testDom";
 
 const harness = vi.hoisted(() => ({
   teams: { data: undefined as unknown, isError: false, dataUpdatedAt: 0, error: undefined as unknown },
@@ -8,12 +9,13 @@ const harness = vi.hoisted(() => ({
   boardEnabled: true as boolean | undefined,
   detail: { data: undefined as unknown, isLoading: false, isError: false },
   params: new URLSearchParams(),
+  navigate: vi.fn(),
 }));
 
-vi.mock("next/navigation", () => ({
-  useSearchParams: () => harness.params,
-  useRouter: () => ({ replace: vi.fn() }),
-  usePathname: () => "/kanban",
+vi.mock("react-router", () => ({
+  useSearchParams: () => [harness.params],
+  useNavigate: () => harness.navigate,
+  useLocation: () => ({ pathname: "/kanban" }),
 }));
 vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -278,5 +280,20 @@ describe("resolveTeamId", () => {
   // instead of staying frozen on the stale hydrated one.
   it("lets a URL team win over the hydrated team once the URL has one", () => {
     expect(resolveTeamId("t2", "t1", [TEAM_ENG, TEAM_X], "t1")).toBe("t2");
+  });
+});
+describe("KanbanPage navigation (replace mode)", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("replaces history with the exact destination URL when the URL state is hydrated", () => {
+    harness.params = new URLSearchParams();
+    harness.navigate.mockReset();
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(KanbanPage));
+      expect(harness.navigate).toHaveBeenCalledWith("/kanban", { replace: true });
+    } finally {
+      dom.unmount();
+    }
   });
 });

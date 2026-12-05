@@ -12,6 +12,10 @@ vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));
+vi.mock("react-router", () => ({
+  Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children),
+}));
 // F1: renders a distinguishing marker with the epochMs it was given, so tests can assert
 // presence/absence and the exact timestamp passed through, instead of the previous `=> null`
 // which made every RelativeTime call invisible to renderToStaticMarkup.

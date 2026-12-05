@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Link, useLocation } from "react-router";
+import type { MouseEvent } from "react";
 import { useTranslations } from "use-intl";
 import { NAV_ITEMS } from "@/lib/nav";
 import { useFilesEditWorkspace } from "@/components/files/FilesWorkspaceProvider";
@@ -17,7 +17,7 @@ export function NavList({
   onNavigate?: () => void;
   mode?: "expanded" | "collapsed";
 }) {
-  const pathname = usePathname();
+  const { pathname } = useLocation();
   const { data: settings } = useGeneralSettings();
   const linearEnabled = settings?.ok === true && settings.data?.integrations?.linear === true;
   // Fail-open: only an explicit integrations.ttyd === false hides the terminal nav, so a
@@ -30,7 +30,10 @@ export function NavList({
   const { dirty } = useFilesEditWorkspace();
   const tools = useToolsDraft();
 
-  function handleNavigate(href: string, event: { preventDefault: () => void }) {
+  function handleNavigate(href: string, event: MouseEvent<HTMLAnchorElement>) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+      return;
+    }
     if (shouldConfirmLeave(pathname, href, dirty) && !window.confirm(tFiles("leaveFilesDirty"))) {
       event.preventDefault();
       return;
@@ -54,8 +57,8 @@ export function NavList({
           return (
             <Link
               key={item.key}
-              href={item.href}
-              onNavigate={(event) => handleNavigate(item.href, event)}
+              to={item.href}
+              onClick={(event) => handleNavigate(item.href, event)}
               title={t(item.key)}
               aria-current={active ? "page" : undefined}
               className={`flex h-[42px] w-full items-center justify-center rounded-md transition-colors ${
@@ -83,8 +86,8 @@ export function NavList({
         return (
           <Link
             key={item.key}
-            href={item.href}
-            onNavigate={(event) => handleNavigate(item.href, event)}
+            to={item.href}
+            onClick={(event) => handleNavigate(item.href, event)}
             aria-current={active ? "page" : undefined}
             className={`flex h-[42px] w-full items-center gap-3 rounded-md px-3 text-sm transition-colors ${
               active

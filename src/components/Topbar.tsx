@@ -1,9 +1,8 @@
 "use client";
 
 import { PanelLeft } from "lucide-react";
-import Link from "next/link";
+import { Link, useLocation } from "react-router";
 import { useLocale, useTranslations } from "use-intl";
-import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { navItemFor } from "@/lib/nav";
 import type { SidebarMode } from "@/lib/nav";
@@ -93,7 +92,7 @@ export function Topbar({
   sidebar: SidebarMode;
   onToggleSidebar: () => void;
 }) {
-  const pathname = usePathname();
+  const { pathname } = useLocation();
   const item = navItemFor(pathname);
   const tTitle = useTranslations("title");
   const tSub = useTranslations("subtitle");
@@ -168,7 +167,7 @@ export function Topbar({
 
       {summary.counts ? (
         <Link
-          href="/"
+          to="/"
           className={`hidden h-9 flex-none items-center gap-2 rounded-full border px-3 text-xs font-semibold sm:flex ${BUCKET_TONE[summary.worst]}`}
         >
           <span className="h-[7px] w-[7px] rounded-full bg-current [animation:jax-pulse_1.6s_infinite]" />

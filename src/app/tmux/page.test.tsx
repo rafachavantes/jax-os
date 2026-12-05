@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installTestDom } from "@/spa/testDom";
 
 const nav = vi.hoisted(() => ({
   search: "",
@@ -24,18 +25,15 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 // Client navigation is a platform detail here: static rendering just needs the anchor.
-vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) =>
-    createElement("a", { href }, children),
-}));
-// Mounted tests of the real router are not possible in this Node/SSR environment; the location
-// contract itself is asserted here (a URL-driven open must never navigate on its own).
-vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(nav.search),
-  useRouter: () => ({
-    push: (href: string) => { nav.push.push(href); },
-    replace: (href: string) => { nav.replace.push(href); },
-  }),
+vi.mock("react-router", () => ({
+  useSearchParams: () => [new URLSearchParams(nav.search)],
+  useNavigate: () => (href: string, opts?: { replace?: boolean }) => {
+    if (opts?.replace) nav.replace.push(href);
+    else nav.push.push(href);
+  },
+  useLocation: () => ({ pathname: "/tmux" }),
+  Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children),
 }));
 vi.mock("@/lib/useMission", () => ({
   useMission: (endpoint: "projects" | "hub" | "agents", _interval: number, enabled = true) => {
@@ -52,11 +50,18 @@ vi.mock("@tanstack/react-query", () => ({
   },
 }));
 vi.mock("@/components/sessions/SessionCard", () => ({
-  SessionCard: ({ agent }: { agent: { session: string } }) => createElement("div", null, agent.session),
+  SessionCard: ({ agent, onSelect }: { agent: { session: string }; onSelect: () => void }) =>
+    createElement("button", { "data-testid": "session-card", onClick: onSelect }, agent.session),
 }));
 vi.mock("@/components/sessions/Mosaic", () => ({
-  Mosaic: (props: { readiness: { kind: string }; cards: unknown[] }) =>
-    createElement("div", { "data-testid": "mosaic", "data-readiness": props.readiness.kind, "data-cards": props.cards.length }),
+  Mosaic: (props: { readiness: { kind: string }; cards: unknown[]; onOpenDetail: (card: { dir: string }, pane: Record<string, unknown>) => void }) =>
+    createElement("div", { "data-testid": "mosaic", "data-readiness": props.readiness.kind, "data-cards": props.cards.length },
+      createElement("button", {
+        "data-testid": "open-card",
+        onClick: () => props.onOpenDetail({ dir: "jax-os" }, {
+          pane: "%7", tmuxIncarnation: "1234:1700000000", harnessSession: "sess-a",
+        }),
+      }, "open")),
 }));
 vi.mock("@/components/sessions/MosaicCellDetail", () => ({
   MosaicCellDetail: () => createElement("div", { "data-testid": "mosaic-cell-detail" }),
@@ -463,5 +468,42 @@ describe("SessionsPage — mosaic-first view", () => {
     expect(harness.useMissionCalls).toContainEqual({ endpoint: "agents", enabled: false });
     expect(harness.useQueryCalls).toContainEqual({ key: "panes-tail", enabled: true });
     expect(harness.useQueryCalls).toContainEqual({ key: "config", enabled: false });
+  });
+});
+
+describe("SessionsPage navigation (push vs replace mode)", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("openCard pushes the exact card destination URL without a replace option", () => {
+    nav.search = "";
+    nav.push.length = 0;
+    nav.replace.length = 0;
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(SessionsPage));
+      dom.click(dom.findByTestId("open-card")!);
+      expect(nav.replace).toHaveLength(0);
+      expect(nav.push).toEqual([sessionAccessHref(cardSelector, "mosaic")]);
+    } finally {
+      dom.unmount();
+    }
+  });
+
+  it("selectSession replaces history with the exact tmux destination URL", () => {
+    nav.search = sessionAccessHref(cardSelector, "mosaic").split("?")[1];
+    nav.push.length = 0;
+    nav.replace.length = 0;
+    harness.agents = { data: { ok: true, data: [{ session: "beta" }] }, isError: false, dataUpdatedAt: 0, error: undefined };
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(SessionsPage));
+      const card = dom.findByTestId("session-card");
+      expect(card).not.toBeNull();
+      dom.click(card!);
+      expect(nav.push).toHaveLength(0);
+      expect(nav.replace).toEqual([sessionAccessHref({ kind: "tmux", session: "beta" }, "mosaic")]);
+    } finally {
+      dom.unmount();
+    }
   });
 });

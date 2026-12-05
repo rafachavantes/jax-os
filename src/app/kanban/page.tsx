@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw } from "lucide-react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslations } from "use-intl";
 import { Suspense, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { fetchEnvelope } from "@/lib/api";
@@ -25,9 +25,9 @@ import { guidanceText, write, type WriteGuidance } from "@/components/kanban/Pro
 function KanbanPageInner() {
   const t = useTranslations("kanban");
   const tTitle = useTranslations("title");
-  const params = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
   const url = parseKanbanSearch(new URLSearchParams(params.toString()));
   const filters = kanbanFilters(url);
   const sort = url.sort;
@@ -46,7 +46,7 @@ function KanbanPageInner() {
   function replaceUrl(patch: Partial<KanbanUrlState>) {
     const next = mergeKanbanPatch(pendingUrl.current, patch);
     pendingUrl.current = next;
-    router.replace(searchHref(pathname, serializeKanbanSearch(new URLSearchParams(params.toString()), next)), { scroll: false });
+    navigate(searchHref(pathname, serializeKanbanSearch(new URLSearchParams(params.toString()), next)), { replace: true });
   }
 
   const teams = useQuery({
