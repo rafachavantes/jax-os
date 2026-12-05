@@ -129,10 +129,12 @@ describe("frontend has zero @/server or Next.js imports", () => {
     try {
       mkdirSync(join(dir, "other"), { recursive: true });
       writeFileSync(join(dir, "root.ts"), 'export * from "@/server/db/workflows";\n');
+      writeFileSync(join(dir, "other", "alias.ts"), 'export * from "@/lib/../server/foo";\n');
       writeFileSync(join(dir, "other", "tool.cts"), 'import type { X } from "../server/foo";\n');
       writeFileSync(join(dir, "other", "tool.cjs"), 'const x = require("@/server/foo");\n');
       writeFileSync(join(dir, "other", "clean.mts"), 'import type { X } from "@/types/workflow";\n');
       expect(findServerImports(dir)).toEqual([
+        "other/alias.ts:1",
         "other/tool.cjs:1",
         "other/tool.cts:1",
         "root.ts:1",
