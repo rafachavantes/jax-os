@@ -187,35 +187,7 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case 1, 2:
-			updated, cmd := m.form.Update(msg)
-			if form, ok := updated.(*huh.Form); ok {
-				m.form = form
-			}
-			switch m.form.State {
-			case huh.StateAborted:
-				m.canceled = true
-				return m, tea.Quit
-			case huh.StateCompleted:
-				if m.step == 1 {
-					if err := m.collectIdentity(); err != nil {
-						m.applyErr = err
-						m.form = m.identityForm()
-						_ = m.form.GetFocusedField().Focus()
-						return m, m.form.Init()
-					}
-					m.applyErr = nil
-					return m, m.enterStep(2)
-				}
-				if err := m.collectAgents(); err != nil {
-					m.applyErr = err
-					m.form = m.agentsForm()
-					_ = m.form.GetFocusedField().Focus()
-					return m, m.form.Init()
-				}
-				m.applyErr = nil
-				return m, m.enterStep(3)
-			}
-			return m, cmd
+			return m.updateForm(msg)
 
 		case 3:
 			return m.updateWiring(msg)
@@ -226,14 +198,45 @@ func (m *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.step == 1 || m.step == 2 {
-		updated, cmd := m.form.Update(msg)
-		if form, ok := updated.(*huh.Form); ok {
-			m.form = form
-		}
-		return m, cmd
+	if (m.step == 1 || m.step == 2) && m.form != nil {
+		return m.updateForm(msg)
 	}
 	return m, nil
+}
+
+func (m *TUI) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.form == nil {
+		return m, nil
+	}
+	updated, cmd := m.form.Update(msg)
+	if form, ok := updated.(*huh.Form); ok {
+		m.form = form
+	}
+	switch m.form.State {
+	case huh.StateAborted:
+		m.canceled = true
+		return m, tea.Quit
+	case huh.StateCompleted:
+		if m.step == 1 {
+			if err := m.collectIdentity(); err != nil {
+				m.applyErr = err
+				m.form = m.identityForm()
+				_ = m.form.GetFocusedField().Focus()
+				return m, m.form.Init()
+			}
+			m.applyErr = nil
+			return m, m.enterStep(2)
+		}
+		if err := m.collectAgents(); err != nil {
+			m.applyErr = err
+			m.form = m.agentsForm()
+			_ = m.form.GetFocusedField().Focus()
+			return m, m.form.Init()
+		}
+		m.applyErr = nil
+		return m, m.enterStep(3)
+	}
+	return m, cmd
 }
 
 func (m *TUI) enterStep(step int) tea.Cmd {

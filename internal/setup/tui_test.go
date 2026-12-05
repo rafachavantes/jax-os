@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
@@ -453,6 +454,81 @@ func TestJaxosHuhThemeBuildsColorAndNoColor(t *testing.T) {
 	}
 	if got := jaxosHuhTheme(true); got == nil {
 		t.Fatal("jaxosHuhTheme(true) returned nil")
+	}
+}
+
+func TestTUIFormCompletionTransitionsOnAsyncHuhMessages(t *testing.T) {
+	opts := applyOptions(t)
+	model := NewTUI(opts, tuiConfig(t, opts))
+
+	// Execute only immediate tea.Cmds (huh nextField/nextGroup messages); ignore
+	// slow timer cmds such as cursor.Blink so the test finishes in milliseconds.
+	runImmediate := func(cmd tea.Cmd) tea.Msg {
+		if cmd == nil {
+			return nil
+		}
+		done := make(chan tea.Msg, 1)
+		go func() { done <- cmd() }()
+		select {
+		case msg := <-done:
+			return msg
+		case <-time.After(25 * time.Millisecond):
+			return nil
+		}
+	}
+	pump := func(cmd tea.Cmd) {
+		queue := []tea.Cmd{cmd}
+		for steps := 0; len(queue) > 0 && steps < 32; steps++ {
+			cur := queue[0]
+			queue = queue[1:]
+			msg := runImmediate(cur)
+			if msg == nil {
+				continue
+			}
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				queue = append(queue, batch...)
+				continue
+			}
+			updated, next := model.Update(msg)
+			model = updated.(*TUI)
+			if next != nil {
+				queue = append(queue, next)
+			}
+		}
+	}
+
+	// Step 0 -> Step 1 (Workspace).
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(*TUI)
+	pump(cmd)
+	if model.step != 1 {
+		t.Fatalf("expected step 1 after scan enter, got %d", model.step)
+	}
+
+	// Press Enter through all 5 Workspace fields; huh completes asynchronously via nextGroupMsg.
+	for i := 0; i < 5; i++ {
+		updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		model = updated.(*TUI)
+		pump(cmd)
+	}
+	if model.step != 2 {
+		t.Fatalf("expected step 2 (Integrations) after completing Workspace form, got step=%d view:\n%s", model.step, model.View())
+	}
+	if !strings.Contains(model.View(), "Coding agents") {
+		t.Fatalf("step 2 view did not render Coding agents form:\n%s", model.View())
+	}
+
+	// Press Enter through both Step 2 multi-selects; should transition to Step 3 (Confirm & Install).
+	for i := 0; i < 2; i++ {
+		updated, cmd = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		model = updated.(*TUI)
+		pump(cmd)
+	}
+	if model.step != 3 {
+		t.Fatalf("expected step 3 (Confirm & Install) after completing Integrations form, got step=%d view:\n%s", model.step, model.View())
+	}
+	if !strings.Contains(model.View(), "enter install") {
+		t.Fatalf("step 3 view did not render Confirm & Install card:\n%s", model.View())
 	}
 }
 
