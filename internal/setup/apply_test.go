@@ -513,3 +513,227 @@ func TestApplyOverrideFailedHardPrereqsHonorsPortConflict(t *testing.T) {
 		}
 	})
 }
+
+func seedApplySettings(t *testing.T, jaxosHome, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(jaxosHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(jaxosHome, "settings.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func assertSettingsPreserved(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("settings.json changed: %q", got)
+	}
+}
+
+func skillsOnlyConfig(userHome string) Config {
+	cfg := DefaultConfig(userHome)
+	cfg.InstallShims = false
+	cfg.InstallHooks = false
+	cfg.InstallSystemd = false
+	return cfg
+}
+
+func TestApplyRefusesLegacySkillSymlinksBeforeWrites(t *testing.T) {
+	const seed = `{"ownerName":"keep"}`
+	cases := []struct {
+		name     string
+		dangling bool
+		dryRun   bool
+	}{
+		{"live", false, false},
+		{"dangling", true, false},
+		{"live-dry-run", false, true},
+		{"dangling-dry-run", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testOptions(t)
+			cfg := skillsOnlyConfig(opts.UserHome)
+			settingsPath := seedApplySettings(t, opts.JaxosHome, seed)
+			skillsRoot := filepath.Join(opts.UserHome, ".claude", "skills")
+			if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			skillDir := filepath.Join(skillsRoot, "jaxflow")
+			target := filepath.Join(t.TempDir(), "legacy-skill")
+			if !tc.dangling {
+				if err := os.MkdirAll(target, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, skillDir); err != nil {
+				t.Fatal(err)
+			}
+			plan := &Plan{DryRun: tc.dryRun}
+			err := Apply(context.Background(), plan, opts, cfg)
+			if !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("err = %v, want ErrUnsafePath", err)
+			}
+			if !strings.Contains(err.Error(), "rm -- "+shellQuote(skillDir)) {
+				t.Fatalf("err = %v, want quoted rm hint for %s", err, skillDir)
+			}
+			assertSettingsPreserved(t, settingsPath, seed)
+		})
+	}
+}
+
+func TestApplyQuotesSymlinkHintWithSpacesAndApostrophe(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "rafa's home")
+	opts := testOptions(t)
+	opts.UserHome = home
+	opts.JaxosHome = filepath.Join(home, ".jax-os")
+	opts.PathEnv = filepath.Join(home, "bin")
+	cfg := skillsOnlyConfig(home)
+	settingsPath := seedApplySettings(t, opts.JaxosHome, `{"ownerName":"keep"}`)
+	skillsRoot := filepath.Join(home, ".agents", "skills")
+	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillDir := filepath.Join(skillsRoot, "jax-init")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "legacy"), skillDir); err != nil {
+		t.Fatal(err)
+	}
+	err := Apply(context.Background(), &Plan{}, opts, cfg)
+	if !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("err = %v, want ErrUnsafePath", err)
+	}
+	quoted := "'" + strings.ReplaceAll(skillDir, "'", `'\''`) + "'"
+	if !strings.Contains(err.Error(), "rm -- "+quoted) {
+		t.Fatalf("err = %v, want rm hint %q", err, quoted)
+	}
+	assertSettingsPreserved(t, settingsPath, `{"ownerName":"keep"}`)
+}
+
+func TestApplyRefusesSymlinkedSkillFileBeforeWrites(t *testing.T) {
+	opts := testOptions(t)
+	cfg := skillsOnlyConfig(opts.UserHome)
+	settingsPath := seedApplySettings(t, opts.JaxosHome, `{"ownerName":"keep"}`)
+	skillDir := filepath.Join(opts.UserHome, ".codex", "skills", "jaxflow")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "SKILL.md")
+	if err := os.WriteFile(target, []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(skillDir, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), &Plan{}, opts, cfg); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("err = %v, want ErrUnsafePath", err)
+	}
+	assertSettingsPreserved(t, settingsPath, `{"ownerName":"keep"}`)
+}
+
+func TestApplyRefusesNonDirectorySkillLeavesBeforeWrites(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(t *testing.T, opts Options) string
+		wantPath func(opts Options) string
+	}{
+		{
+			name: "skill-dir-file",
+			setup: func(t *testing.T, opts Options) string {
+				path := filepath.Join(opts.UserHome, ".claude", "skills", "jaxflow")
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("not a dir"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			},
+		},
+		{
+			name: "skills-root-file",
+			setup: func(t *testing.T, opts Options) string {
+				path := filepath.Join(opts.UserHome, ".agents", "skills")
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("not a dir"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testOptions(t)
+			cfg := skillsOnlyConfig(opts.UserHome)
+			settingsPath := seedApplySettings(t, opts.JaxosHome, `{"ownerName":"keep"}`)
+			tc.setup(t, opts)
+			if err := Apply(context.Background(), &Plan{}, opts, cfg); !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("err = %v, want ErrUnsafePath", err)
+			}
+			assertSettingsPreserved(t, settingsPath, `{"ownerName":"keep"}`)
+		})
+	}
+}
+
+func TestApplyRefusesUnreadableSkillFileBeforeWrites(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read 0o000 files")
+	}
+	opts := testOptions(t)
+	cfg := skillsOnlyConfig(opts.UserHome)
+	settingsPath := seedApplySettings(t, opts.JaxosHome, `{"ownerName":"keep"}`)
+	skillDir := filepath.Join(opts.UserHome, ".claude", "skills", "jaxflow")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("secret"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(context.Background(), &Plan{}, opts, cfg); err == nil {
+		t.Fatal("expected unreadable SKILL.md refusal")
+	}
+	assertSettingsPreserved(t, settingsPath, `{"ownerName":"keep"}`)
+}
+
+func TestApplyCleanInstallWritesAllSkillsIdempotently(t *testing.T) {
+	opts := applyOptions(t)
+	cfg := DefaultConfig(opts.UserHome)
+	cfg.InstallShims = false
+	cfg.InstallHooks = false
+	cfg.InstallSystemd = false
+	if err := Apply(context.Background(), &Plan{}, opts, cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range skillRoots {
+		for _, name := range skillNames {
+			dest := filepath.Join(opts.UserHome, root, name, "SKILL.md")
+			want, _ := workflowskills.FS.ReadFile(name + "/SKILL.md")
+			got, err := os.ReadFile(dest)
+			if err != nil || string(got) != string(want) {
+				t.Fatalf("skill %s: %v", dest, err)
+			}
+		}
+	}
+	plan := &Plan{}
+	if err := Apply(context.Background(), plan, opts, cfg); err != nil {
+		t.Fatal(err)
+	}
+	kept := 0
+	for _, line := range plan.Lines() {
+		if strings.HasPrefix(line, "skill: ") && strings.HasSuffix(line, "(keep)") {
+			kept++
+		}
+	}
+	if kept != len(skillRoots)*len(skillNames) {
+		t.Fatalf("kept %d skill entries, want %d:\n%s", kept, len(skillRoots)*len(skillNames), strings.Join(plan.Lines(), "\n"))
+	}
+}

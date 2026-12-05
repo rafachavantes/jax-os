@@ -45,7 +45,9 @@ type Options struct {
 	// Workflow hooks are injectable so the workflow routes can run against a
 	// fake child runner, tmux source and Codex snapshot in tests.
 	WorkflowRunner        workflow.ChildRunner
-	WorkflowRepoRoot      string
+	WorkflowExecutable    string
+	WorkflowExecutableFn  func() (string, error)
+	WorkflowLookPath      func(string) (string, error)
 	WorkflowCodexSnapshot func(context.Context) (*core.CodexSnapshot, error)
 	WorkflowTmuxPanes     func(context.Context) ([]host.LivePane, error)
 	WorkflowCodexEnabled  func() bool
@@ -74,6 +76,9 @@ type Server struct {
 	// settingsAfterReadHook is a test-only pause point inside the BEGIN IMMEDIATE
 	// settings transaction; nil in production.
 	settingsAfterReadHook func()
+	settingsUpdateErrHook func(error)
+	inspectionTmux        func(context.Context) (string, error)
+	inspectionProc        executions.ProcReader
 	subsCollector         *integrations.SubscriptionCollector
 	openRouterClient      *integrations.OpenRouterClient
 	usageCollector        *usage.Collector
@@ -90,10 +95,10 @@ func New(opts Options) *Server {
 	if opts.WorkflowRunner == nil {
 		opts.WorkflowRunner = workflow.ExecChildRunner
 	}
-	if opts.WorkflowRepoRoot == "" {
-		if wd, err := os.Getwd(); err == nil {
-			opts.WorkflowRepoRoot = wd
-		}
+	if resolved, err := core.ResolveJaxosExecutable(opts.WorkflowExecutable, opts.WorkflowExecutableFn, opts.WorkflowLookPath); err == nil {
+		opts.WorkflowExecutable = resolved
+	} else {
+		opts.WorkflowExecutable = ""
 	}
 	if opts.WorkflowWebhookClient == nil {
 		opts.WorkflowWebhookClient = &http.Client{}

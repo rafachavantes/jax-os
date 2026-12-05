@@ -93,6 +93,7 @@ type Env struct {
 	ReadSettings  func() (core.GeneralSettings, error)
 	Which         func(string) string
 	Executable    func() (string, error)
+	LookPath      func(string) (string, error)
 
 	WaitPoll   time.Duration
 	CancelWait time.Duration
@@ -149,6 +150,7 @@ func DefaultEnv() *Env {
 		ReadSettings:  func() (core.GeneralSettings, error) { return core.ReadGeneralSettings(jaxosHome, userHome) },
 		Which:         func(name string) string { p, _ := exec.LookPath(name); return p },
 		Executable:    os.Executable,
+		LookPath:      exec.LookPath,
 		WaitPoll:      time.Second,
 		CancelWait:    15 * time.Second,
 		CancelPoll:    time.Second,

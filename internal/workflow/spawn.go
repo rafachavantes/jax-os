@@ -334,18 +334,33 @@ func (w *rollingTailWriter) FirstNonEmptyLine() string {
 	return core.RedactSecrets(trimmed)
 }
 
-func jaxflowScript(repoRoot string) string { return filepath.Join(repoRoot, "scripts", "jaxflow.py") }
-
-func runJaxflow(ctx context.Context, runner ChildRunner, repoRoot string, argv []string, opts SpawnOptions) ChildResult {
+func runJaxflow(ctx context.Context, runner ChildRunner, executable string, argv []string, opts SpawnOptions) (ChildResult, error) {
 	if runner == nil {
 		runner = ExecChildRunner
 	}
-	return runner(ctx, "python3", append([]string{jaxflowScript(repoRoot)}, argv...), opts)
+	if strings.TrimSpace(executable) == "" {
+		return ChildResult{}, errors.New("jaxflow executable unavailable")
+	}
+	exe, err := core.AbsPreserveBase(executable)
+	if err != nil {
+		return ChildResult{}, err
+	}
+	if core.IsReservedWorkflowBasename(exe) {
+		return ChildResult{}, fmt.Errorf("jaxflow executable is a reserved CLI basename: %s", filepath.Base(exe))
+	}
+	args := argv
+	if filepath.Base(exe) != "jaxflow" {
+		args = append([]string{"flow"}, argv...)
+	}
+	return runner(ctx, exe, args, opts), nil
 }
 
 // RunJaxflowCancel runs the repo-independent cancel verb.
-func RunJaxflowCancel(ctx context.Context, runner ChildRunner, repoRoot, runID string) (ChildResult, error) {
-	result := runJaxflow(ctx, runner, repoRoot, []string{"cancel", runID}, SpawnOptions{Timeout: CancelTimeout})
+func RunJaxflowCancel(ctx context.Context, runner ChildRunner, executable, runID string) (ChildResult, error) {
+	result, err := runJaxflow(ctx, runner, executable, []string{"cancel", runID}, SpawnOptions{Timeout: CancelTimeout})
+	if err != nil {
+		return result, err
+	}
 	if result.OK {
 		return result, nil
 	}
@@ -356,10 +371,13 @@ func RunJaxflowCancel(ctx context.Context, runner ChildRunner, repoRoot, runID s
 }
 
 // RunJaxflowDispatch runs the review/build verb in the project checkout.
-func RunJaxflowDispatch(ctx context.Context, runner ChildRunner, repoRoot, projectCWD string, argv []string) (ChildResult, error) {
-	result := runJaxflow(ctx, runner, repoRoot, argv, SpawnOptions{
+func RunJaxflowDispatch(ctx context.Context, runner ChildRunner, executable, projectCWD string, argv []string) (ChildResult, error) {
+	result, err := runJaxflow(ctx, runner, executable, argv, SpawnOptions{
 		Cwd: projectCWD, Env: map[string]string{"JAXOS_CALLER_SESSION": "jaxos"}, Timeout: ActionTimeout,
 	})
+	if err != nil {
+		return result, err
+	}
 	if result.OK {
 		return result, nil
 	}

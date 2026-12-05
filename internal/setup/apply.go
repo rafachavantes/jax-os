@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/db"
@@ -104,6 +105,11 @@ func validateApplyInputs(guard *guard, opts Options, cfg Config) error {
 	if err := guard.checkComponents(opts.JaxosHome); err != nil {
 		return err
 	}
+	if cfg.InstallSkills {
+		if err := validateSkillDestinations(guard, opts); err != nil {
+			return err
+		}
+	}
 	if !cfg.InstallShims && !cfg.InstallHooks && !cfg.InstallSystemd {
 		return nil
 	}
@@ -122,6 +128,62 @@ func validateApplyInputs(guard *guard, opts Options, cfg Config) error {
 	if cfg.InstallSystemd {
 		if _, err := systemdUnit(bin, cfg.Port, opts.JaxosHome); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func shellQuote(p string) string {
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}
+
+// validateSkillDestinations rejects legacy skill symlinks and non-directory
+// leaves before Apply writes any state, so a refusal leaves no partial files.
+func validateSkillDestinations(guard *guard, opts Options) error {
+	for _, root := range skillRoots {
+		skillsRoot := filepath.Join(opts.UserHome, root)
+		if err := guard.checkComponents(skillsRoot); err != nil {
+			return err
+		}
+		fi, err := os.Lstat(skillsRoot)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory", ErrUnsafePath, skillsRoot)
+		}
+		for _, name := range skillNames {
+			skillDir := filepath.Join(skillsRoot, name)
+			fi, err := os.Lstat(skillDir)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: %s is a symlink — remove legacy skill symlinks first (e.g. rm -- %s)", ErrUnsafePath, skillDir, shellQuote(skillDir))
+			}
+			if !fi.IsDir() {
+				return fmt.Errorf("%w: %s is not a directory", ErrUnsafePath, skillDir)
+			}
+			skillFile := filepath.Join(skillDir, "SKILL.md")
+			sfi, err := os.Lstat(skillFile)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if sfi.Mode()&os.ModeSymlink != 0 || !sfi.Mode().IsRegular() {
+				return fmt.Errorf("%w: %s is not a regular file", ErrUnsafePath, skillFile)
+			}
+			if _, err := guard.readNoSymlink(skillFile); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

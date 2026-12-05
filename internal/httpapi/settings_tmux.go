@@ -108,6 +108,9 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			return core.MergeSettingsPutBody(base, body, s.opts.UserHome)
 		})
 	if err != nil {
+		if s.settingsUpdateErrHook != nil {
+			s.settingsUpdateErrHook(err)
+		}
 		switch {
 		case errors.Is(err, core.ErrSettingsUnreadable):
 			writeErr(w, http.StatusOK, "settings-unreadable")
