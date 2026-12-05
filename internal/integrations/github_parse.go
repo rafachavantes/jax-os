@@ -46,7 +46,13 @@ func classifyConclusion(member map[string]any) CiState {
 	if !exists || c == nil {
 		return CiPending
 	}
-	s, _ := c.(string)
+	s, ok := c.(string)
+	if !ok {
+		return CiFailing
+	}
+	if s == "" {
+		return CiPending
+	}
 	switch s {
 	case "SUCCESS", "NEUTRAL", "SKIPPED":
 		return CiGreen
