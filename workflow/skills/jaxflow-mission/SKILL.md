@@ -51,7 +51,7 @@ obey them, jaxflow does not enforce them, and `--checks` runs arbitrary shell, s
 |---|---|
 | Open PRs (`jaxflow pr open`) | After a diff review passes. |
 | Merge to the DELIVERY target via `jaxflow merge` | Diff review verdict is approve, or approve-with-changes with no HIGH left; checks green; the SHA merged is the reviewed head, or that head plus commits mapped exclusively to accepted LOW/MEDIUM findings. The owner's "ok" here replaces the per-branch merge question (`merge-contract.md`, autonomous mission exception). |
-| Apply LOW/MEDIUM findings | Through the short path (`~/.claude/CLAUDE.md` Workflow rule). |
+| Apply LOW/MEDIUM findings | Through the short path (the global Workflow rule). |
 | Run cold reviews and builds | Only through `jaxflow review` / `jaxflow build`. |
 
 **2.2 What it never does**

@@ -11,7 +11,7 @@ is wired up.
 - Node and pnpm per `.nvmrc`, `package.json`'s `engines`, and
   `packageManager` — use those pins, not a version from an old blog post.
 - `tmux`, `git`, and `rg` on `PATH`.
-- Agent CLIs: at least one of `claude`/`codex`/`opencode` for the dashboard. `jaxflow build` needs `opencode`; `jaxflow review` needs `claude` or `codex`; the full matrix in the README takes all three.
+- Agent CLIs: at least one of `claude`/`codex`/`opencode`/`agy` for the dashboard. `jaxflow build` needs `opencode`; `jaxflow review` needs `claude` or `codex`; Antigravity (`agy`) is supported as a tech lead with hooks and `jaxflow wait` completion.
 
 ## Clone
 
@@ -46,13 +46,37 @@ and `jax-init` names to resolve: if `command -v jaxos` fails, add
 jaxos setup
 ```
 
-`jaxos setup` is the installer: it writes `~/.config/systemd/user/jaxos.service`
-(`--port <port>` and `Environment="PORT=<port>"`, default `3100`), merges the
-harness hook entries, copies the workflow skills into the harness skill
-directories, and creates the `~/.local/bin` shims. Never hand-link skills with
-`ln -sfn`; re-run `jaxos setup` instead. `jaxos setup --check` is a read-only
-preflight audit, and `jaxos uninstall` removes the service, hooks, shims and
-copied skills.
+`jaxos setup` is the installer. Running it interactively opens a 4-step TUI
+(**Scan → Workspace → Agents & Integrations → Confirm & Install**) that writes
+`~/.config/systemd/user/jaxos.service` (`--port <port>` and
+`Environment="PORT=<port>"`, default `3100`), merges the harness hook entries,
+copies the workflow skills into the harness skill directories, creates the
+`~/.local/bin` shims, and auto-exits with a completion card and Doctor summary.
+The interactive TUI has **zero API-key or URL prompts** — secrets and runtime
+URLs are configured in `$JAXOS_HOME/.env` (or headless `--config`), and
+providers/integrations are managed later in `/settings` (and `/tools` → Agents).
+Never hand-link skills with `ln -sfn`; re-run `jaxos setup` instead.
+
+Headless and inspection flags for `jaxos setup`:
+
+- `--check` — read-only preflight audit (no files modified)
+- `--non-interactive`, `--yes` — skip the interactive TUI prompts
+- `--config <path>` — apply declarative settings and optional env entries from a config file
+- `--dry-run` — preview planned changes without writing
+- `--home <dir>` — override `$JAXOS_HOME` (default `~/.jax-os`)
+- `--json` — machine-readable output
+
+To uninstall:
+
+```bash
+jaxos uninstall
+```
+
+`jaxos uninstall` supports `--yes`, `--non-interactive`, `--purge`, `--dry-run`,
+`--home`, and `--json`. It removes the systemd unit, `~/.local/bin` shims,
+copied skills, and **only** Jax OS's own hook entries (creating a backup first
+before editing harness configs). `$JAXOS_HOME` (database, settings, `.env`) is
+preserved by default unless `--purge` is passed.
 
 To run the server in the foreground instead of the service:
 
@@ -117,7 +141,10 @@ If you exported a custom `$JAXOS_HOME`, use that directory instead of
   export `PORT` in the shell.
 - `TTYD_RO_URL` / `TTYD_RW_URL` — the ttyd listener addresses for the tmux
   viewer. Both are boot-preloaded (`TTYD_RO_URL` is also hot-read per call by
-  the workflow poll worker); `jaxos setup` prompts for both.
+  the workflow poll worker). The interactive 4-step `jaxos setup` TUI has no
+  API-key or URL prompts; set these in `$JAXOS_HOME/.env` (mode `0600`), the
+  process environment, or headless `jaxos setup --config`, and manage settings
+  and providers later in `/settings` (and `/tools` → Agents).
 
 The complete key set, for a quick copy:
 
@@ -174,7 +201,7 @@ The browser still opens `http://127.0.0.1:5173`.
 
 ## Settings
 
-With the app running, open `/settings` → Geral and set `ownerName`, `locale`,
+With the app running, open `/settings` → General and set `ownerName`, `locale`,
 `reposRoot`, `vaultPath`, and `monitoredUnits`. Leave every integration off
 until the secret it needs exists in `$JAXOS_HOME/.env`.
 
@@ -200,11 +227,13 @@ Open `/settings` → Jax Rules. On first run the canonical slot is seeded from
 `CLAUDE.md`/`AGENTS.md` at `$CLAUDE_CONFIG_DIR/CLAUDE.md` /
 `$CODEX_HOME/AGENTS.md` (or `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md` when
 those variables are unset), an "imported" block holding that content
-as-is, apart from the same whitespace normalization every rule edit gets. The Claude/Codex/opencode exception slots are seeded from the
-matching starter file in the same directory. Nothing is written to
-`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, or
-`~/.config/opencode/AGENTS.md` until you review each slot in the tab and
-click Apply.
+as-is, apart from the same whitespace normalization every rule edit gets. The
+Claude/Codex/opencode/Antigravity (`agy`, from
+`workflow/templates/global-rules/agy.md`) exception slots are seeded from the
+matching starter files in the same directory. Nothing is written to
+`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, or
+`~/.gemini/config/AGENTS.md` until you review each slot in the tab and click
+Apply.
 
 ### Project conventions amendment
 
@@ -227,7 +256,8 @@ Apply it through `/settings` -> Jax Rules (canonical edit, or an exception slot 
 enabled destination) and keep the existing default values. `INSTALL` and the skill's
 fixture/manual transcript checks exercise the dialogue, never the installer's real
 instruction files: nothing here edits `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
-`~/.config/opencode/AGENTS.md`, or the Jax Rules database automatically.
+`~/.config/opencode/AGENTS.md`, `~/.gemini/config/AGENTS.md`, or the Jax Rules
+database automatically.
 
 ### Delivery merge method
 

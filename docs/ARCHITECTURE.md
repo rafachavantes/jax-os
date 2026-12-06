@@ -4,6 +4,21 @@ What the shipped system does and the rules it follows. Each rule has a
 canonical home elsewhere; this file states the rule and points at that home
 instead of copying it.
 
+## Runtime & stack
+
+Jax OS ships as a single **Go 1.26** binary (`-tags embedweb`) with no Node or
+Python runtime dependency in production:
+
+- **Backend & CLI (`cmd/jaxos/`, `internal/`):** HTTP API (`internal/httpapi/`),
+  host/integration collectors, CLI subcommands (`jaxos`, `jaxflow`,
+  `jaxflow-hook`, `jax-init`), pure-Go SQLite (`modernc.org/sqlite`) in
+  `internal/db/`, and in-process background workers started by
+  `jaxos serve --workers`.
+- **Embedded SPA (`src/`, `index.html`):** **Vite 8**, **React 19**,
+  **React Router 7**, **`use-intl`**, **Tailwind v4**, and self-hosted **Monaco
+  ESM workers**, compiled via `pnpm build:web:embed` and embedded into the Go
+  binary.
+
 ## Collectors boundary
 
 All system access lives in the Go `internal/host/`, `internal/integrations/`
@@ -32,7 +47,7 @@ Linear, ttyd, GitHub, vault, classifier, and the
 notification webhook; each is enabled in `/settings`, and an integration that
 is off performs zero reads and zero calls. The per-integration toggle
 mechanics (what each one unlocks, which secret it expects) live in the code
-and in `/settings` itself, not in this file. Agents (Claude Code, Codex, OpenCode) are the exception: each has its own switch, seeded once at first start from the CLIs found on PATH; an agent that is off drops out of review routing (the other reviewer runtime is used), `jaxflow build`, `jaxflow doctor`, Jax Rules and the hub, and an agent that is on shows its usage meter in the Topbar and on the Tokens page when a credential exists.
+and in `/settings` itself, not in this file. Agents (Claude Code, Codex, OpenCode, Antigravity `agy`) are the exception: each has its own switch, seeded once at first start from the CLIs found on PATH; an agent that is off drops out of review routing (the other reviewer runtime is used), `jaxflow build`, `jaxflow doctor`, Jax Rules and the hub, and an agent that is on shows its usage meter in the Topbar and on the Tokens page when a credential exists.
 
 ## DS tokens
 
@@ -46,8 +61,11 @@ hardcoded string.
 ## i18n
 
 Every UI string lives in both `messages/en-US.json` and `messages/pt-BR.json`
-— both locales, always. The locale is a cookie (no URL routing), en-US by
-default. Components never embed a user-facing string of their own.
+— both locales, always. Translations are rendered with `use-intl` (no URL
+routing), defaulting to `en-US`. Client preferences (`jax-os.theme`,
+`jax-os.locale`, `jax-os.sidebar`) are stored in `localStorage` with a cookie
+fallback (`src/lib/preferences.ts`) and applied pre-mount by `index.html`'s
+inline script. Components never embed a user-facing string of their own.
 
 ## Mutations audit
 
@@ -71,12 +89,13 @@ Three files, each with one writer:
   `reposRoot`, `vaultPath`, `monitoredUnits`, `integrations.agents`), written by the app when the
   owner saves `/settings`. The schema, reader, and writer live in
   `internal/db/settings_store.go`.
-- **`$JAXOS_HOME/.env`** — the owner's secrets (`LINEAR_API_KEY`,
-  `OPENCODE_GO_API_KEY`, `NOTIFICATION_WEBHOOK_URL`,
-  `NOTIFICATION_WEBHOOK_SECRET`, `TYPESAFE_API`), filled in by hand with mode
-  `0600`. [`INSTALL.md`](../INSTALL.md)'s "Secrets & runtime settings" step
-  covers where each value comes from.
+- **`$JAXOS_HOME/.env`** — the owner's secrets and runtime URLs
+  (`LINEAR_API_KEY`, `OPENCODE_GO_API_KEY`, `NOTIFICATION_WEBHOOK_URL`,
+  `NOTIFICATION_WEBHOOK_SECRET`, `TYPESAFE_API`, `OPENROUTER_API_KEY_BUILDER`,
+  `TTYD_RO_URL`, `TTYD_RW_URL`), written manually with mode `0600` or via
+  headless `jaxos setup --config`. [`INSTALL.md`](../INSTALL.md)'s "Secrets &
+  runtime settings" step covers where each value comes from.
 - **`$JAXOS_HOME/agent-settings.json`** — native harness configuration (which
-  model and profile each agent CLI runs with), published only by the Tools UI
-  under `/settings` Agentes. Its schema is defined in
+  model and profile each agent CLI runs with), published only via
+  `/settings` → Agents. Its schema is defined in
   [`workflow/contracts/agent-settings-contract.md`](../workflow/contracts/agent-settings-contract.md).

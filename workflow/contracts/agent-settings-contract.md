@@ -1,8 +1,9 @@
 # Agent Settings Contract
 
-Cross-language v1 format for `~/.jax-os/agent-settings.json`. Python and TypeScript
-must accept and reject the same bytes. Part 2's UI writer is the only production
-publisher; this runtime batch is a consumer.
+Cross-language v1 format for `~/.jax-os/agent-settings.json`. Go and TypeScript
+(`internal/agentsettings/` and `src/lib/agent-settings.ts`) must accept and reject the
+same bytes. Part 2's UI writer is the only production publisher; this runtime batch is a
+consumer.
 
 ## File
 
@@ -51,6 +52,7 @@ are required. Each value is exactly `{model, effort}`.
 
 - Codex caller → runtime `claude` → `reviewers.claude`
 - Claude caller → runtime `codex` → `reviewers.codex`
+- Antigravity (`agy`) caller → runtime `codex` → `reviewers.codex` (fallback `claude` → `reviewers.claude` when Codex is disabled)
 
 CLI `--model`/`--effort` replace only that field; the other still comes from the
 resolved executor. With the file absent, preserve caller-keyed `REVIEWER_DEFAULTS`.
@@ -116,7 +118,7 @@ a credential hash. Never expose source bytes.
 
 ## Writer activation (Part 2)
 
-The Tools UI (`/settings` Agentes) is the only production publisher. Hold
+The `/settings` → Agents UI is the only production publisher. Hold
 `~/.jax-os/agent-settings.lock` (`LOCK_EX|LOCK_NB`, no-follow, owner-only) only
 while revalidating and committing. Stage/validate first, write the two native aliases
 (`jaxflow-builder-default`, `jaxflow-builder-fallback`), publish this document last.
@@ -124,7 +126,7 @@ If settings and projection revisions disagree, refuse launch until reconciliatio
 
 Never bootstrap this file from a test, migration, probe, page read, or convenience
 command; fixtures use throwaway roots. Provider/model edits before the first reviewed
-Agentes save leave the file absent. Native-credential saves need no host provisioning.
+`/settings` → Agents save leave the file absent. Native-credential saves need no host provisioning.
 A `{"kind":"env","env":<NAME>}` binding reads its value from `$JAXOS_HOME/.env`;
 replacing a shared secret affects every connection that uses it, including consumers
 outside Jax.
@@ -141,7 +143,7 @@ model and no legacy `--builder`/`--model` path. After it exists, Default/Fallbac
 
 ### Supported transports
 
-Writer configuration coverage (argv + written `opencode.json`, `test_writer_produced_aliases_capture_supported_transports`) for the three adapters below; the real captured-request transport smoke is three spawns, one per adapter: OpenRouter (`test_saved_profiles_forward_model_reasoning_and_full_routing`), xAI (`test_native_xai_captured_request_uses_own_wire_format`) and OpenAI-compatible (the `openai-compatible` case of the writer test):
+Writer, schema, and alias coverage in `internal/agentsettings/` covers the three supported adapters below: OpenAI-compatible (`TestSaveConnectionPreservesJSONCComments` and `TestSaveSettingsPublishesAliasesAndSanitizesSnapshot` in `internal/agentsettings/mutate_test.go`), xAI (`TestSaveModelInheritsCatalogAndPrefersNativeOverride` in `internal/agentsettings/remediation_test.go`), and OpenRouter (`TestRejectedSaveLeavesFilesUntouched` in `internal/agentsettings/remediation_test.go` and `TestDecodeAgentSettingsStrict` in `internal/agentsettings/schema_test.go`):
 
 | Adapter | npm | Effort on the wire | Routing |
 | --- | --- | --- | --- |
@@ -168,7 +170,7 @@ next credential registration/replacement, so a rotated key does not reuse stale
 endpoint data. Metadata reads stay bounded and
 never write a credential.
 
-The Agentes preview renders the returned before/after profile bindings and affected
+The `/settings` → Agents preview renders the returned before/after profile bindings and affected
 source files, not just a success flag. Before the first settings activation, an
 explicit preview acknowledgement unlocks the activation save; an unchanged draft on
 uninitialized settings can then be activated, while an unchanged initialized
@@ -193,4 +195,4 @@ mismatch refuses rather than reset/clean/stash. New run id, report, and callback
 
 `status`/`result` label persisted `launch_selection` as **resolved selection**
 (real model; effort or `n/a`). That record is observation only: it is not proof
-`Popen` started a child, and it is never the next attempt's runtime input.
+`os/exec` started a child, and it is never the next attempt's runtime input.
