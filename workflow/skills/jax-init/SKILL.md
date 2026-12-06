@@ -141,8 +141,8 @@ Project conventions may override only commit subjects, PR titles, implementation
   file exists (the current tech lead is always checked).
 - Normalize line endings and paragraph wrapping only when matching; wording must match,
   not merely its meaning.
-- An extra nondefault `OPENCODE_CONFIG` (the existing `_open_code_config_is_extra`
-  semantics), any unknown instruction-source override, a missing/unreadable required
+- An extra nondefault `OPENCODE_CONFIG` (the existing `extraOverride` semantics in
+  `internal/agentsettings/mutate.go`), any unknown instruction-source override, a missing/unreadable required
   file, or a missing exact amendment stops NONDEFAULT setup BEFORE writes, names the
   conflict, and points to `/settings` -> Jax Rules (apply the amendment or resolve the
   source) before rerunning. This skill never edits those files or the installer's DB.

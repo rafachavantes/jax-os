@@ -109,8 +109,9 @@ Refusals specific to `review --spec|--plan`:
 - `no-reviewer-agent` — neither Claude Code nor Codex is switched on (OpenCode alone cannot review).
 
 On finish (unless `--no-callback`) the caller receives, with `<kind>` = `spec` or
-`plan` (and `diff` for `review --diff`), via `codex queue` for Codex or the native
-`asyncRewake` hook for Claude (no tmux pane needed). The outcome of a review is the
+`plan` (and `diff` for `review --diff`), via `codex queue` for Codex, the native
+`asyncRewake` hook for Claude (no tmux pane needed), or a background
+`jaxflow wait <run_id>` task for Antigravity. The outcome of a review is the
 report's own `verdict` —
 `approve` / `approve-with-changes` / `reject` — not a build's `result`.
 A fallback review appends ` (fallback: <agent> off)` as the last segment.
@@ -124,9 +125,9 @@ A fallback review appends ` (fallback: <agent> off)` as the last segment.
 ```
 jaxflow build --plan <path> --phase <token> --branch <name> \
     --whitelist <p1,p2,...> --verify "<cmd>" [--build "<cmd>"] [--base <ref>] \
-    [--fallback] [--from claude|codex] [--no-callback]
+    [--fallback] [--from claude|codex|agy] [--no-callback]
 
-jaxflow build --resume <run_id> [--fallback] [--from claude|codex] [--no-callback]
+jaxflow build --resume <run_id> [--fallback] [--from claude|codex|agy] [--no-callback]
 ```
 
 Reserves a fresh worktree at `~/repos/<project>-<branch-slug>` and dispatches a builder
@@ -195,7 +196,7 @@ Other refusals and result values:
 - `builder-on-default-branch` — the freshly reserved worktree's branch collided with the
   repo's own default (`main`/`master`/its real default); practically unreachable through
   `build` itself (the branch it just created is never one of those names), but still the
-  refusal `jr.preflight()` raises if it ever is.
+  refusal `Preflight` in `internal/flow/preflight.go` raises if it ever is.
 - A finished run's own `result` (in the callback line, or `jaxflow result <run_id>`) is one
   of `success`/`failure`/`blocked`/omitted (report missing or invalid) — `failure` covers
   BOTH the builder's own claim of failure AND a `success` report whose verification commands
@@ -203,8 +204,9 @@ Other refusals and result values:
   report text).
 - `agent-disabled: opencode` — OpenCode is switched off in `/settings` -> General (applies to `--resume` too; nothing is reserved).
 
-On finish (unless `--no-callback`), Codex callers receive a line through `codex queue`;
-Claude callers receive it through the native `asyncRewake` hook (no tmux pane needed):
+On finish (unless `--no-callback`), Codex callers receive a line through `codex queue`,
+Claude callers receive it through the native `asyncRewake` hook (no tmux pane needed),
+and Antigravity callers receive it through a background `jaxflow wait <run_id>` task:
 
 ```
 [JAXFLOW] build <run_id> finished — <result> — <summary> — <report_path>
@@ -263,7 +265,7 @@ absent, untracked, effectively ignored destination; otherwise `agents-copy-colli
 
 ```
 jaxflow review --diff <builder_run_id> [--focus "<text>"] [--model <id>] [--effort <level>] \
-    [--phase <token>] [--from claude|codex] [--no-callback] \
+    [--phase <token>] [--from claude|codex|agy] [--no-callback] \
     [--since <prior_diff_review_run_id> | --full "<reason>"] [--reverify]
 ```
 
@@ -285,7 +287,7 @@ a missing or unusable build manifest refuses `unknown-run` with a hint naming th
 `--phase` defaults to the builder run's own phase (there is no filename to take a stem from, unlike
 `review --spec|--plan`). `--no-callback` suppresses the `[JAXFLOW] diff <run_id> finished — ...` line
 normally delivered on completion (`codex queue` for Codex, the native `asyncRewake` hook
-for Claude).
+for Claude, or a background `jaxflow wait <run_id>` task for Antigravity).
 
 **Terminal-verdict re-review guard.** A second `review --diff` dispatch against a branch whose most
 recent terminal diff-review verdict (`approve`/`approve-with-changes`) is still current refuses
@@ -339,7 +341,7 @@ jaxflow review --diff a1b2c3d4e5f6 --since <prior_diff_review_run_id>
 
 ```
 jaxflow pr open <branch> --sha <full-40-sha> --target <base> --title "<text>" \
-    [--body-file <path>] [--from claude|codex]
+    [--body-file <path>] [--from claude|codex|agy]
 ```
 
 Run right after a diff review passes — no separate approval from the owner to open one (opening delivers
@@ -367,7 +369,7 @@ package.json script.
 ## Cut a release (dual-branch-pr only)
 
 ```
-jaxflow release [--from claude|codex]
+jaxflow release [--from claude|codex|agy]
 ```
 
 Snapshots the current Delivery target, names `release/<date>-staging-promotion` (a numeric
@@ -549,7 +551,8 @@ prints `chain: broken at <run_id> (<reason>)` instead of the block; a cycle prin
 `chain: cycle at <run_id>`.
 
 A finished run also delivers `[JAXFLOW] <kind> <run_id> finished — ... ` to this session
-(`codex queue` for Codex, the native `asyncRewake` hook for Claude), so `status`/`result`
+(`codex queue` for Codex, the native `asyncRewake` hook for Claude, or a background
+`jaxflow wait <run_id>` task for Antigravity), so `status`/`result`
 are for checking BEFORE that line arrives, or when delivery is skipped.
 A non-zero exit means refused —
 the reason is usually a single kebab-case code on stderr (e.g. `path-outside-allowlist`), but

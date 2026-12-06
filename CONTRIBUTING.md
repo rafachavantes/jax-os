@@ -5,19 +5,26 @@ this file tells you how a change gets through review without guessing.
 
 ## Local checks
 
-CI is deliberately lean: it type-checks, runs the static repo checks (locale key
-parity, no raw hex outside the design tokens, OSS docs, the no-Next/no-server
-import guard) and builds the embedded single binary. Before opening a PR, run
-the full suite locally too — it includes integration tests that need the agent
-CLIs and a real home directory, which a clean CI runner does not have:
+CI is deliberately lean: it type-checks, runs the static repo checks
+(`src/messages.test.ts`, `src/hex-scope.test.ts`, `src/oss-copy.test.ts`,
+`src/oss-docs.test.ts`, `src/types/no-server-imports.test.ts`), formats/vets/lints
+the Go code, builds the embedded single binary, and runs `govulncheck`. Before
+opening a PR, run the full suite locally too — it includes integration tests
+that need the agent CLIs and a real home directory, which a clean CI runner does
+not have:
 
 ```bash
 pnpm exec tsc --noEmit
+pnpm exec vitest run src/messages.test.ts src/hex-scope.test.ts src/oss-copy.test.ts src/oss-docs.test.ts src/types/no-server-imports.test.ts
 pnpm test
 pnpm build:web:embed
+gofmt -l cmd internal workflow
+go vet ./...
 go test -race ./...
 go test -tags embedweb -race ./cmd/jaxos
+golangci-lint run
 CGO_ENABLED=0 go build -tags embedweb ./cmd/jaxos
+go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 ```
 
 ## Local frontend development
@@ -59,7 +66,9 @@ work on a bare branch name.
 ## CLI layout
 
 The `jaxos` binary is one Go program: `cmd/jaxos/` holds the thin command
-entry points, and the work lives in `internal/flow/` (dispatch, review, merge,
+entry points, and the work lives in `internal/httpapi/` (HTTP API routes and
+embedded SPA serving), `internal/setup/` (`jaxos setup`, `jaxos uninstall`),
+`internal/jinit/` (`jaxos init`), `internal/flow/` (dispatch, review, merge,
 ledger, worker), `internal/hook/` (harness hook translation), `internal/workflow/`
 (native session and webhook ingress), and `internal/db/` (SQLite state). It
 also responds to the `jaxflow`, `jaxflow-hook` and `jax-init` names. Run

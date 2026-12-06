@@ -25,7 +25,7 @@
 You already run agents in tmux, an agent UI, maybe Linear. Each one stops short of the question you actually have: what needs me right now?
 
 - **tmux shows panes, not decisions.** You see text scroll, not that an agent stopped and is waiting for you. Jax OS reads the sessions and the agent hooks and tells you who is working, who is waiting and who is done ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)).
-- **Each agent's UI shows one session.** Claude Code, Codex and OpenCode each know only their own run. Mission Control puts every project and every agent on one page.
+- **Each agent's UI shows one session.** Claude Code, Codex, OpenCode and Antigravity (`agy`) each know only their own run. Mission Control puts every project and every agent on one page.
 - **Linear shows tickets, not the branch doing the work.** Each project card shows the stage, branch and tmux session that implement the work; Linear itself is an optional integration.
 - **"Stopped" is not "done".** `jaxflow build` re-runs your own `--verify` command before it reports success, instead of taking the agent's word for it ([`workflow/contracts/`](workflow/contracts/)).
 - **A merge needs one explicit, logged approval.** `jaxflow merge` runs only after you say yes, and the decision is recorded in the app's own audit log ([`merge-contract.md`](workflow/contracts/merge-contract.md)).
@@ -61,6 +61,7 @@ Light theme: [Mission Control](docs/screenshots/mission-control-light.png), [Tok
 | Claude Code | yes (hooks) | no | yes |
 | Codex | yes (hooks) | no | yes |
 | OpenCode | usage meter, no hook | yes (all builder profiles) | no |
+| Antigravity (`agy`) | yes (tech lead, hooks, `jaxflow wait` completion, Gemini quota meter) | no | no |
 
 Each agent has its own switch in `/settings`. One agent is enough for the dashboard; `build` plus `review` needs OpenCode plus Claude Code or Codex.
 
@@ -69,6 +70,8 @@ Each agent has its own switch in `/settings`. One agent is enough for the dashbo
 **Message classifier (optional, off by default):** the `classifier` integration asks TypeSafe (Jev) whether an agent's last message is finished, a question, blocked or waiting, so the dashboard card shows the right state. It needs a `TYPESAFE_API` key; an OpenAI-compatible fallback endpoint (OpenRouter by default) is used only if the Jev call fails. See [`INSTALL.md`](INSTALL.md#secrets--runtime-settings).
 
 ## Quick start
+
+Jax OS compiles the web UI into a single Go binary (`-tags embedweb`) with no Node or Python runtime required at run time:
 
 ```bash
 git clone https://github.com/rafachavantes/jax-os.git
@@ -79,13 +82,15 @@ CGO_ENABLED=0 go build -tags embedweb -o ./jaxos ./cmd/jaxos
 ./jaxos setup
 ```
 
+`./jaxos setup` runs an interactive 4-step TUI with zero API-key or URL prompts, installs the systemd user service, hooks, skills and CLI shims, and finishes with a Doctor summary. To remove them later while keeping your state intact, run `jaxos uninstall` (or `jaxos uninstall --purge` to remove state too).
+
 In a second shell, run `jaxflow doctor`. On a fresh machine it exits non-zero and prints a fix hint for every missing item (service, hooks, skills, shims); [`INSTALL.md`](INSTALL.md) walks through each one. You need Linux with systemd user services, Node and pnpm as pinned in `.nvmrc` and `package.json`, Go 1.26+, tmux, git and rg.
 
 ## Core vs. integrations
 
 Everything runs locally on the same host.
 
-- **Core**, no external account: tmux, git, rg; at least one agent CLI (`claude`, `codex` or `opencode`); Files, Mission Control and the `jaxflow` CLI.
+- **Core**, no external account: tmux, git, rg; at least one agent CLI (`claude`, `codex`, `opencode` or `agy`); Files, Mission Control and the `jaxflow` CLI.
 - **Integrations**, off until you switch them on in `/settings`: Linear, ttyd, webhook, classifier, GitHub, vault.
 
 ## Documentation
