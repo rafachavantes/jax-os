@@ -472,3 +472,85 @@ func TestRunDoctorHonorsClaudeConfigDir(t *testing.T) {
 		}
 	}
 }
+
+func TestRunDoctorUpdateAdvisories(t *testing.T) {
+	e, opts := doctorFixture(t)
+	calls := []string{}
+	opts.Get = func(url string) (int, map[string]any, error) {
+		calls = append(calls, url)
+		if strings.Contains(url, "/api/updates") {
+			return 200, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"jaxos": map[string]any{
+						"id": "jaxos", "currentVersion": "0.1.0", "latestVersion": "0.2.0",
+						"status": "update_available", "updateCommand": "jaxos update",
+					},
+					"agents": []any{
+						map[string]any{
+							"id": "claude", "currentVersion": "2.1.337", "latestVersion": "2.1.339",
+							"status": "update_available", "updateCommand": "claude update",
+						},
+						map[string]any{
+							"id": "agy", "currentVersion": "1.5.25", "status": "local_only",
+						},
+					},
+				},
+			}, nil
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+	lines, code := RunDoctor(e, opts)
+	if code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	joined := strings.Join(lines, "\n")
+	if !containsLine(calls, e.APIBaseURL+"/api/updates?cached=1") {
+		t.Fatalf("doctor did not call the cached updates route: %v", calls)
+	}
+	for _, want := range []string{
+		"update:jaxos 0.1.0 -> 0.2.0 — run: jaxos update",
+		"update:claude 2.1.337 -> 2.1.339 — run: claude update",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "update:agy") {
+		t.Fatalf("local_only agent emitted an update line:\n%s", joined)
+	}
+	summary := lines[len(lines)-1]
+	if !strings.Contains(summary, "checks passed") || strings.Contains(joined, " missing") {
+		t.Fatalf("summary/regression:\n%s", joined)
+	}
+}
+
+func TestRunDoctorUpdatesColdCacheSilent(t *testing.T) {
+	e, opts := doctorFixture(t)
+	opts.Get = func(url string) (int, map[string]any, error) {
+		if strings.Contains(url, "/api/updates") {
+			return 200, map[string]any{"ok": true, "data": nil}, nil
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+	lines, code := RunDoctor(e, opts)
+	if code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "update:") || strings.Contains(joined, "version:jaxos") {
+		t.Fatalf("cold cache emitted advisories:\n%s", joined)
+	}
+	if !strings.HasSuffix(lines[len(lines)-1], "checks passed") {
+		t.Fatalf("summary = %s", lines[len(lines)-1])
+	}
+}
+
+func containsLine(values []string, needle string) bool {
+	for _, value := range values {
+		if value == needle {
+			return true
+		}
+	}
+	return false
+}

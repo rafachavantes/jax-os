@@ -179,7 +179,15 @@ func RunDoctor(e *Env, opts *DoctorOptions) ([]string, int) {
 	apiOK := apiErr == nil && apiStatus >= 200 && apiStatus < 300 && apiBody != nil && apiBody["ok"] == true
 	add("api:reachable", apiOK, true, "start jaxos (systemctl --user start jaxos)")
 
-	lines := make([]string, 0, len(checks)+2)
+	advisories := []string{}
+	if apiOK {
+		if status, body, err := get(e.APIBaseURL + "/api/updates?cached=1"); err == nil &&
+			status >= 200 && status < 300 && body != nil && body["ok"] == true {
+			advisories = updateAdvisoryLines(body)
+		}
+	}
+
+	lines := make([]string, 0, len(checks)+2+len(advisories))
 	requiredOK := true
 	passed := 0
 	for _, check := range checks {
@@ -203,11 +211,48 @@ func RunDoctor(e *Env, opts *DoctorOptions) ([]string, int) {
 	if lookup("CODEX_HOME") != "" {
 		lines = append(lines, "harness-home: custom CODEX_HOME set — doctor validates default locations only")
 	}
+	lines = append(lines, advisories...)
 	lines = append(lines, fmt.Sprintf("%d/%d checks passed", passed, len(checks)))
 	if requiredOK {
 		return lines, 0
 	}
 	return lines, 1
+}
+
+// updateAdvisoryLines renders the read-only update advisories from a cached
+// /api/updates snapshot; a cold cache (data null) yields no lines.
+func updateAdvisoryLines(body map[string]any) []string {
+	data, _ := body["data"].(map[string]any)
+	if data == nil {
+		return nil
+	}
+	lines := []string{}
+	if jaxos, ok := data["jaxos"].(map[string]any); ok {
+		status := stringField(jaxos, "status")
+		current := stringField(jaxos, "currentVersion")
+		if status == "update_available" {
+			lines = append(lines, fmt.Sprintf("update:jaxos %s -> %s — run: %s",
+				current, stringField(jaxos, "latestVersion"), stringField(jaxos, "updateCommand")))
+		} else if current != "" {
+			lines = append(lines, fmt.Sprintf("version:jaxos %s (%s)", current, status))
+		}
+	}
+	agents, _ := data["agents"].([]any)
+	for _, raw := range agents {
+		agent, ok := raw.(map[string]any)
+		if !ok || stringField(agent, "status") != "update_available" {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("update:%s %s -> %s — run: %s",
+			stringField(agent, "id"), stringField(agent, "currentVersion"),
+			stringField(agent, "latestVersion"), stringField(agent, "updateCommand")))
+	}
+	return lines
+}
+
+func stringField(m map[string]any, key string) string {
+	value, _ := m[key].(string)
+	return value
 }
 
 func doctorWrapper(name string, which func(string) string, repoRoot string, executable func() (string, error)) (bool, string) {
