@@ -782,6 +782,20 @@ func TestUpdaterPostSwapRecovery(t *testing.T) {
 			t.Fatalf("recovery = %+v", recovered)
 		}
 	})
+	t.Run("skill sync failure with --no-restart omits --force", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		f.syncErr = errors.New("sync failed")
+		result := f.updater(nil).Run(context.Background(), RunOptions{NoRestart: true})
+		if result.ExitCode != 1 || result.SkillsSync != "failed" || result.ServiceRestart != ServiceSkipped {
+			t.Fatalf("result = %+v", result)
+		}
+		if !hintContains(result.Hints, "jaxos setup --sync-skills") {
+			t.Fatalf("missing sync-skills hint: %v", result.Hints)
+		}
+		if hintContains(result.Hints, "--force") {
+			t.Fatalf("must not recommend --force when restart was skipped: %v", result.Hints)
+		}
+	})
 	t.Run("skill sync failure with unverified service omits --force", func(t *testing.T) {
 		f := newUpdaterFixture(t, "v0.2.0")
 		f.syncErr = errors.New("sync failed")

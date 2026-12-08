@@ -194,7 +194,7 @@ http_fetch() {
     if [ "${method}" = "HEAD" ]; then
         launch_curl -q -g -sS -N --suppress-connect-headers -I -D - -o /dev/null --max-redirs 0 --connect-timeout 15 --max-time 15 -A "jaxos-installer" "${url}"
     elif [ "${cap}" -gt 65536 ]; then
-        launch_curl -q -g -sS -N --suppress-connect-headers -D - --max-redirs 0 --connect-timeout 15 --max-time 120 --speed-limit 1 --speed-time 15 -A "jaxos-installer" "${url}"
+        launch_curl -q -g -sS -N --suppress-connect-headers -D - --max-redirs 0 --connect-timeout 15 --max-time 120 -A "jaxos-installer" "${url}"
     else
         launch_curl -q -g -sS -N --suppress-connect-headers -D - --max-redirs 0 --connect-timeout 15 --max-time 15 -A "jaxos-installer" "${url}"
     fi

@@ -686,7 +686,7 @@ func (u *Updater) serviceStep(ctx context.Context, targetPath string, noRestart 
 func postSwapHints(skillsOK bool, service serviceOutcome) []string {
 	var hints []string
 	if !skillsOK {
-		if service.status == ServiceRestarted || service.status == ServiceSkipped {
+		if service.status == ServiceRestarted {
 			hints = append(hints, "run `jaxos setup --sync-skills` or `jaxos update --force` to retry the skill sync")
 		} else {
 			hints = append(hints, "run `jaxos setup --sync-skills` to retry the skill sync")
