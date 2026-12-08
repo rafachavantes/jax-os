@@ -322,8 +322,8 @@ func writeCallbackPointer(e *Env, manifest map[string]any) {
 	writeCallbackFile(e, strValue(manifest, "caller_session"), runID, ".json", content, "callback pointer write")
 }
 
-func claudeCallbackHookInstalled(home string) bool {
-	raw, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+func claudeCallbackHookInstalled(configDir string) bool {
+	raw, err := os.ReadFile(filepath.Join(configDir, "settings.json"))
 	if err != nil {
 		return false
 	}
@@ -346,7 +346,8 @@ func claudeCallbackHookInstalled(home string) bool {
 			}
 			if hook["type"] == "command" && hook["asyncRewake"] == true {
 				command, _ := hook["command"].(string)
-				if strings.HasSuffix(command, "jaxflow_hook.py claude-callback") {
+				// Any wrapper form: jaxflow-hook, jaxos hook, or legacy jaxflow_hook.py.
+				if strings.HasSuffix(command, " claude-callback") {
 					return true
 				}
 			}
@@ -362,7 +363,8 @@ func warnIfClaudeCallbackHookMissing(e *Env, manifest map[string]any) {
 	if noCallbackFlag, _ := manifest["no_callback"].(bool); noCallbackFlag {
 		return
 	}
-	if !claudeCallbackHookInstalled(e.UserHome) {
+	configDir := envOr(e.LookupEnv, "CLAUDE_CONFIG_DIR", filepath.Join(e.UserHome, ".claude"))
+	if !claudeCallbackHookInstalled(configDir) {
 		e.printErr("jaxflow: no claude-callback hook installed -- run %s will not wake this session on finish; use jaxflow status/result %s\n",
 			strValue(manifest, "run_id"), strValue(manifest, "run_id"))
 	}
