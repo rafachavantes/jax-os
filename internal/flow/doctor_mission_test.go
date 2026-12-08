@@ -447,3 +447,28 @@ func TestMissionShowAndPostErrorMapping(t *testing.T) {
 		t.Fatalf("post code = %s", r.Code)
 	}
 }
+
+func TestRunDoctorHonorsClaudeConfigDir(t *testing.T) {
+	e, opts := doctorFixture(t)
+	// A profile selected through CLAUDE_CONFIG_DIR: no jax hook, no skills.
+	profile := filepath.Join(opts.Home, "profile")
+	if err := os.MkdirAll(profile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"hooks":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts.LookupEnv = func(k string) string {
+		if k == "CLAUDE_CONFIG_DIR" {
+			return profile
+		}
+		return ""
+	}
+	lines, _ := RunDoctor(e, opts)
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"hook:claude missing", "skill:claude missing"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("~/.claude checked instead of CLAUDE_CONFIG_DIR, missing %q in:\n%s", want, joined)
+		}
+	}
+}

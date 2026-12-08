@@ -59,10 +59,12 @@ func RunDoctor(e *Env, opts *DoctorOptions) ([]string, int) {
 	if home == "" {
 		home = e.UserHome
 	}
+	// Claude Code reads hooks and skills from $CLAUDE_CONFIG_DIR when set (account profiles).
+	claudeDir := envOr(lookup, "CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 	skillDirs := opts.SkillDirs
 	if skillDirs == nil {
 		skillDirs = map[string]string{
-			"claude":   filepath.Join(home, ".claude", "skills"),
+			"claude":   filepath.Join(claudeDir, "skills"),
 			"codex":    filepath.Join(home, ".codex", "skills"),
 			"opencode": filepath.Join(home, ".agents", "skills"),
 			"agy":      filepath.Join(home, ".agents", "skills"),
@@ -71,7 +73,7 @@ func RunDoctor(e *Env, opts *DoctorOptions) ([]string, int) {
 	hookFiles := opts.HookFiles
 	if hookFiles == nil {
 		hookFiles = map[string]string{
-			"claude": filepath.Join(home, ".claude", "settings.json"),
+			"claude": filepath.Join(claudeDir, "settings.json"),
 			"codex":  filepath.Join(home, ".codex", "hooks.json"),
 			"agy":    filepath.Join(home, ".gemini", "config", "hooks.json"),
 		}
