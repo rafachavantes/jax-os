@@ -1,0 +1,101 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release tag
+        run: |
+          export LC_ALL=C
+          printf '%s\n' "${GITHUB_REF_NAME}" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup pnpm
+        run: corepack enable
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build embedded SPA
+        run: pnpm build:web:embed
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+
+      - name: Go tests
+        run: |
+          go test -race ./...
+          go test -tags embedweb -race ./cmd/jaxos
+
+      - name: Build release binaries
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedweb -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" -o dist/jaxos-linux-amd64 ./cmd/jaxos
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags embedweb -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" -o dist/jaxos-linux-arm64 ./cmd/jaxos
+
+      - name: Smoke-test release binary
+        run: |
+          test "$(./dist/jaxos-linux-amd64 version)" = "jaxos ${GITHUB_REF_NAME}"
+          smoke_home=$(mktemp -d)
+          smoke_log="$smoke_home/serve.log"
+          srv_pid=""
+          trap 'if [ -n "${srv_pid:-}" ]; then kill "$srv_pid" 2>/dev/null || true; wait "$srv_pid" 2>/dev/null || true; fi; rm -rf "$smoke_home"' EXIT
+          ./dist/jaxos-linux-amd64 serve --host 127.0.0.1 --port 0 --home "$smoke_home" >"$smoke_log" 2>&1 &
+          srv_pid=$!
+          addr=""
+          for _ in $(seq 1 50); do
+            if ! kill -0 "$srv_pid" 2>/dev/null; then
+              echo "serve exited early" >&2
+              cat "$smoke_log" >&2
+              exit 1
+            fi
+            addr=$(grep -o 'addr=127\.0\.0\.1:[0-9]*' "$smoke_log" | head -n 1 | cut -d= -f2 || true)
+            if [ -n "$addr" ]; then
+              break
+            fi
+            sleep 0.1
+          done
+          if [ -z "$addr" ]; then
+            echo "serve did not report an address" >&2
+            cat "$smoke_log" >&2
+            exit 1
+          fi
+          status=$(curl -q -g -sS -o /dev/null -w '%{http_code}' "http://${addr}/")
+          test "$status" = "200"
+          body=$(curl -q -g -sS "http://${addr}/")
+          printf '%s' "$body" | grep -qi '<!doctype html>'
+          printf '%s' "$body" | grep -q '<div id="root"></div>'
+
+      - name: Generate checksums
+        run: |
+          (cd dist && sha256sum jaxos-linux-amd64 jaxos-linux-arm64 > checksums.txt)
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prerelease=""
+          case "${GITHUB_REF_NAME}" in
+            *-*) prerelease="--prerelease" ;;
+          esac
+          gh release create "${GITHUB_REF_NAME}" dist/jaxos-linux-amd64 dist/jaxos-linux-arm64 dist/checksums.txt --generate-notes $prerelease
