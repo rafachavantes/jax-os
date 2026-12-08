@@ -13,8 +13,8 @@ vi.mock("react-router", async () => {
       React.createElement("a", { href: to, ...rest }, children),
   };
 });
-const updatesHarness = vi.hoisted(() => ({ data: undefined as unknown }));
-vi.mock("@/lib/updatesQuery", () => ({ useUpdates: () => ({ data: updatesHarness.data }) }));
+const updatesHarness = vi.hoisted(() => ({ data: undefined as unknown, isError: false }));
+vi.mock("@/lib/updatesQuery", () => ({ useUpdates: () => ({ data: updatesHarness.data, isError: updatesHarness.isError }) }));
 
 import { Sidebar } from "./Sidebar";
 
@@ -68,7 +68,7 @@ describe("Sidebar brand surfaces", () => {
 });
 
 describe("update indicator (MOA-550)", () => {
-  afterEach(() => { updatesHarness.data = undefined; });
+  afterEach(() => { updatesHarness.data = undefined; updatesHarness.isError = false; });
   it("expanded renders the jaxos version in muted monospace even without updates", () => {
     updatesHarness.data = snapshot(0);
     const html = render("expanded");
@@ -108,6 +108,17 @@ describe("update indicator (MOA-550)", () => {
   it("renders dev builds as dev", () => {
     updatesHarness.data = snapshot(0, "dev");
     expect(render("expanded")).toContain(">dev<");
+  });
+  it("suppresses version label and update badge when query is in error even with cached data", () => {
+    updatesHarness.isError = true;
+    updatesHarness.data = snapshot(2, "0.1.0");
+    const expanded = render("expanded");
+    expect(expanded).not.toContain("v0.1.0");
+    expect(expanded).not.toContain("updateAvailablePill");
+    expect(expanded).not.toContain('href="/settings#updates"');
+    const collapsed = render("collapsed");
+    expect(collapsed).not.toContain('href="/settings#updates"');
+    expect(collapsed).not.toContain('aria-label="updateAvailableTitle"');
   });
 });
 

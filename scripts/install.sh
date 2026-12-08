@@ -87,7 +87,10 @@ launch_head() {
 
 url_authority() {
     rest=${1#*://}
-    printf '%s' "${rest%%/*}"
+    rest=${rest%%/*}
+    rest=${rest%%\?*}
+    rest=${rest%%#*}
+    printf '%s' "${rest}"
 }
 
 url_allowed() {
@@ -96,8 +99,7 @@ url_allowed() {
         http://*) u_scheme=http ;;
         *) return 1 ;;
     esac
-    rest=${1#*://}
-    authority=${rest%%/*}
+    authority=$(url_authority "$1")
     case "${authority}" in
         ""|*@*) return 1 ;;
     esac
@@ -114,6 +116,10 @@ url_allowed() {
     return 1
 }
 
+is_abs_url() {
+    printf '%s\n' "$1" | grep -Eq '^[A-Za-z][A-Za-z0-9+.-]*://'
+}
+
 validate_location() {
     loc=$1
     if [ -z "${loc}" ]; then
@@ -122,30 +128,44 @@ validate_location() {
     if printf '%s' "${loc}" | grep -Eq '[[:space:][:cntrl:]]'; then
         fail "redirect-invalid"
     fi
+    if is_abs_url "${loc}"; then
+        return 0
+    fi
     case "${loc}" in
-        *://*|//*|/*) ;;
-        *)
-            case "/${loc}/" in
-                *"/../"*) fail "redirect-invalid" ;;
-            esac
-            ;;
+        //*|/*) return 0 ;;
+    esac
+    rel_path=${loc%%#*}
+    rel_path=${rel_path%%\?*}
+    first_seg=${rel_path%%/*}
+    case "${first_seg}" in
+        *:*) fail "redirect-invalid" ;;
+    esac
+    case "/${rel_path}/" in
+        *"/../"*) fail "redirect-invalid" ;;
     esac
 }
 
 resolve_location() {
     cur=$1
     loc=$2
-    case "${loc}" in
-        *://*) resolved=${loc} ;;
-        //*) resolved="${cur%%://*}://${loc#//}" ;;
-        /*) resolved="${cur%%://*}://$(url_authority "${cur}")${loc}" ;;
-        *)
-            base=${cur%%\?*}
-            base=${base%%#*}
-            dir=${base%/*}
-            resolved="${dir}/${loc}"
-            ;;
-    esac
+    if is_abs_url "${loc}"; then
+        resolved=${loc}
+    else
+        case "${loc}" in
+            //*) resolved="${cur%%://*}://${loc#//}" ;;
+            /*) resolved="${cur%%://*}://$(url_authority "${cur}")${loc}" ;;
+            *)
+                base=${cur%%#*}
+                base=${base%%\?*}
+                rest=${base#*://}
+                case "${rest}" in
+                    */*) dir=${base%/*} ;;
+                    *) dir=${base} ;;
+                esac
+                resolved="${dir}/${loc}"
+                ;;
+        esac
+    fi
     printf '%s' "${resolved}"
 }
 
@@ -172,11 +192,11 @@ http_fetch() {
     fi
     mkfifo "${fifo}"
     if [ "${method}" = "HEAD" ]; then
-        launch_curl -q -g -sS -N --suppress-connect-headers -I --max-redirs 0 --connect-timeout 15 --max-time 15 -A "jaxos-installer" "${url}"
+        launch_curl -q -g -sS -N --suppress-connect-headers -I -D - -o /dev/null --max-redirs 0 --connect-timeout 15 --max-time 15 -A "jaxos-installer" "${url}"
     elif [ "${cap}" -gt 65536 ]; then
-        launch_curl -q -g -sS -N --suppress-connect-headers -i --max-redirs 0 --connect-timeout 15 --max-time 120 -A "jaxos-installer" "${url}"
+        launch_curl -q -g -sS -N --suppress-connect-headers -D - --max-redirs 0 --connect-timeout 15 --max-time 120 --speed-limit 1 --speed-time 15 -A "jaxos-installer" "${url}"
     else
-        launch_curl -q -g -sS -N --suppress-connect-headers -i --max-redirs 0 --connect-timeout 15 --max-time 15 -A "jaxos-installer" "${url}"
+        launch_curl -q -g -sS -N --suppress-connect-headers -D - --max-redirs 0 --connect-timeout 15 --max-time 15 -A "jaxos-installer" "${url}"
     fi
     exec 8<"${fifo}"
     launch_head 65537 "${chunk}"
@@ -194,9 +214,12 @@ http_fetch() {
     chunk_size=$(wc -c <"${chunk}")
     if [ "${chunk_size}" -eq 0 ]; then
         exec 8<&-
-        kill "${curl_pid}" 2>/dev/null || true
-        wait "${curl_pid}" 2>/dev/null || true
+        curl_rc=0
+        wait "${curl_pid}" || curl_rc=$?
         curl_pid=""
+        if [ "${curl_rc}" -eq 100 ]; then
+            fail "response-too-large"
+        fi
         fail "transport-failure"
     fi
 
@@ -262,9 +285,12 @@ http_fetch() {
                         fail "response-too-large"
                     fi
                     exec 8<&-
-                    kill "${curl_pid}" 2>/dev/null || true
-                    wait "${curl_pid}" 2>/dev/null || true
+                    curl_rc=0
+                    wait "${curl_pid}" || curl_rc=$?
                     curl_pid=""
+                    if [ "${curl_rc}" -eq 100 ]; then
+                        fail "response-too-large"
+                    fi
                     fail "transport-failure"
                     ;;
                 *)
@@ -362,6 +388,22 @@ http_fetch() {
     fi
 }
 
+try_extract_tag() {
+    clean=$(strip_url_suffix "$1")
+    case "${clean}" in
+        "${release_base}/tag/"*)
+            tag=${clean#"${release_base}/tag/"}
+            case "${tag}" in
+                ""|*/*) fail "invalid-release-url" ;;
+            esac
+            printf '%s\n' "${tag}" | grep -Eq "${release_tag_re}" || fail "invalid-release-url"
+            resolved_tag=${tag}
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 resolve_tag() {
     hops=0
     current="${release_base}/latest"
@@ -376,22 +418,13 @@ resolve_tag() {
                 fi
                 validate_location "${http_location}"
                 current=$(resolve_location "${current}" "${http_location}")
+                url_allowed "${current}" || fail "redirect-blocked"
+                if try_extract_tag "${current}"; then
+                    return 0
+                fi
                 ;;
             200)
-                clean=$(strip_url_suffix "${current}")
-                case "${clean}" in
-                    "${release_base}/tag/"*)
-                        tag=${clean#"${release_base}/tag/"}
-                        ;;
-                    *)
-                        fail "invalid-release-url"
-                        ;;
-                esac
-                case "${tag}" in
-                    ""|*/*) fail "invalid-release-url" ;;
-                esac
-                printf '%s\n' "${tag}" | grep -Eq "${release_tag_re}" || fail "invalid-release-url"
-                resolved_tag=${tag}
+                try_extract_tag "${current}" || fail "invalid-release-url"
                 return 0
                 ;;
             *)
@@ -437,8 +470,9 @@ semver_compare() {
     LC_ALL=C awk -v a="$1" -v b="$2" '
         function cmp_num(x, y) {
             if (length(x) != length(y)) return length(x) < length(y) ? -1 : 1
-            if (x == y) return 0
-            return x < y ? -1 : 1
+            if (("x" x) < ("x" y)) return -1
+            if (("x" x) > ("x" y)) return 1
+            return 0
         }
         function cmp_pre(x, y,   nx, ny, ax, ay, i, xn, yn, c) {
             if (x == "" && y == "") return 0
@@ -452,7 +486,7 @@ semver_compare() {
                 if (xn && yn) { c = cmp_num(ax[i], ay[i]); if (c != 0) return c }
                 else if (xn) return -1
                 else if (yn) return 1
-                else if (ax[i] != ay[i]) return ax[i] < ay[i] ? -1 : 1
+                else if (("x" ax[i]) != ("x" ay[i])) return ("x" ax[i]) < ("x" ay[i]) ? -1 : 1
             }
             if (nx < ny) return -1
             if (nx > ny) return 1

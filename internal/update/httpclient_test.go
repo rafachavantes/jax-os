@@ -235,6 +235,96 @@ func TestDoSafeStreamResponseTooLarge(t *testing.T) {
 	}
 }
 
+func TestDoSafeStreamRejectsNon200BeforeWriting(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "error-body")
+	}))
+	defer srv.Close()
+	client := NewSafeHTTPClient(2*time.Second, policyWith(false, "127.0.0.1"), nil)
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	var sink strings.Builder
+	n, serr := DoSafeStream(client, req, 1024, &sink)
+	if serr == nil || serr.Code != "http-status" || serr.HTTPStatus != http.StatusInternalServerError {
+		t.Fatalf("serr = %#v", serr)
+	}
+	if n != 0 || sink.Len() != 0 {
+		t.Fatalf("non-200 wrote %d bytes (%q) to dst", n, sink.String())
+	}
+}
+
+type boundaryErrBody struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (b *boundaryErrBody) Read(p []byte) (int, error) {
+	if b.pos < len(b.data) {
+		n := copy(p, b.data[b.pos:])
+		b.pos += n
+		return n, nil
+	}
+	return 0, b.err
+}
+
+func (b *boundaryErrBody) Close() error { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDoSafeStreamExactCapBoundary(t *testing.T) {
+	t.Run("exact cap with EOF succeeds", func(t *testing.T) {
+		payload := "exact-16-bytes!!"
+		rt := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       &boundaryErrBody{data: []byte(payload), err: io.EOF},
+			}, nil
+		})
+		client := NewSafeHTTPClient(2*time.Second, policyWith(false, "127.0.0.1"), rt)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://127.0.0.1/bin", nil)
+		var sink strings.Builder
+		n, serr := DoSafeStream(client, req, int64(len(payload)), &sink)
+		if serr != nil || n != len(payload) || sink.String() != payload {
+			t.Fatalf("n = %d, serr = %#v, sink = %q", n, serr, sink.String())
+		}
+	})
+	t.Run("exact cap with non-EOF error fails", func(t *testing.T) {
+		payload := "exact-16-bytes!!"
+		rt := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       &boundaryErrBody{data: []byte(payload), err: io.ErrUnexpectedEOF},
+			}, nil
+		})
+		client := NewSafeHTTPClient(2*time.Second, policyWith(false, "127.0.0.1"), rt)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://127.0.0.1/bin", nil)
+		var sink strings.Builder
+		n, serr := DoSafeStream(client, req, int64(len(payload)), &sink)
+		if serr == nil || serr.Code != "request-failed" || n != len(payload) {
+			t.Fatalf("n = %d, serr = %#v", n, serr)
+		}
+	})
+	t.Run("exact cap with deadline exceeded classifies timeout", func(t *testing.T) {
+		payload := "exact-16-bytes!!"
+		rt := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       &boundaryErrBody{data: []byte(payload), err: context.DeadlineExceeded},
+			}, nil
+		})
+		client := NewSafeHTTPClient(2*time.Second, policyWith(false, "127.0.0.1"), rt)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://127.0.0.1/bin", nil)
+		var sink strings.Builder
+		_, serr := DoSafeStream(client, req, int64(len(payload)), &sink)
+		if serr == nil || serr.Code != "network-timeout" {
+			t.Fatalf("serr = %#v", serr)
+		}
+	})
+}
+
 func TestDoSafetPostRedirectTransferFailure(t *testing.T) {
 	dest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", "500")

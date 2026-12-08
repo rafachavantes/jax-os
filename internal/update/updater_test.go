@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +49,7 @@ type updaterFixture struct {
 	statRunningPath string
 	metaClient      *http.Client
 	downloadClient  *http.Client
+	downloadHandler http.HandlerFunc
 }
 
 func newUpdaterFixture(t *testing.T, tag string) *updaterFixture {
@@ -100,7 +103,12 @@ func (f *updaterFixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "/download/jaxos-linux-amd64":
 		f.mu.Lock()
 		f.downloads++
+		custom := f.downloadHandler
 		f.mu.Unlock()
+		if custom != nil {
+			custom(w, r)
+			return
+		}
 		_, _ = w.Write(f.binary)
 	default:
 		http.NotFound(w, r)
@@ -217,6 +225,71 @@ func TestUpdaterHappyPath(t *testing.T) {
 	}
 }
 
+func assertNoUpdateTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".jaxos-update-") {
+			t.Fatalf("temp file left behind: %s", entry.Name())
+		}
+	}
+}
+
+func exitErrorForCode(t *testing.T, code int) error {
+	t.Helper()
+	err := exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
+	if err == nil {
+		t.Fatalf("expected non-zero exit %d", code)
+	}
+	return err
+}
+
+func TestUpdaterDownloadStreamGuards(t *testing.T) {
+	t.Run("non-200 download with matching checksum refuses swap", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		f.downloadHandler = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write(f.binary)
+		}
+		result := f.updater(nil).Run(context.Background(), RunOptions{})
+		if result.ExitCode != 1 || result.Code != "http-status" {
+			t.Fatalf("result = %+v", result)
+		}
+		if got := f.targetBytes(t); got != "OLD-BINARY" {
+			t.Fatalf("binary swapped despite non-200: %q", got)
+		}
+		assertNoUpdateTempFiles(t, f.dir)
+	})
+	t.Run("exact-cap non-EOF boundary error with matching checksum refuses swap", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		f.downloadHandler = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(f.binary)+10))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(f.binary)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}
+		u := f.updater(nil)
+		u.maxDownloadBytes = int64(len(f.binary))
+		result := u.Run(context.Background(), RunOptions{})
+		if result.ExitCode != 1 || result.Code != "request-failed" {
+			t.Fatalf("result = %+v", result)
+		}
+		if got := f.targetBytes(t); got != "OLD-BINARY" {
+			t.Fatalf("binary swapped despite boundary error: %q", got)
+		}
+		assertNoUpdateTempFiles(t, f.dir)
+	})
+}
+
 func TestUpdaterChecksumMismatch(t *testing.T) {
 	f := newUpdaterFixture(t, "v0.2.0")
 	f.checksum = strings.Repeat("0", 64)
@@ -227,15 +300,7 @@ func TestUpdaterChecksumMismatch(t *testing.T) {
 	if got := f.targetBytes(t); got != "OLD-BINARY" {
 		t.Fatalf("binary touched: %q", got)
 	}
-	entries, err := os.ReadDir(f.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".jaxos-update-") {
-			t.Fatalf("temp file left behind: %s", entry.Name())
-		}
-	}
+	assertNoUpdateTempFiles(t, f.dir)
 }
 
 func TestUpdaterDevBuild(t *testing.T) {
@@ -545,13 +610,64 @@ func TestUpdaterServiceStates(t *testing.T) {
 		t.Run("inactive "+state, func(t *testing.T) {
 			f := newUpdaterFixture(t, "v0.2.0")
 			f.isActiveOut = state + "\n"
-			f.isActiveErr = errors.New("exit status 3")
+			f.isActiveErr = exitErrorForCode(t, 3)
 			result := f.updater(nil).Run(context.Background(), RunOptions{})
 			if result.ExitCode != 0 || result.ServiceRestart != ServiceSkipped {
 				t.Fatalf("result = %+v", result)
 			}
 		})
 	}
+	t.Run("is-active timeout with inactive stdout is unverified", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		script := filepath.Join(t.TempDir(), "slow-systemctl.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'inactive\\n'\nexec sleep 10\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		result := f.updater(func(o *UpdaterOptions) {
+			o.RunCmd = func(ctx context.Context, _ time.Duration, name string, args ...string) (string, error) {
+				if name == "systemctl" && strings.Contains(strings.Join(args, " "), "is-active") {
+					return defaultRunCmd(ctx, 100*time.Millisecond, script)
+				}
+				return f.runCmd(ctx, 5*time.Second, name, args...)
+			}
+		}).Run(context.Background(), RunOptions{})
+		if result.ExitCode != 1 || result.ServiceRestart != ServiceUnverified {
+			t.Fatalf("result = %+v", result)
+		}
+		if f.callCount("systemctl --user restart") != 0 {
+			t.Fatalf("restarted after timed-out is-active")
+		}
+	})
+	t.Run("is-active killed by signal with inactive stdout is unverified", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		script := filepath.Join(t.TempDir(), "signaled-systemctl.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'inactive\\n'\nkill -TERM $$\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		result := f.updater(func(o *UpdaterOptions) {
+			o.RunCmd = func(ctx context.Context, _ time.Duration, name string, args ...string) (string, error) {
+				if name == "systemctl" && strings.Contains(strings.Join(args, " "), "is-active") {
+					return defaultRunCmd(ctx, 2*time.Second, script)
+				}
+				return f.runCmd(ctx, 5*time.Second, name, args...)
+			}
+		}).Run(context.Background(), RunOptions{})
+		if result.ExitCode != 1 || result.ServiceRestart != ServiceUnverified {
+			t.Fatalf("result = %+v", result)
+		}
+		if f.callCount("systemctl --user restart") != 0 {
+			t.Fatalf("restarted after signaled is-active")
+		}
+	})
+	t.Run("is-active deadline wrapping exit error with inactive stdout is unverified", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		f.isActiveOut = "inactive\n"
+		f.isActiveErr = fmt.Errorf("%w: %w", context.DeadlineExceeded, exitErrorForCode(t, 3))
+		result := f.updater(nil).Run(context.Background(), RunOptions{})
+		if result.ExitCode != 1 || result.ServiceRestart != ServiceUnverified {
+			t.Fatalf("result = %+v", result)
+		}
+	})
 	t.Run("systemctl missing", func(t *testing.T) {
 		f := newUpdaterFixture(t, "v0.2.0")
 		result := f.updater(func(o *UpdaterOptions) {
@@ -601,6 +717,13 @@ func TestUpdaterServiceStates(t *testing.T) {
 		if f.callCount("systemctl --user restart") != 0 {
 			t.Fatalf("restarted despite mismatch")
 		}
+		if hintContains(result.Hints, "jaxos update") || hintContains(result.Hints, "--force") {
+			t.Fatalf("mismatch hint must not recommend rerunning jaxos update or --force: %v", result.Hints)
+		}
+		if !hintContains(result.Hints, "jaxos setup") ||
+			!hintContains(result.Hints, "systemctl --user show -p ExecStart --value jaxos.service") {
+			t.Fatalf("mismatch hint missing setup/ExecStart guidance: %v", result.Hints)
+		}
 	})
 	t.Run("unparseable exec start", func(t *testing.T) {
 		f := newUpdaterFixture(t, "v0.2.0")
@@ -646,7 +769,8 @@ func TestUpdaterPostSwapRecovery(t *testing.T) {
 		if result.ExitCode != 1 || result.SkillsSync != "failed" || result.Status != ResultUpdated {
 			t.Fatalf("result = %+v", result)
 		}
-		if !hintContains(result.Hints, "jaxos setup --sync-skills") {
+		if !hintContains(result.Hints, "jaxos setup --sync-skills") ||
+			!hintContains(result.Hints, "jaxos update --force") {
 			t.Fatalf("hints = %v", result.Hints)
 		}
 		if f.targetBytes(t) != string(f.binary) {
@@ -658,6 +782,41 @@ func TestUpdaterPostSwapRecovery(t *testing.T) {
 			t.Fatalf("recovery = %+v", recovered)
 		}
 	})
+	t.Run("skill sync failure with unverified service omits --force", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		f.syncErr = errors.New("sync failed")
+		f.isActiveOut = "activating\n"
+		result := f.updater(nil).Run(context.Background(), RunOptions{})
+		if result.ExitCode != 1 || result.SkillsSync != "failed" || result.ServiceRestart != ServiceUnverified {
+			t.Fatalf("result = %+v", result)
+		}
+		if !hintContains(result.Hints, "jaxos setup --sync-skills") {
+			t.Fatalf("missing sync-skills hint: %v", result.Hints)
+		}
+		if hintContains(result.Hints, "--force") {
+			t.Fatalf("must not recommend --force when service is unverified: %v", result.Hints)
+		}
+	})
+	t.Run("skill sync failure with mismatch omits --force and rerun update", func(t *testing.T) {
+		f := newUpdaterFixture(t, "v0.2.0")
+		f.syncErr = errors.New("sync failed")
+		other := filepath.Join(f.dir, "other-jaxos")
+		if err := os.WriteFile(other, []byte("other"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.execStartPath = other
+		result := f.updater(nil).Run(context.Background(), RunOptions{})
+		if result.ExitCode != 1 || result.SkillsSync != "failed" || result.ServiceRestart != ServiceMismatch {
+			t.Fatalf("result = %+v", result)
+		}
+		if !hintContains(result.Hints, "jaxos setup --sync-skills") ||
+			!hintContains(result.Hints, "systemctl --user show -p ExecStart --value jaxos.service") {
+			t.Fatalf("hints = %v", result.Hints)
+		}
+		if hintContains(result.Hints, "--force") || hintContains(result.Hints, "jaxos update") {
+			t.Fatalf("must not recommend --force or jaxos update on mismatch: %v", result.Hints)
+		}
+	})
 	t.Run("restart failure then force skips restart", func(t *testing.T) {
 		f := newUpdaterFixture(t, "v0.2.0")
 		f.restartErr = errors.New("restart failed")
@@ -667,7 +826,7 @@ func TestUpdaterPostSwapRecovery(t *testing.T) {
 		}
 		f.restartErr = nil
 		f.isActiveOut = "failed\n"
-		f.isActiveErr = errors.New("exit status 3")
+		f.isActiveErr = exitErrorForCode(t, 3)
 		f.probeVersion = "v0.2.0"
 		recovered := f.updater(nil).Run(context.Background(), RunOptions{Force: true})
 		if recovered.ExitCode != 0 || recovered.ServiceRestart != ServiceSkipped {

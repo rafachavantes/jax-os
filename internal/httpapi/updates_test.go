@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -284,5 +288,60 @@ func TestUpdatesSettingsUnreadable(t *testing.T) {
 	_, envelope := serveUpdatesRequest(t, handler, http.MethodGet, "/api/updates")
 	if envelope.OK || envelope.Error != "settings-unreadable" {
 		t.Fatalf("envelope = %+v", envelope)
+	}
+}
+
+func TestUpdatesVersionProbeWaitDelayDoesNotHangFlight(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "grandchild.pid")
+	wrapper := filepath.Join(dir, "claude-wrapper.sh")
+	script := "#!/bin/sh\nsleep 30 &\nprintf '%s\\n' \"$!\" > '" + pidFile + "'\nexec sleep 30\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+
+	f := newUpdatesFixture(t)
+	f.settings.Integrations.Agents.Claude = true
+	f.tools["claude"] = wrapper
+	opts := f.checkerOptions()
+	opts.RunVersion = runVersionProbe
+	opts.ProbeTimeout = 200 * time.Millisecond
+	opts.FlightTimeout = 2 * time.Second
+	server := New(Options{
+		JaxosHome:     t.TempDir(),
+		UserHome:      t.TempDir(),
+		UpdateChecker: update.NewChecker(opts),
+	})
+	handler := server.Handler()
+
+	start := time.Now()
+	rec, envelope := serveUpdatesRequest(t, handler, http.MethodGet, "/api/updates")
+	elapsed := time.Since(start)
+	if rec.Code != http.StatusOK || !envelope.OK {
+		t.Fatalf("status = %d, envelope = %+v", rec.Code, envelope)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("version probe hung shared flight for %v", elapsed)
+	}
+	var snapshot update.UpdateSnapshot
+	if err := json.Unmarshal(envelope.Data, &snapshot); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if len(snapshot.Agents) != 1 || snapshot.Agents[0].Status != update.StatusUnavailable ||
+		snapshot.Agents[0].Error == nil || *snapshot.Agents[0].Error != "version-probe-failed" {
+		t.Fatalf("agents = %+v", snapshot.Agents)
+	}
+	// Verify the grandchild actually spawned and held stdout/stderr open.
+	if raw, err := os.ReadFile(pidFile); err != nil || strings.TrimSpace(string(raw)) == "" {
+		t.Fatalf("grandchild pid not recorded: %q, %v", raw, err)
 	}
 }

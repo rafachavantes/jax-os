@@ -79,7 +79,8 @@ type RunOptions struct {
 
 // Updater performs the self-update sequence.
 type Updater struct {
-	opts UpdaterOptions
+	opts             UpdaterOptions
+	maxDownloadBytes int64
 }
 
 // NewUpdater applies production defaults for nil dependencies.
@@ -120,7 +121,7 @@ func NewUpdater(opts UpdaterOptions) *Updater {
 	if opts.RunCmd == nil {
 		opts.RunCmd = defaultRunCmd
 	}
-	return &Updater{opts: opts}
+	return &Updater{opts: opts, maxDownloadBytes: 128 << 20}
 }
 
 type releaseAsset struct {
@@ -501,7 +502,15 @@ func defaultSyncSkills(ctx context.Context, targetPath, jaxosHome string) error 
 func defaultRunCmd(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := exec.CommandContext(runCtx, name, args...).Output()
+	cmd := exec.CommandContext(runCtx, name, args...)
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
+	if runCtx.Err() != nil {
+		if err != nil {
+			return string(out), fmt.Errorf("%w: %w", runCtx.Err(), err)
+		}
+		return string(out), runCtx.Err()
+	}
 	return string(out), err
 }
 
@@ -564,7 +573,7 @@ func (u *Updater) downloadAndInstall(ctx context.Context, targetPath string, met
 		return "", &fail
 	}
 	downloadReq.Header.Set("User-Agent", u.userAgent())
-	if _, serr := DoSafeStream(u.opts.DownloadClient, downloadReq, 128<<20, io.MultiWriter(tmp, hasher)); serr != nil {
+	if _, serr := DoSafeStream(u.opts.DownloadClient, downloadReq, u.maxDownloadBytes, io.MultiWriter(tmp, hasher)); serr != nil {
 		fail := refusal(serr.Code)
 		return "", &fail
 	}
@@ -610,7 +619,6 @@ func (u *Updater) install(ctx context.Context, targetPath string, opts RunOption
 		result.SkillsSync = "synced"
 	} else {
 		result.SkillsSync = "failed"
-		result.Hints = append(result.Hints, "run `jaxos setup --sync-skills` to retry the skill sync; while jaxos.service is active, `jaxos update --force` reinstalls and retries")
 	}
 
 	service := u.serviceStep(ctx, targetPath, opts.NoRestart)
@@ -618,7 +626,7 @@ func (u *Updater) install(ctx context.Context, targetPath string, opts RunOption
 	if service.execPath != "" {
 		result.ServiceExecPath = service.execPath
 	}
-	result.Hints = append(result.Hints, service.hints...)
+	result.Hints = append(result.Hints, postSwapHints(skillsOK, service)...)
 
 	result.Status = wantedStatus
 	if !skillsOK || !service.ok {
@@ -628,10 +636,10 @@ func (u *Updater) install(ctx context.Context, targetPath string, opts RunOption
 }
 
 type serviceOutcome struct {
-	status   string
-	execPath string
-	hints    []string
-	ok       bool
+	status     string
+	execPath   string
+	targetPath string
+	ok         bool
 }
 
 func (u *Updater) serviceStep(ctx context.Context, targetPath string, noRestart bool) serviceOutcome {
@@ -644,45 +652,69 @@ func (u *Updater) serviceStep(ctx context.Context, targetPath string, noRestart 
 	case err == nil && state == "active":
 	case errors.Is(err, exec.ErrNotFound):
 		return serviceOutcome{status: ServiceSkipped, ok: true}
-	case err != nil && inactiveState(state):
+	case isConfirmedInactiveExit(err, state):
 		return serviceOutcome{status: ServiceSkipped, ok: true}
 	default:
-		return unverifiedOutcome()
+		return serviceOutcome{status: ServiceUnverified}
 	}
 
 	execOut, err := u.opts.RunCmd(ctx, 5*time.Second, "systemctl", "--user", "show", "-p", "ExecStart", "--value", "jaxos.service")
 	if err != nil {
-		return unverifiedOutcome()
+		return serviceOutcome{status: ServiceUnverified}
 	}
 	resolvedExec, ok := parseExecStartPath(execOut)
 	if !ok {
-		return unverifiedOutcome()
+		return serviceOutcome{status: ServiceUnverified}
 	}
 	targetResolved, err := filepath.EvalSymlinks(targetPath)
 	if err != nil {
-		return unverifiedOutcome()
+		return serviceOutcome{status: ServiceUnverified}
 	}
 	if resolvedExec != targetResolved {
 		return serviceOutcome{
-			status:   ServiceMismatch,
-			execPath: resolvedExec,
-			hints:    []string{"jaxos.service runs a different binary than the one updated; point the unit at " + targetResolved + " and re-run `jaxos update`"},
+			status:     ServiceMismatch,
+			execPath:   resolvedExec,
+			targetPath: targetResolved,
 		}
 	}
 	if _, err := u.opts.RunCmd(ctx, 15*time.Second, "systemctl", "--user", "restart", "jaxos.service"); err != nil {
-		return serviceOutcome{
-			status: ServiceFailed,
-			hints:  []string{"run `systemctl --user restart jaxos.service && systemctl --user status jaxos.service`"},
-		}
+		return serviceOutcome{status: ServiceFailed}
 	}
 	return serviceOutcome{status: ServiceRestarted, ok: true}
 }
 
-func unverifiedOutcome() serviceOutcome {
-	return serviceOutcome{
-		status: ServiceUnverified,
-		hints:  []string{"inspect and confirm the loaded executable path first: `systemctl --user show -p ExecStart --value jaxos.service && systemctl --user status jaxos.service`"},
+func postSwapHints(skillsOK bool, service serviceOutcome) []string {
+	var hints []string
+	if !skillsOK {
+		if service.status == ServiceRestarted || service.status == ServiceSkipped {
+			hints = append(hints, "run `jaxos setup --sync-skills` or `jaxos update --force` to retry the skill sync")
+		} else {
+			hints = append(hints, "run `jaxos setup --sync-skills` to retry the skill sync")
+		}
 	}
+	switch service.status {
+	case ServiceMismatch:
+		hints = append(hints, "jaxos.service runs a different binary than the one updated; update the service unit for "+service.targetPath+" with `jaxos setup` and verify the loaded executable (`systemctl --user show -p ExecStart --value jaxos.service`) before restarting `jaxos.service`")
+	case ServiceUnverified:
+		hints = append(hints, "inspect and confirm the loaded executable path first: `systemctl --user show -p ExecStart --value jaxos.service && systemctl --user status jaxos.service`")
+	case ServiceFailed:
+		hints = append(hints, "run `systemctl --user restart jaxos.service && systemctl --user status jaxos.service`")
+	}
+	return hints
+}
+
+func isConfirmedInactiveExit(err error, state string) bool {
+	if err == nil || !inactiveState(state) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ProcessState == nil {
+		return false
+	}
+	return exitErr.Exited() && exitErr.ExitCode() != 0
 }
 
 func inactiveState(state string) bool {

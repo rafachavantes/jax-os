@@ -100,7 +100,9 @@ func NewChecker(opts CheckerOptions) *Checker {
 	}
 	if opts.RunVersion == nil {
 		opts.RunVersion = func(ctx context.Context, path string) (string, error) {
-			out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
+			cmd := exec.CommandContext(ctx, path, "--version")
+			cmd.WaitDelay = 500 * time.Millisecond
+			out, err := cmd.CombinedOutput()
 			return string(out), err
 		}
 	}

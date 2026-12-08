@@ -154,6 +154,14 @@ describe("UpdatesSection", () => {
     expect(mounted.dom.container.textContent).toContain("unavailableError");
   });
 
+  it("renders SourceWarning when GET returns ok:true with a null snapshot", async () => {
+    const nullSnapshot = vi.fn(async () => jsonResponse({ ok: true, data: null }));
+    const { dom } = await mountSection(nullSnapshot);
+    expect(dom.container.textContent).toContain("unavailableError");
+    expect(dom.container.textContent).not.toContain("columnApp");
+    expect(dom.findAll((el) => el.className.includes("border-warning")).length).toBe(1);
+  });
+
   it("toggling an agent off refreshes the Sidebar badge and the UpdatesSection rows", async () => {
     let claudeEnabled = true;
     const fetchMock = vi.fn(async (url: string, opts?: { method?: string }) => {

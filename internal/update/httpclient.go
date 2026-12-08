@@ -162,15 +162,32 @@ func DoSafeStream(client *http.Client, req *http.Request, maxBytes int64, dst io
 		return 0, ClassifyNetError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return 0, &SafeError{Code: "http-status", HTTPStatus: resp.StatusCode}
+	}
 	written, err := io.Copy(dst, io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
 		return int(written), classifyNetError(err, "download-failed")
 	}
 	var probe [1]byte
-	if n, _ := resp.Body.Read(probe[:]); n > 0 {
+	var n int
+	var readErr error
+	for range 16 {
+		n, readErr = resp.Body.Read(probe[:])
+		if n > 0 || readErr != nil {
+			break
+		}
+	}
+	if n > 0 {
 		return int(written), &SafeError{Code: "response-too-large"}
 	}
-	return int(written), nil
+	if errors.Is(readErr, io.EOF) {
+		return int(written), nil
+	}
+	if readErr != nil {
+		return int(written), ClassifyNetError(readErr)
+	}
+	return int(written), &SafeError{Code: "download-failed"}
 }
 
 // ClassifyNetError reduces any transport error to a fixed code.

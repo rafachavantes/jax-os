@@ -182,12 +182,7 @@ func New(opts Options) *Server {
 				pathEnv, _ := opts.LookupEnv("PATH")
 				return setup.ResolveTool(name, pathEnv, opts.UserHome)
 			},
-			RunVersion: func(ctx context.Context, path string) (string, error) {
-				probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-				defer cancel()
-				out, err := exec.CommandContext(probeCtx, path, "--version").CombinedOutput()
-				return string(out), err
-			},
+			RunVersion:   runVersionProbe,
 			GitHubClient: update.NewSafeHTTPClient(4*time.Second, update.Policy(true, update.GitHubMetaHosts), nil),
 			NPMClient:    update.NewSafeHTTPClient(4*time.Second, update.Policy(true, update.NPMHosts), nil),
 		})
@@ -304,4 +299,13 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) webhookEnabled() bool {
 	settings, err := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
 	return err == nil && settings.Integrations.Webhook
+}
+
+func runVersionProbe(ctx context.Context, path string) (string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, path, "--version")
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }

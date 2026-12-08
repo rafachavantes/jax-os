@@ -51,8 +51,8 @@ export function UpdatesSection() {
   const [copied, setCopied] = useState<string | null>(null);
 
   const result = updates.data;
-  const snapshot: UpdateSnapshot | null = result?.ok ? result.data : null;
-  const unavailable = updates.isError || (result !== undefined && !result.ok);
+  const snapshot: UpdateSnapshot | null = result?.ok ? (result.data ?? null) : null;
+  const unavailable = updates.isError || (result !== undefined && snapshot === null);
   const dataUpdatedAt = updates.dataUpdatedAt;
 
   useEffect(() => {

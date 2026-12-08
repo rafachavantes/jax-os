@@ -535,7 +535,7 @@ func TestInstallByteCaps(t *testing.T) {
 			t.Fatalf("exit = %d, stderr = %s", code, stderr)
 		}
 	})
-	t.Run("unterminated headers over 64KiB", func(t *testing.T) {
+	t.Run("unterminated multi-line headers over 64KiB", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
@@ -546,17 +546,44 @@ func TestInstallByteCaps(t *testing.T) {
 			}
 			defer conn.Close()
 			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\n")
-			_, _ = buf.WriteString("X-Long: " + strings.Repeat("a", 70000) + "\r\n")
+			line := "X-Long: " + strings.Repeat("a", 1000) + "\r\n"
+			for i := 0; i < 70; i++ {
+				_, _ = buf.WriteString(line)
+			}
 			_ = buf.Flush()
 			<-release
 		})
 		start := time.Now()
-		_, stderr, code := f.runScript(t, nil, 25*time.Second)
+		_, stderr, code := f.runScript(t, nil, 15*time.Second)
 		if code == 0 || !strings.Contains(stderr, "response-too-large") {
 			t.Fatalf("exit = %d, stderr = %s", code, stderr)
 		}
-		if time.Since(start) > 20*time.Second {
-			t.Fatalf("unterminated header abort was slow")
+		if elapsed := time.Since(start); elapsed >= 5*time.Second {
+			t.Fatalf("unterminated multi-line header abort was slow: %v", elapsed)
+		}
+	})
+	t.Run("unterminated single header line over 100KiB", func(t *testing.T) {
+		f := newInstallFixture(t, "v0.2.0")
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		f.route("GET", "/download/v0.2.0/checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
+			conn, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\n")
+			_, _ = buf.WriteString("X-Long: " + strings.Repeat("a", 105000))
+			_ = buf.Flush()
+			<-release
+		})
+		start := time.Now()
+		_, stderr, code := f.runScript(t, nil, 15*time.Second)
+		if code == 0 || !strings.Contains(stderr, "response-too-large") {
+			t.Fatalf("exit = %d, stderr = %s", code, stderr)
+		}
+		if elapsed := time.Since(start); elapsed >= 5*time.Second {
+			t.Fatalf("unterminated single header abort was slow: %v", elapsed)
 		}
 	})
 	t.Run("large binary with NULs installs", func(t *testing.T) {
@@ -705,6 +732,58 @@ func TestInstallRelativeRedirects(t *testing.T) {
 			t.Fatalf("exit = %d, stderr = %s", code, stderr)
 		}
 	})
+	t.Run("root relative with scheme in query", func(t *testing.T) {
+		f := newInstallFixture(t, "v0.2.0")
+		f.route("HEAD", "/latest", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "/tag/v0.2.0?ref=https://example.com")
+			w.WriteHeader(http.StatusFound)
+		})
+		_, stderr, code := f.runScript(t, nil, 20*time.Second)
+		if code != 0 {
+			t.Fatalf("exit = %d, stderr = %s", code, stderr)
+		}
+		data, _ := f.installedBytes(t)
+		if !bytes.Equal(data, f.binary) {
+			t.Fatalf("installed binary mismatch")
+		}
+	})
+	for _, tc := range []struct{ name, location string }{
+		{"path relative with colon in first segment", "foo:bar/baz"},
+		{"path relative with dotdot", "../other"},
+	} {
+		t.Run(tc.name+" rejected", func(t *testing.T) {
+			f := newInstallFixture(t, "v0.2.0")
+			f.route("HEAD", "/latest", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(http.StatusFound)
+			})
+			_, stderr, code := f.runScript(t, nil, 20*time.Second)
+			if code == 0 || !strings.Contains(stderr, "redirect-invalid") {
+				t.Fatalf("exit = %d, stderr = %s", code, stderr)
+			}
+			if _, err := os.Stat(f.destPath()); !os.IsNotExist(err) {
+				t.Fatalf("destination touched")
+			}
+		})
+	}
+}
+
+func TestInstallExtractsTagWithoutFetchingTagPage(t *testing.T) {
+	f := newInstallFixture(t, "v0.2.0")
+	f.route("HEAD", "/tag/v0.2.0", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "tag page unavailable", http.StatusServiceUnavailable)
+	})
+	_, stderr, code := f.runScript(t, nil, 20*time.Second)
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr)
+	}
+	if hits := f.hitCount("HEAD", "/tag/v0.2.0"); hits != 0 {
+		t.Fatalf("expected 0 HEAD requests to /tag/v0.2.0, got %d", hits)
+	}
+	data, _ := f.installedBytes(t)
+	if !bytes.Equal(data, f.binary) {
+		t.Fatalf("installed binary mismatch")
+	}
 }
 
 func TestInstallQueryOnlyTagTrap(t *testing.T) {
@@ -933,6 +1012,8 @@ func TestInstallFlockInterleavingAndDowngrade(t *testing.T) {
 	cases := []struct{ installed, tag string }{
 		{"jaxos v0.2.0-rc.10", "v0.2.0-rc.2"},
 		{"jaxos v0.2.0", "v0.2.0-rc.1"},
+		{"jaxos v0.9007199254740993.0", "v0.9007199254740992.0"},
+		{"jaxos v0.2.0-rc.9007199254740993", "v0.2.0-rc.9007199254740992"},
 	}
 	for _, tc := range cases {
 		t.Run("downgrade refused "+tc.installed, func(t *testing.T) {

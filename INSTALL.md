@@ -33,11 +33,18 @@ Manual GitHub Release download with exact single-asset verification (fails if
 the checksum entry is missing or duplicated):
 
 ```bash
-mkdir -p ~/.local/bin
-curl -q -g -sS --proto '=https' -L https://github.com/rafachavantes/jax-os/releases/latest/download/jaxos-linux-amd64 -o /tmp/jaxos-linux-amd64
-curl -q -g -sS --proto '=https' -L https://github.com/rafachavantes/jax-os/releases/latest/download/checksums.txt -o /tmp/checksums.txt
-(cd /tmp && awk '$2=="jaxos-linux-amd64"{c++; print} END{exit(c!=1)}' checksums.txt | sha256sum -c -)
-install -m 0755 /tmp/jaxos-linux-amd64 ~/.local/bin/jaxos
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  curl -q -g -fsS --proto '=https' --tlsv1.2 -L https://github.com/rafachavantes/jax-os/releases/latest/download/jaxos-linux-amd64 -o jaxos-linux-amd64
+  curl -q -g -fsS --proto '=https' --tlsv1.2 -L https://github.com/rafachavantes/jax-os/releases/latest/download/checksums.txt -o checksums.txt
+  expected=$(awk '$2=="jaxos-linux-amd64"{c++; print} END{exit(c!=1)}' checksums.txt)
+  printf '%s\n' "$expected" | sha256sum -c -
+  mkdir -p ~/.local/bin
+  install -m 0755 jaxos-linux-amd64 ~/.local/bin/jaxos
+)
 ```
 
 ## Upgrading

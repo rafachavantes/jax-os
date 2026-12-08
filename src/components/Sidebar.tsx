@@ -17,7 +17,7 @@ export function Sidebar({
 }) {
   const t = useTranslations("shell");
   const updates = useUpdates();
-  const snapshot = updates.data?.ok ? updates.data.data : null;
+  const snapshot = !updates.isError && updates.data?.ok ? updates.data.data : null;
   const jaxosVersion = snapshot?.jaxos.currentVersion ?? null;
   const updatesAvailable = snapshot?.updatesAvailable ?? 0;
   const versionLabel = jaxosVersion === "dev" ? "dev" : jaxosVersion ? `v${jaxosVersion}` : null;
