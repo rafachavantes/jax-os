@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +262,171 @@ func TestSetupErrorsAndWarningsFormatCleanly(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "jaxos-100%s-home") || strings.Contains(stdout, "%!(") || strings.Contains(stderr, "%!(") {
 		t.Fatalf("format verb artifact in dry-run:\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+}
+
+func walkRelative(t *testing.T, root string) []string {
+	t.Helper()
+	paths := []string{}
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
+		return paths
+	}
+	err := filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if rel != "." {
+			paths = append(paths, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func skillTreePaths() []string {
+	roots := []string{".claude", ".codex", ".agents"}
+	names := []string{"jaxflow", "jax-init", "jaxflow-mission"}
+	paths := []string{}
+	for _, root := range roots {
+		paths = append(paths, root, root+"/skills")
+		for _, name := range names {
+			paths = append(paths, root+"/skills/"+name, root+"/skills/"+name+"/SKILL.md")
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func TestSetupSyncSkillsRejectsCheckFlag(t *testing.T) {
+	opts := cliOptions(t)
+	userHome := t.TempDir()
+	opts.UserHome = userHome
+	code, _, stderr := runCLI(t, opts, "--check", "--sync-skills", "--home", filepath.Join(t.TempDir(), "jaxos"))
+	if code != 2 {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "--sync-skills") {
+		t.Fatalf("stderr = %s", stderr)
+	}
+	if paths := walkRelative(t, userHome); len(paths) != 0 {
+		t.Fatalf("wrote files: %v", paths)
+	}
+}
+
+func TestSetupSyncSkillsFreshHomeWriteScope(t *testing.T) {
+	opts := cliOptions(t)
+	opts.UserHome = t.TempDir()
+	jaxosHome := filepath.Join(t.TempDir(), "jaxos-home")
+	code, stdout, stderr := runCLI(t, opts, "--sync-skills", "--json", "--home", jaxosHome)
+	if code != 0 {
+		t.Fatalf("exit = %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, `"ok":true`) {
+		t.Fatalf("stdout = %s", stdout)
+	}
+	got := walkRelative(t, opts.UserHome)
+	want := skillTreePaths()
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("write scope\n got: %v\nwant: %v", got, want)
+	}
+	if paths := walkRelative(t, jaxosHome); len(paths) != 0 {
+		t.Fatalf("jaxos home written: %v", paths)
+	}
+	for _, path := range got {
+		if strings.HasSuffix(path, "SKILL.md") {
+			info, err := os.Lstat(filepath.Join(opts.UserHome, path))
+			if err != nil || !info.Mode().IsRegular() {
+				t.Fatalf("%s: %v", path, err)
+			}
+		}
+	}
+}
+
+func TestSetupSyncSkillsExistingHomeBackups(t *testing.T) {
+	opts := cliOptions(t)
+	opts.UserHome = t.TempDir()
+	jaxosHome := filepath.Join(t.TempDir(), "jaxos-home")
+	if code, _, stderr := runCLI(t, opts, "--sync-skills", "--home", jaxosHome); code != 0 {
+		t.Fatalf("first run exit = %d, stderr = %s", code, stderr)
+	}
+	before := walkRelative(t, opts.UserHome)
+	if code, _, stderr := runCLI(t, opts, "--sync-skills", "--home", jaxosHome); code != 0 {
+		t.Fatalf("second run exit = %d, stderr = %s", code, stderr)
+	}
+	if after := walkRelative(t, opts.UserHome); strings.Join(after, "\n") != strings.Join(before, "\n") {
+		t.Fatalf("unchanged rerun wrote files:\nbefore=%v\nafter=%v", before, after)
+	}
+	skillPath := filepath.Join(opts.UserHome, ".claude", "skills", "jaxflow", "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte("local edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI(t, opts, "--sync-skills", "--home", jaxosHome); code != 0 {
+		t.Fatalf("third run exit = %d, stderr = %s", code, stderr)
+	}
+	backups := []string{}
+	for _, path := range walkRelative(t, opts.UserHome) {
+		if strings.Contains(path, ".bak-") {
+			backups = append(backups, path)
+		}
+	}
+	if len(backups) != 1 || !strings.HasPrefix(backups[0], ".claude/skills/jaxflow/SKILL.md.bak-") {
+		t.Fatalf("backups = %v", backups)
+	}
+	info, err := os.Lstat(filepath.Join(opts.UserHome, backups[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("backup mode = %o", info.Mode().Perm())
+	}
+	content, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) == "local edit\n" {
+		t.Fatal("skill was not updated")
+	}
+}
+
+func TestSetupSyncSkillsDryRunWritesZeroFiles(t *testing.T) {
+	opts := cliOptions(t)
+	opts.UserHome = t.TempDir()
+	jaxosHome := filepath.Join(t.TempDir(), "jaxos-home")
+	for _, args := range [][]string{
+		{"--sync-skills", "--dry-run", "--home", jaxosHome},
+		{"--sync-skills", "--dry-run", "--json", "--home", jaxosHome},
+	} {
+		code, _, stderr := runCLI(t, opts, args...)
+		if code != 0 {
+			t.Fatalf("%v exit = %d, stderr = %s", args, code, stderr)
+		}
+		if paths := walkRelative(t, opts.UserHome); len(paths) != 0 {
+			t.Fatalf("%v wrote files: %v", args, paths)
+		}
+		if paths := walkRelative(t, jaxosHome); len(paths) != 0 {
+			t.Fatalf("%v wrote jaxos home: %v", args, paths)
+		}
+	}
+	if code, _, stderr := runCLI(t, opts, "--sync-skills", "--home", jaxosHome); code != 0 {
+		t.Fatalf("seed run exit = %d, stderr = %s", code, stderr)
+	}
+	skillPath := filepath.Join(opts.UserHome, ".codex", "skills", "jax-init", "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte("local edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := walkRelative(t, opts.UserHome)
+	if code, _, stderr := runCLI(t, opts, "--sync-skills", "--dry-run", "--json", "--home", jaxosHome); code != 0 {
+		t.Fatalf("dry-run with edits exit = %d, stderr = %s", code, stderr)
+	}
+	if after := walkRelative(t, opts.UserHome); strings.Join(after, "\n") != strings.Join(before, "\n") {
+		t.Fatalf("dry-run wrote files:\nbefore=%v\nafter=%v", before, after)
 	}
 }

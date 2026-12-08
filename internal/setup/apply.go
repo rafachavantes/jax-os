@@ -119,6 +119,27 @@ func Apply(ctx context.Context, plan *Plan, opts Options, cfg Config) error {
 	return nil
 }
 
+// SyncSkills writes only the embedded workflow skills into the three agent
+// skill trees. It never touches systemd, hooks, shims, .env, settings.json, or
+// agent-settings.json, and is designed to run from the newly installed binary
+// after a self-update.
+func SyncSkills(plan *Plan, opts Options) error {
+	if opts.UserHome == "" {
+		return errors.New("setup-refused: userHome is empty")
+	}
+	if err := checkText("userHome", opts.UserHome); err != nil {
+		return fmt.Errorf("setup-refused: %w", err)
+	}
+	guard := newGuard(opts)
+	if err := guard.checkComponents(opts.UserHome); err != nil {
+		return err
+	}
+	if err := validateSkillDestinations(guard, opts); err != nil {
+		return err
+	}
+	return applySkills(plan, guard, opts)
+}
+
 func validateApplyInputs(guard *guard, opts Options, cfg Config) error {
 	if opts.UserHome == "" {
 		return errors.New("setup-refused: userHome is empty")
