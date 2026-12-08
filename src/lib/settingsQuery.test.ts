@@ -90,7 +90,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
     vi.restoreAllMocks();
   });
 
-  async function mountProbe(qc: QueryClient): Promise<{ mutate: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"] }> {
+  async function mountUpdatesProbe(qc: QueryClient): Promise<{ mutate: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"] }> {
     activeQc = qc;
     const ref: { mutate: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"] | null } = { mutate: null };
     function Probe() {
@@ -116,7 +116,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
     const initial = settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never;
     qc.setQueryData(SETTINGS_QUERY_KEY, initial);
     const cancelSpy = vi.spyOn(qc, "cancelQueries");
-    const { mutate } = await mountProbe(qc);
+    const { mutate } = await mountUpdatesProbe(qc);
     await flush();
 
     const first = mutate({ ownerName: "First" });
@@ -159,7 +159,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
     const initial = settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never;
     qc.setQueryData(SETTINGS_QUERY_KEY, initial);
     const cancelSpy = vi.spyOn(qc, "cancelQueries");
-    const { mutate } = await mountProbe(qc);
+    const { mutate } = await mountUpdatesProbe(qc);
     await flush();
     const save = mutate({ ownerName: "Renamed" });
     await flush();
@@ -385,5 +385,159 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
 
     expect(qc.getQueryData(["tokens", "subscriptions"])).toEqual({ ok: true, providers: ["anthropic"] });
     expect((qc.getQueryData(SETTINGS_QUERY_KEY) as { data: { ownerName: string } }).data.ownerName).toBe("Renamed");
+  });
+});
+
+// ---- Updates generation coupling (Task 7) ----
+import { UPDATES_QUERY_KEY, getUpdatesGeneration, useCheckUpdatesMutation } from "./updatesQuery";
+
+const settingsWithAgents = (agents: { claude: boolean; codex: boolean; opencode: boolean; agy: boolean }) => {
+  const base = settingsResult("Owner", { claude: true, codex: false, opencodeGo: false, agy: false });
+  return { ...base, data: { ...base.data, integrations: { ...base.data.integrations, agents } } };
+};
+
+describe("useUpdateGeneralSettingsMutation — updates cache coupling", () => {
+  let dom: MountedHarness | null = null;
+  let activeQc: QueryClient | null = null;
+  afterEach(async () => {
+    activeQc?.clear();
+    activeQc = null;
+    dom?.unmount();
+    dom = null;
+    await flush();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function mountUpdatesProbe(qc: QueryClient): Promise<{ mutate: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"] }> {
+    activeQc = qc;
+    const ref: { mutate: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"] | null } = { mutate: null };
+    function Probe() {
+      useGeneralSettings();
+      ref.mutate = useUpdateGeneralSettingsMutation().mutateAsync;
+      return null;
+    }
+    dom = installTestDom();
+    await dom.mountAsync(createElement(QueryClientProvider, { client: qc }, createElement(Probe)));
+    if (!ref.mutate) throw new Error("mutation not mounted");
+    return { mutate: ref.mutate };
+  }
+
+  it("an agent-toggle save bumps the updates generation and cancels/invalidates on burst settle", async () => {
+    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
+      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
+      requests.push(entry);
+      return entry.deferred.promise;
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    qc.setQueryData(SETTINGS_QUERY_KEY, settingsWithAgents({ claude: true, codex: true, opencode: true, agy: true }) as never);
+    const generationBefore = getUpdatesGeneration(qc);
+    const cancelSpy = vi.spyOn(qc, "cancelQueries");
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const { mutate } = await mountUpdatesProbe(qc);
+    await flush();
+
+    const save = mutate({ integrations: { agents: { claude: false } } });
+    await flush();
+    const put = requests.find((r) => r.method === "PUT");
+    if (!put) throw new Error("no PUT");
+    put.deferred.resolve({ json: async () => settingsWithAgents({ claude: false, codex: true, opencode: true, agy: true }) });
+    await save;
+    await flush();
+    await flush();
+
+    expect(getUpdatesGeneration(qc)).toBeGreaterThan(generationBefore);
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: UPDATES_QUERY_KEY });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: UPDATES_QUERY_KEY });
+  });
+
+  it("settles a delayed pre-save updates GET to idle before invalidating, even when the latest save fails", async () => {
+    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
+      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
+      requests.push(entry);
+      return entry.deferred.promise;
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    qc.setQueryData(SETTINGS_QUERY_KEY, settingsWithAgents({ claude: true, codex: true, opencode: true, agy: true }) as never);
+
+    let resolveUpdates!: (value: unknown) => void;
+    let updatesAborted = false;
+    const updatesPromise = qc.fetchQuery({
+      queryKey: UPDATES_QUERY_KEY,
+      queryFn: ({ signal }) => new Promise((resolve, reject) => {
+        resolveUpdates = resolve;
+        signal.addEventListener("abort", () => {
+          updatesAborted = true;
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        });
+      }),
+    });
+    updatesPromise.catch(() => {});
+
+    const { mutate } = await mountUpdatesProbe(qc);
+    await flush();
+    const first = mutate({ integrations: { agents: { claude: false } } });
+    const second = mutate({ ownerName: "Overlap" });
+    await flush();
+    const puts = requests.filter((r) => r.method === "PUT");
+    expect(puts).toHaveLength(2);
+    puts[0].deferred.resolve({ json: async () => settingsWithAgents({ claude: false, codex: true, opencode: true, agy: true }) });
+    await flush();
+    puts[1].deferred.resolve({ json: async () => ({ ok: false, error: "settings-malformed" }) });
+    await first;
+    await second;
+    await flush();
+    await flush();
+
+    expect(updatesAborted).toBe(true);
+    if (resolveUpdates) resolveUpdates({ ok: true, data: { updatesAvailable: 9 } });
+    await flush();
+    expect(qc.getQueryData(UPDATES_QUERY_KEY)).toBeUndefined();
+  });
+
+  it("discards a Check now started before an agent-toggle save", async () => {
+    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
+      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
+      requests.push(entry);
+      return entry.deferred.promise;
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    activeQc = qc;
+    qc.setQueryData(SETTINGS_QUERY_KEY, settingsWithAgents({ claude: true, codex: true, opencode: true, agy: true }) as never);
+    const priorUpdates = { ok: true as const, data: { checkedAt: "x", throttled: false, updatesAvailable: 0, jaxos: {} as never, agents: [] } };
+    qc.setQueryData(UPDATES_QUERY_KEY, priorUpdates);
+
+    let check!: () => Promise<unknown>;
+    let save!: ReturnType<typeof useUpdateGeneralSettingsMutation>["mutateAsync"];
+    function Probe() {
+      useGeneralSettings();
+      save = useUpdateGeneralSettingsMutation().mutateAsync;
+      check = useCheckUpdatesMutation().mutateAsync;
+      return null;
+    }
+    dom = installTestDom();
+    await dom.mountAsync(createElement(QueryClientProvider, { client: qc }, createElement(Probe)));
+    await flush();
+
+    const pendingCheck = check();
+    await flush();
+    const savePending = save({ integrations: { agents: { claude: false } } });
+    await flush();
+    const put = requests.find((r) => r.method === "PUT");
+    if (!put) throw new Error("no PUT");
+    put.deferred.resolve({ json: async () => settingsWithAgents({ claude: false, codex: true, opencode: true, agy: true }) });
+    await savePending;
+    await flush();
+    const post = requests.find((r) => r.method === "POST");
+    if (!post) throw new Error("no POST");
+    post.deferred.resolve({ json: async () => ({ ok: true, data: { ...priorUpdates.data, updatesAvailable: 2 } }) });
+    await pendingCheck;
+    await flush();
+    expect((qc.getQueryData(UPDATES_QUERY_KEY) as typeof priorUpdates).data.updatesAvailable).toBe(0);
   });
 });
