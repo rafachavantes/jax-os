@@ -177,8 +177,6 @@ func itemByID(t *testing.T, snap *UpdateSnapshot, id string) UpdateItem {
 	return UpdateItem{}
 }
 
-func strPtr(value string) *string { return &value }
-
 func TestCheckerAllStatuses(t *testing.T) {
 	f := newCheckerFixture(t, allAgents(), "v0.1.0")
 	f.tools = map[string]string{"claude": "/bin/claude", "codex": "/bin/codex", "opencode": "/bin/opencode", "agy": "/bin/agy"}

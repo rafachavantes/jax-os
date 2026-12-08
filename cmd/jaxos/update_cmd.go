@@ -142,5 +142,5 @@ func printUpdateCard(w io.Writer, styles updateStyles, result update.UpdateResul
 	for _, hint := range result.Hints {
 		b.WriteString("  " + styles.warning.Render("hint: ") + styles.ink.Render(hint) + "\n")
 	}
-	fmt.Fprintln(w, styles.card.Render(b.String()))
+	_, _ = fmt.Fprintln(w, styles.card.Render(b.String()))
 }

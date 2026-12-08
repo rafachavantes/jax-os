@@ -82,12 +82,6 @@ func newTLSInstallFixture(t *testing.T, tag string) *installFixture {
 	return f
 }
 
-func (f *installFixture) currentTag() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.tag
-}
-
 func (f *installFixture) setTag(tag string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -228,11 +222,14 @@ func (f *installFixture) runScript(t *testing.T, overrides map[string]string, ti
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
 	select {
 	case <-done:
 		return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
@@ -455,8 +452,11 @@ func TestInstallSignalInterruption(t *testing.T) {
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -544,7 +544,7 @@ func TestInstallByteCaps(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\n")
 			line := "X-Long: " + strings.Repeat("a", 1000) + "\r\n"
 			for i := 0; i < 70; i++ {
@@ -571,7 +571,7 @@ func TestInstallByteCaps(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\n")
 			_, _ = buf.WriteString("X-Long: " + strings.Repeat("a", 105000))
 			_ = buf.Flush()
@@ -723,7 +723,7 @@ func TestInstallRelativeRedirects(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_, _ = buf.WriteString("HTTP/1.1 302 Found\r\nlocation: /tag/v0.2.0\r\nContent-Length: 0\r\n\r\n")
 			_ = buf.Flush()
 		})
