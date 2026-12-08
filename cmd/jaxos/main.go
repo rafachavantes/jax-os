@@ -11,7 +11,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/setup"
 )
 
-const version = "dev"
+var version = "dev"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: jaxos <command> [flags]
@@ -23,6 +23,7 @@ Commands:
   flow       Dispatch and inspect jaxflow runs
   setup      Install Jax OS interactively or headless
   uninstall  Remove Jax OS service, hooks, shims and skills
+  update     Update jaxos to the latest GitHub release
   version    Print the jaxos version`)
 }
 
@@ -62,6 +63,8 @@ func runMain(argv []string) int {
 		return runSetupCLI(argv[2:], setup.DefaultOptions())
 	case "uninstall":
 		return runUninstallCLI(argv[2:], setup.DefaultOptions())
+	case "update":
+		return runUpdateCLI(argv[0], argv[2:], setup.DefaultOptions())
 	case "version", "--version":
 		fmt.Println("jaxos " + version)
 		return 0

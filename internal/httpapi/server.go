@@ -16,6 +16,8 @@ import (
 	"github.com/rafachavantes/jax-os/internal/files"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/integrations"
+	"github.com/rafachavantes/jax-os/internal/setup"
+	"github.com/rafachavantes/jax-os/internal/update"
 	"github.com/rafachavantes/jax-os/internal/usage"
 	"github.com/rafachavantes/jax-os/internal/workflow"
 )
@@ -58,6 +60,12 @@ type Options struct {
 
 	// WebFS, when non-nil, enables static SPA serving on every non-/api path.
 	WebFS fs.FS
+
+	// Version is the injected build version surfaced by /api/health and the
+	// update checker (defaults to "dev").
+	Version string
+	// UpdateChecker, when nil, is built with its own 4s clients.
+	UpdateChecker *update.Checker
 }
 
 type Server struct {
@@ -82,6 +90,7 @@ type Server struct {
 	subsCollector         *integrations.SubscriptionCollector
 	openRouterClient      *integrations.OpenRouterClient
 	usageCollector        *usage.Collector
+	updateChecker         *update.Checker
 }
 
 // New applies production defaults for nil dependencies.
@@ -132,6 +141,7 @@ func New(opts Options) *Server {
 		subsCollector:         opts.Subscriptions,
 		openRouterClient:      opts.OpenRouterClient,
 		usageCollector:        opts.UsageCollector,
+		updateChecker:         opts.UpdateChecker,
 	}
 	// Integration clients keep their own timeouts: never reuse the 800ms ttyd
 	// probe client for GraphQL or quota polling.
@@ -157,6 +167,25 @@ func New(opts Options) *Server {
 		server.envRuntime = opts.EnvRuntime
 	} else {
 		server.envRuntime = host.NewEnvironmentRuntime(server.defaultEnvironmentDeps(), server.pkgObserver)
+	}
+	if server.updateChecker == nil {
+		jaxosVersion := opts.Version
+		if jaxosVersion == "" {
+			jaxosVersion = "dev"
+		}
+		server.updateChecker = update.NewChecker(update.CheckerOptions{
+			JaxosVersion: jaxosVersion,
+			ReadSettings: func() (core.GeneralSettings, error) {
+				return core.ReadGeneralSettings(opts.JaxosHome, opts.UserHome)
+			},
+			ResolveTool: func(name string) string {
+				pathEnv, _ := opts.LookupEnv("PATH")
+				return setup.ResolveTool(name, pathEnv, opts.UserHome)
+			},
+			RunVersion:   runVersionProbe,
+			GitHubClient: update.NewSafeHTTPClient(4*time.Second, update.Policy(true, update.GitHubMetaHosts), nil),
+			NPMClient:    update.NewSafeHTTPClient(4*time.Second, update.Policy(true, update.NPMHosts), nil),
+		})
 	}
 	if server.usageCollector == nil {
 		xdgDataHome, _ := opts.LookupEnv("XDG_DATA_HOME")
@@ -251,6 +280,8 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/opencode-providers", s.handleOpenCodeProvidersGet)
 	apiMux.HandleFunc("POST /api/opencode-providers", s.handleOpenCodeProvidersPost)
 	apiMux.HandleFunc("GET /api/opencode-providers/endpoints", s.handleOpenCodeEndpointsGet)
+	apiMux.HandleFunc("GET /api/updates", s.handleUpdatesGet)
+	apiMux.HandleFunc("POST /api/updates/check", s.handleUpdatesCheckPost)
 	apiMux.HandleFunc("GET /api/tools", s.handleToolsGet)
 	apiMux.HandleFunc("GET /api/tools/inventory", s.handleInventoryGet)
 	apiMux.HandleFunc("POST /api/tools/inventory", s.handleInventoryPost)
@@ -268,4 +299,13 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) webhookEnabled() bool {
 	settings, err := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
 	return err == nil && settings.Integrations.Webhook
+}
+
+func runVersionProbe(ctx context.Context, path string) (string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, path, "--version")
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }

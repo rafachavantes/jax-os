@@ -35,6 +35,7 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	dryRun := fs.Bool("dry-run", false, "print the plan without writing")
 	home := fs.String("home", "", "override $JAXOS_HOME")
 	jsonOut := fs.Bool("json", false, "machine-readable output")
+	syncSkills := fs.Bool("sync-skills", false, "sync embedded workflow skills only")
 	if err := fs.Parse(args); err != nil {
 		cliLine(opts.Stderr, "jaxos setup: %v", err)
 		return 2
@@ -45,6 +46,32 @@ func runSetupCLI(args []string, opts setup.Options) int {
 	}
 	if *home != "" {
 		opts.JaxosHome = *home
+	}
+	if *syncSkills {
+		if *check {
+			cliLine(opts.Stderr, "jaxos setup: --check cannot be combined with --sync-skills")
+			return 2
+		}
+		plan := &setup.Plan{DryRun: *dryRun}
+		if err := setup.SyncSkills(plan, opts); err != nil {
+			if *jsonOut {
+				writeSetupJSON(opts.Stdout, setupJSONEnvelope{OK: false, Code: "setup-failed", Error: err.Error()})
+			} else {
+				cliLine(opts.Stderr, "jaxos setup: %v", err)
+			}
+			return 1
+		}
+		for _, warning := range plan.Warnings {
+			cliLine(opts.Stderr, "warning: %s", warning)
+		}
+		if *jsonOut {
+			writeSetupJSON(opts.Stdout, setupJSONEnvelope{OK: true, Data: map[string]any{"plan": plan.Lines()}})
+			return 0
+		}
+		for _, line := range plan.Lines() {
+			cliLine(opts.Stdout, "%s", line)
+		}
+		return 0
 	}
 	headless := *nonInteractive || *yes || *check || *dryRun
 	if !headless && !opts.IsTTY {

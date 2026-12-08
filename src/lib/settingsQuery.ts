@@ -1,5 +1,6 @@
 import { apiFetch } from "@/api/client";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { UPDATES_QUERY_KEY, bumpUpdatesGeneration } from "@/lib/updatesQuery";
 import type { GeneralSettings, SubscriptionIntegrations } from "@/types/settings";
 import type { EnvFileState } from "@/types/settings"; // type-only — erased at build, no runtime fs import in client code
 import { effectiveSubscriptions } from "@/types/settings";
@@ -75,11 +76,15 @@ export function useGeneralSettings() {
 const sameSubscriptions = (a: SubscriptionIntegrations, b: SubscriptionIntegrations): boolean =>
   a.claude === b.claude && a.codex === b.codex && a.opencodeGo === b.opencodeGo && a.agy === b.agy;
 
+const sameAgents = (a: Agents, b: Agents): boolean =>
+  a.claude === b.claude && a.codex === b.codex && a.opencode === b.opencode && a.agy === b.agy;
+
 type SettingsWriteState = {
   nextSeq: number;
   latestSeq: number;
   inFlight: number;
   subsChangedInBurst: boolean;
+  agentsChangedInBurst: boolean;
 };
 
 // Shared per QueryClient so two mounted or remounted hook instances coordinate
@@ -89,7 +94,7 @@ const writeStates = new WeakMap<QueryClient, SettingsWriteState>();
 function getWriteState(queryClient: QueryClient): SettingsWriteState {
   let state = writeStates.get(queryClient);
   if (!state) {
-    state = { nextSeq: 0, latestSeq: 0, inFlight: 0, subsChangedInBurst: false };
+    state = { nextSeq: 0, latestSeq: 0, inFlight: 0, subsChangedInBurst: false, agentsChangedInBurst: false };
     writeStates.set(queryClient, state);
   }
   return state;
@@ -106,34 +111,46 @@ export function useUpdateGeneralSettingsMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (patch: GeneralSettingsPatch) => postGeneralSettings(patch),
-    onMutate: () => {
+    onMutate: (patch: GeneralSettingsPatch) => {
       const ws = getWriteState(queryClient);
       ws.inFlight += 1;
       const seq = ++ws.nextSeq;
       ws.latestSeq = seq;
       const prior = queryClient.getQueryData<GeneralSettingsResult>(SETTINGS_QUERY_KEY);
       const priorSubs = prior?.ok ? effectiveSubscriptions(prior.data.integrations) : null;
-      return { seq, priorSubs };
+      const priorAgents = prior?.ok ? prior.data.integrations.agents : null;
+      if (patch.integrations?.agents !== undefined) {
+        bumpUpdatesGeneration(queryClient);
+      }
+      return { seq, priorSubs, priorAgents };
     },
     onSuccess: async (result, _patch, context) => {
-      const state = context as { seq: number; priorSubs: SubscriptionIntegrations | null } | undefined;
+      const state = context as { seq: number; priorSubs: SubscriptionIntegrations | null; priorAgents: Agents | null } | undefined;
       if (!result.ok) return;
       const ws = getWriteState(queryClient);
       const nextSubs = effectiveSubscriptions(result.data.integrations);
       const changed = !state?.priorSubs || !sameSubscriptions(state.priorSubs, nextSubs);
+      const agentsChanged = !state?.priorAgents || !sameAgents(state.priorAgents, result.data.integrations.agents);
       if (changed) {
         ws.subsChangedInBurst = true;
+      }
+      if (agentsChanged) {
+        ws.agentsChangedInBurst = true;
+        bumpUpdatesGeneration(queryClient);
       }
       if (state && state.seq === ws.latestSeq) {
         if (changed) {
           await queryClient.cancelQueries({ queryKey: ["tokens", "subscriptions"] });
+        }
+        if (agentsChanged) {
+          await queryClient.cancelQueries({ queryKey: UPDATES_QUERY_KEY });
         }
         if (state.seq === ws.latestSeq) {
           queryClient.setQueryData(SETTINGS_QUERY_KEY, result);
         }
       }
     },
-    onSettled: () => {
+    onSettled: async () => {
       const ws = getWriteState(queryClient);
       ws.inFlight -= 1;
       if (ws.inFlight > 0) return;
@@ -141,6 +158,12 @@ export function useUpdateGeneralSettingsMutation() {
       if (ws.subsChangedInBurst) {
         ws.subsChangedInBurst = false;
         void queryClient.invalidateQueries({ queryKey: ["tokens", "subscriptions"] });
+      }
+      if (ws.agentsChangedInBurst) {
+        ws.agentsChangedInBurst = false;
+        bumpUpdatesGeneration(queryClient);
+        await queryClient.cancelQueries({ queryKey: UPDATES_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: UPDATES_QUERY_KEY });
       }
     },
   });

@@ -179,6 +179,7 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 			CodexHome:       envValue(lookupEnv, "CODEX_HOME"),
 			UsageCollector:  collector,
 			WebFS:           webFS,
+			Version:         version,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -216,6 +217,7 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	slog.Info("jaxos serve ready",
 		"addr", ln.Addr().String(),
 		"home", jaxosHome,
+		"version", version,
 		"schema_version", db.SchemaVersion,
 		"startup_ms", time.Since(start).Milliseconds())
 	if ready != nil {

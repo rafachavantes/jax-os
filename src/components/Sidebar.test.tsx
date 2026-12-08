@@ -2,12 +2,32 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
 vi.mock("./NavList", () => ({ NavList: () => null }));
+vi.mock("react-router", async () => {
+  const React = await import("react");
+  return {
+    Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode } & Record<string, unknown>) =>
+      React.createElement("a", { href: to, ...rest }, children),
+  };
+});
+const updatesHarness = vi.hoisted(() => ({ data: undefined as unknown, isError: false }));
+vi.mock("@/lib/updatesQuery", () => ({ useUpdates: () => ({ data: updatesHarness.data, isError: updatesHarness.isError }) }));
 
 import { Sidebar } from "./Sidebar";
+
+const snapshot = (updatesAvailable: number, currentVersion = "0.1.0") => ({
+  ok: true,
+  data: {
+    checkedAt: "2026-12-08T12:00:00Z",
+    throttled: false,
+    updatesAvailable,
+    jaxos: { id: "jaxos", label: "Jax OS", currentVersion, latestVersion: "0.2.0", status: "update_available", updateCommand: "jaxos update", releaseUrl: null, error: null },
+    agents: [],
+  },
+});
 
 const OLD_MARK = "rc-" + "mark"; // built so the retired name never appears literally
 const render = (mode: "expanded" | "collapsed") => renderToStaticMarkup(createElement(Sidebar, { mode, onToggle: () => {} }));
@@ -44,6 +64,61 @@ describe("Sidebar brand surfaces", () => {
   });
   it("hidden renders nothing", () => {
     expect(renderToStaticMarkup(createElement(Sidebar, { mode: "hidden", onToggle: () => {} }))).toBe("");
+  });
+});
+
+describe("update indicator (MOA-550)", () => {
+  afterEach(() => { updatesHarness.data = undefined; updatesHarness.isError = false; });
+  it("expanded renders the jaxos version in muted monospace even without updates", () => {
+    updatesHarness.data = snapshot(0);
+    const html = render("expanded");
+    expect(html).toContain("v0.1.0");
+    expect(html).toContain("font-mono");
+    expect(html).not.toContain("updateAvailablePill");
+    expect(html).not.toContain('href="/settings#updates"');
+  });
+  it("expanded renders a discreet settings link only when updates are available", () => {
+    updatesHarness.data = snapshot(2);
+    const html = render("expanded");
+    expect(html).toContain('href="/settings#updates"');
+    expect(html).toContain("updateAvailablePill");
+    expect(html).toContain("bg-warning/15");
+    expect(html).toContain("text-warning");
+  });
+  it("collapsed keeps one button and adds an accessible indicator link when updates are available", () => {
+    updatesHarness.data = snapshot(1);
+    const html = render("collapsed");
+    expect((html.match(/<button\b/g) ?? []).length).toBe(1);
+    expect(html).toContain('href="/settings#updates"');
+    expect(html).toContain('aria-label="updateAvailableTitle"');
+    expect(html).toContain('title="updateAvailableTitle"');
+  });
+  it("renders nothing extra on loading, error or zero updates", () => {
+    const cases = [undefined, { ok: false, error: "x" }, snapshot(0)];
+    for (const data of cases) {
+      updatesHarness.data = data;
+      const collapsed = render("collapsed");
+      expect(collapsed).not.toContain('href="/settings#updates"');
+      const expanded = render("expanded");
+      expect(expanded).not.toContain('href="/settings#updates"');
+    }
+    updatesHarness.data = undefined;
+    expect(render("expanded")).not.toContain("font-mono text-[10.5px]");
+  });
+  it("renders dev builds as dev", () => {
+    updatesHarness.data = snapshot(0, "dev");
+    expect(render("expanded")).toContain(">dev<");
+  });
+  it("suppresses version label and update badge when query is in error even with cached data", () => {
+    updatesHarness.isError = true;
+    updatesHarness.data = snapshot(2, "0.1.0");
+    const expanded = render("expanded");
+    expect(expanded).not.toContain("v0.1.0");
+    expect(expanded).not.toContain("updateAvailablePill");
+    expect(expanded).not.toContain('href="/settings#updates"');
+    const collapsed = render("collapsed");
+    expect(collapsed).not.toContain('href="/settings#updates"');
+    expect(collapsed).not.toContain('aria-label="updateAvailableTitle"');
   });
 });
 

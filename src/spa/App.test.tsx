@@ -50,6 +50,11 @@ vi.mock("@/lib/useTokensApi", () => ({
   useTokensApi: () => ({ data: undefined }),
 }));
 
+vi.mock("@/lib/updatesQuery", () => ({
+  useUpdates: () => ({ data: undefined }),
+  useCheckUpdatesMutation: () => ({ mutate: () => {}, isPending: false }),
+}));
+
 vi.mock("@/components/mission/AfkToggle", () => ({
   AfkToggle: () => null,
 }));

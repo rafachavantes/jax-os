@@ -13,6 +13,61 @@ is wired up.
 - `tmux`, `git`, and `rg` on `PATH`.
 - Agent CLIs: at least one of `claude`/`codex`/`opencode`/`agy` for the dashboard. `jaxflow build` needs `opencode`; `jaxflow review` needs `claude` or `codex`; Antigravity (`agy`) is supported as a tech lead with hooks and `jaxflow wait` completion.
 
+## Pre-built binary (recommended)
+
+The release pipeline publishes static `jaxos-linux-amd64` / `jaxos-linux-arm64`
+binaries plus `checksums.txt` for every `v*` tag. On Linux, the hardened 1-liner
+downloads `scripts/install.sh`, verifies it, and runs it (SHA-256 verified
+install into `${HOME}/.local/bin`, `0755`):
+
+```sh
+(tmp=$(mktemp) && trap 'rm -f "$tmp"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && code=$(curl -q -g -sS --proto '=https' --tlsv1.2 --max-redirs 0 -w '%{http_code}' https://raw.githubusercontent.com/rafachavantes/jax-os/main/scripts/install.sh -o "$tmp") && [ "$code" = "200" ] && sh "$tmp")
+jaxos setup
+```
+
+Pin a specific tag with `JAXOS_VERSION=v0.2.0 sh install.sh` (or export it before
+the 1-liner); the installer refuses to downgrade an existing newer install
+unless the version is pinned explicitly.
+
+Manual GitHub Release download with exact single-asset verification (fails if
+the checksum entry is missing or duplicated):
+
+```bash
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  curl -q -g -fsS --proto '=https' --tlsv1.2 -L https://github.com/rafachavantes/jax-os/releases/latest/download/jaxos-linux-amd64 -o jaxos-linux-amd64
+  curl -q -g -fsS --proto '=https' --tlsv1.2 -L https://github.com/rafachavantes/jax-os/releases/latest/download/checksums.txt -o checksums.txt
+  expected=$(awk '$2=="jaxos-linux-amd64"{c++; print} END{exit(c!=1)}' checksums.txt)
+  printf '%s\n' "$expected" | sha256sum -c -
+  mkdir -p ~/.local/bin
+  install -m 0755 jaxos-linux-amd64 ~/.local/bin/jaxos
+)
+```
+
+## Upgrading
+
+`jaxos update` fetches the latest GitHub Release, verifies its SHA-256, atomically
+swaps the running binary, re-syncs the embedded workflow skills with the newly
+installed binary, and restarts `jaxos.service` only when it is active:
+
+```text
+jaxos update [--check] [--no-restart] [--force] [--home <dir>] [--json]
+```
+
+- `--check` — compare installed vs. latest without downloading or writing.
+- `--no-restart` — never restart `jaxos.service`.
+- `--force` — reinstall the same version or overwrite a local `dev` build; never downgrades.
+- `--home <dir>` — override `$JAXOS_HOME` for the post-install skill sync.
+- `--json` — machine-readable envelope.
+
+The same command powers the read-only `/settings` → General "App updates" panel,
+the Sidebar update badge, and `jaxflow doctor` advisories. `jaxos setup
+--sync-skills` re-copies only the embedded workflow skills (the 3 skill trees in
+`~/.claude`, `~/.codex`, `~/.agents`) and is safe to run at any time.
+
 ## Clone
 
 ```bash
