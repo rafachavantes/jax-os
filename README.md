@@ -98,7 +98,15 @@ Each agent has its own switch in `/settings`. One agent is enough for the cockpi
 
 ## Quick start
 
-Jax OS compiles its web UI, workflow contracts, hooks and skills into a single static Go binary — no Node or Python runtime required in production:
+Install the pre-built Linux binary (`amd64`/`arm64`) with the hardened 1-liner, then run setup and keep it current with `jaxos update`:
+
+```sh
+(tmp=$(mktemp) && trap 'rm -f "$tmp"' EXIT && trap 'exit 130' INT && trap 'exit 143' TERM && code=$(curl -q -g -sS --proto '=https' --tlsv1.2 --max-redirs 0 -w '%{http_code}' https://raw.githubusercontent.com/rafachavantes/jax-os/main/scripts/install.sh -o "$tmp") && [ "$code" = "200" ] && sh "$tmp")
+jaxos setup
+jaxos update --check   # compare installed vs. latest; `jaxos update` applies it
+```
+
+Prefer building from source? Jax OS compiles its web UI, workflow contracts, hooks and skills into a single static Go binary — no Node or Python runtime required in production:
 
 ```bash
 git clone https://github.com/rafachavantes/jax-os.git
