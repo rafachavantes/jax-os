@@ -7,44 +7,67 @@
   </picture>
 </p>
 
-> Your agents build in tmux. Jax OS watches them, sends every spec and diff through a cold review by the other model, and asks you before anything merges - from a laptop or a phone.
+<h3 align="center">The governed cockpit for 24/7 autonomous coding agents on your devbox.</h3>
 
-[![CI](https://github.com/rafachavantes/jax-os/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/rafachavantes/jax-os/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/rafachavantes/jax-os)](https://github.com/rafachavantes/jax-os/releases)
-[![License](https://img.shields.io/github/license/rafachavantes/jax-os)](LICENSE)
+<p align="center">
+  Run Claude Code, Codex, OpenCode and Antigravity around the clock without babysitting terminals. Every spec, plan and diff passes a cold review by the other model, tests re-run independently in isolated worktrees, and nothing merges without your logged approval — from a laptop or a phone.
+</p>
+
+<p align="center">
+  <a href="https://github.com/rafachavantes/jax-os/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/rafachavantes/jax-os/actions/workflows/ci.yml/badge.svg?event=pull_request"></a>
+  <a href="https://github.com/rafachavantes/jax-os/releases"><img alt="Release" src="https://img.shields.io/github/v/release/rafachavantes/jax-os"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/rafachavantes/jax-os"></a>
+</p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mission-control-dark.png">
-    <img alt="Jax OS Mission Control: three projects with their pipeline stage, the agent running in each tmux session, and the merge waiting for approval" src="docs/screenshots/mission-control-light.png" width="900">
+    <img alt="Jax OS Mission Control: active projects with pipeline stages, running agents, and merges waiting for owner approval" src="docs/screenshots/mission-control-light.png" width="900">
   </picture>
 </p>
 
+---
+
 ## Why Jax OS
 
-You already run agents in tmux, an agent UI, maybe Linear. Each one stops short of the question you actually have: what needs me right now?
+Coding agents are fast until you try to run several of them unattended across real repositories. Left alone, an agent grades its own homework, claims tests passed when they did not, and leaves you juggling terminal windows to figure out what is stuck and what actually needs a human decision.
 
-- **tmux shows panes, not decisions.** You see text scroll, not that an agent stopped and is waiting for you. Jax OS reads the sessions and the agent hooks and tells you who is working, who is waiting and who is done ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)).
-- **Each agent's UI shows one session.** Claude Code, Codex, OpenCode and Antigravity (`agy`) each know only their own run. Mission Control puts every project and every agent on one page.
-- **Linear shows tickets, not the branch doing the work.** Each project card shows the stage, branch and tmux session that implement the work; Linear itself is an optional integration.
-- **"Stopped" is not "done".** `jaxflow build` re-runs your own `--verify` command before it reports success, instead of taking the agent's word for it ([`workflow/contracts/`](workflow/contracts/)).
-- **A merge needs one explicit, logged approval.** `jaxflow merge` runs only after you say yes, and the decision is recorded in the app's own audit log ([`merge-contract.md`](workflow/contracts/merge-contract.md)).
-- **Everything stays on your machine.** Loopback bind, one local SQLite file, polling instead of websockets ([`SECURITY.md`](SECURITY.md)).
+Jax OS turns a dedicated Linux devbox into a **governed 24/7 engineering cockpit**:
 
-## How it works
+- **Autonomous missions, under control.** Declare a multi-phase objective (`jaxflow mission`) with milestones and walk away. Agents keep building on your devbox around the clock while Mission Control surfaces only what needs your input (`needs-you`, `stuck`, `working`, `idle`).
+- **Cross-model cold reviews.** Whoever writes a spec, plan or diff never reviews it. A Claude-written document is reviewed cold by Codex (and vice versa), with Antigravity (`agy`) supported as tech lead. `HIGH` findings block delivery automatically ([`workflow/contracts/`](workflow/contracts/)).
+- **"Stopped" is not "done."** `jaxflow build` reserves an isolated git worktree, enforces a file whitelist on the builder, and re-runs your own `--verify` command independently before recording success.
+- **Hard guardrails & logged merge gate.** Reads are the default; external mutations happen only on an explicit owner trigger and are written to a local SQLite audit log. `jaxflow merge` pins the exact approved commit SHA and runs only after you say yes ([`merge-contract.md`](workflow/contracts/merge-contract.md)).
+- **Your subscriptions, zero token resale.** Drive the agent CLIs you already authenticate with locally — Claude Code, Codex, OpenCode and Antigravity — with unified quota meters and native token/cost analytics.
+- **Built to run 24/7 on a modest VPS.** One **41 MB** static Go binary with an embedded React SPA (`~2 ms` startup, `~112 MB` RAM), pure-Go SQLite, zero Node or Python in production, loopback-only listeners, and zero telemetry ([`SECURITY.md`](SECURITY.md)).
+
+---
+
+## How the governed pipeline works
 
 ```text
-┌──────────┐   ┌─────────────┐   ┌──────────┐   ┌──────────┐   ┌──────────┐
-│   spec   │──▶│ cold review │──▶│  build   │──▶│  verify  │──▶│  merge   │
-└──────────┘   └─────────────┘   └──────────┘   └──────────┘   └──────────┘
- you + agent    jaxflow review    jaxflow build  build --verify  jaxflow merge
-                --spec | --plan                  (re-run by      (needs your
-                | --diff                          jaxflow)        approval)
+┌───────────────┐   ┌─────────────────┐   ┌──────────────────┐   ┌──────────────────┐   ┌────────────────┐
+│ mission/spec  │──▶│  cold review    │──▶│  isolated build  │──▶│   verify + diff  │──▶│ approved merge │
+└───────────────┘   └─────────────────┘   └──────────────────┘   └──────────────────┘   └────────────────┘
+  you + tech lead     jaxflow review        jaxflow build          re-run --verify +      jaxflow merge
+                      (opposite model)      (git worktree +        cold diff review       (pinned SHA +
+                                             file whitelist)                               audit log)
 ```
 
-A cold review is run by the opposite runtime from the one that wrote the document: a Claude-written spec is judged by Codex, and the reverse, so no model grades its own work. `jaxflow build` reserves its own git worktree, hands the plan to an OpenCode builder and re-runs your `--verify` command itself. `jaxflow merge` waits for your approval. The dashboard watches all of it. More in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+1. **Plan with guardrails:** Specs and implementation plans go through a cold review by the opposite model runtime before a builder ever touches code.
+2. **Build in isolation:** `jaxflow build` reserves its own git worktree, hands the plan to an OpenCode builder profile (Default or Fallback), and verifies the result itself with your `--verify` and `--build` commands.
+3. **Approve from anywhere:** Review status, pending questions, and ready-to-ship branches from your desktop or phone. Approve a merge with one explicit confirmation; every decision is audited locally.
 
-## Screenshots
+---
+
+## Inside the cockpit
+
+- **Mission Control:** Multi-project board driven by git state and live agent hooks — active mission progress, inbox strip for pending questions/approvals, PR status, and one-tap merge gates.
+- **Token Intelligence:** Live 5-hour and weekly subscription quota rings alongside historical token and cost analytics across Claude Code, Codex, OpenCode and Antigravity.
+- **Server Health & Diagnostics:** Real-time and 90-day CPU, memory, disk, systemd unit, and Docker telemetry for your devbox — plus `jaxflow doctor` for environment checks.
+- **Multi-Repo File Explorer:** Self-hosted Monaco Editor (zero external CDN), ripgrep search, QuickOpen, and strict server-side allowlist enforcement.
+- **Live Terminal Mosaic & Audited Control:** Watch multiple running agent sessions side by side in read-only mode, with explicit audited Take Control / Release Control when you want to step in.
+- **Cross-Agent Governance:** Canonical global rules synced across harnesses with per-agent exception slots, plus unified MCP server, skill, plugin and hook inventory.
 
 <p align="center">
   <img alt="Token Intelligence: usage and cost per model over time" src="docs/screenshots/tokens-dark.png" width="440">
@@ -54,24 +77,28 @@ A cold review is run by the opposite runtime from the one that wrote the documen
 
 Light theme: [Mission Control](docs/screenshots/mission-control-light.png), [Tokens](docs/screenshots/tokens-light.png), [Health](docs/screenshots/health-light.png), [mobile](docs/screenshots/mobile-mission-control-light.png).
 
-## Support matrix
+---
 
-| | Dashboard + hook events | `jaxflow build` | `jaxflow review` |
+## Agent support matrix
+
+| Runtime | Mission Control & hooks | `jaxflow build` | `jaxflow review` |
 |---|---|---|---|
-| Claude Code | yes (hooks) | no | yes |
-| Codex | yes (hooks) | no | yes |
-| OpenCode | usage meter, no hook | yes (all builder profiles) | no |
-| Antigravity (`agy`) | yes (tech lead, hooks, `jaxflow wait` completion, Gemini quota meter) | no | no |
+| **Claude Code** | yes (hooks + `asyncRewake` callbacks) | no | yes |
+| **Codex** | yes (hooks + `codex queue` callbacks) | no | yes |
+| **OpenCode** | usage meter & provider routing | yes (Default & Fallback builder profiles) | no |
+| **Antigravity (`agy`)** | yes (tech lead, hooks, `jaxflow wait`, Gemini quota meter) | no | no |
 
-Each agent has its own switch in `/settings`. One agent is enough for the dashboard; `build` plus `review` needs OpenCode plus Claude Code or Codex.
+Each agent has its own switch in `/settings`. One agent is enough for the cockpit; full `build` + cross-model `review` uses OpenCode plus Claude Code or Codex.
 
-**Builder model:** Jax OS ships no builder model. Before the first `jaxflow build`, open `/settings` → Agents, connect an OpenCode provider and pick a model for both the Default and the Fallback profile; until you save them, `jaxflow build` refuses with `agent-settings-uninitialized`. Reviewer models are editable in the same place.
+**Builder profiles:** Jax OS ships no hardcoded builder model. Before your first `jaxflow build`, open `/settings` → Agents, connect an OpenCode provider, and save your Default and Fallback profiles.
 
-**Message classifier (optional, off by default):** the `classifier` integration asks TypeSafe (Jev) whether an agent's last message is finished, a question, blocked or waiting, so the dashboard card shows the right state. It needs a `TYPESAFE_API` key; an OpenAI-compatible fallback endpoint (OpenRouter by default) is used only if the Jev call fails. See [`INSTALL.md`](INSTALL.md#secrets--runtime-settings).
+**Message classifier (optional, off by default):** Enable the `classifier` integration to classify ambiguous agent stops (finished, question, blocked, waiting) using a configured classifier endpoint with an OpenAI-compatible fallback. See [`INSTALL.md`](INSTALL.md#secrets--runtime-settings).
+
+---
 
 ## Quick start
 
-Jax OS compiles the web UI into a single Go binary (`-tags embedweb`) with no Node or Python runtime required at run time:
+Jax OS compiles its web UI, workflow contracts, hooks and skills into a single static Go binary — no Node or Python runtime required in production:
 
 ```bash
 git clone https://github.com/rafachavantes/jax-os.git
@@ -82,45 +109,52 @@ CGO_ENABLED=0 go build -tags embedweb -o ./jaxos ./cmd/jaxos
 ./jaxos setup
 ```
 
-`./jaxos setup` runs an interactive 4-step TUI with zero API-key or URL prompts, installs the systemd user service, hooks, skills and CLI shims, and finishes with a Doctor summary. To remove them later while keeping your state intact, run `jaxos uninstall` (or `jaxos uninstall --purge` to remove state too).
+`jaxos setup` launches a 4-step interactive TUI (**Scan → Workspace → Agents & Integrations → Confirm & Install**) with zero API-key or URL prompts. It installs the `jaxos.service` systemd user unit, wires agent hooks, copies embedded workflow skills, creates the CLI shims (`jaxflow`, `jaxflow-hook`, `jax-init`), and finishes with a Doctor summary. Run `jaxos uninstall` (`--purge` to also remove state) at any time.
 
-In a second shell, run `jaxflow doctor`. On a fresh machine it exits non-zero and prints a fix hint for every missing item (service, hooks, skills, shims); [`INSTALL.md`](INSTALL.md) walks through each one. You need Linux with systemd user services, Node and pnpm as pinned in `.nvmrc` and `package.json`, Go 1.26+, tmux, git and rg.
+Verify the full wiring with:
+
+```bash
+jaxflow doctor
+```
+
+Requirements: Linux with systemd user services, Go 1.26+, Node/pnpm (build time only, pinned in `.nvmrc` and `package.json`), `tmux`, `git`, `rg`, and at least one supported agent CLI. See [`INSTALL.md`](INSTALL.md) for the step-by-step walkthrough.
+
+---
 
 ## Core vs. integrations
 
-Everything runs locally on the same host.
+Everything runs locally on your host. Integrations stay off by default and perform zero calls until enabled in `/settings`:
 
-- **Core**, no external account: tmux, git, rg; at least one agent CLI (`claude`, `codex`, `opencode` or `agy`); Files, Mission Control and the `jaxflow` CLI.
-- **Integrations**, off until you switch them on in `/settings`: Linear, ttyd, webhook, classifier, GitHub, vault.
+- **Core (no external accounts):** `jaxos` binary, Mission Control, `jaxflow` orchestration CLI, Files (Monaco), Server Health, Token usage, Jax Rules, and Inventory.
+- **Opt-in integrations:** Linear (board & writeback), GitHub (`gh` PRs & status), `ttyd` (live terminal view), notification webhook (AFK alerts), turn classifier, and notes vault.
 
-## Documentation
-
-For users:
-
-| Document | What it covers |
-|---|---|
-| [**INSTALL.md**](INSTALL.md) | Step-by-step install through `jaxflow doctor` |
-| [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) | The rules the system follows and where each one lives |
-| [**SECURITY.md**](SECURITY.md) | Trust model, scope and how to report a vulnerability |
-| [**CHANGELOG.md**](CHANGELOG.md) | What changed in each release |
-
-For contributors:
-
-| Document | What it covers |
-|---|---|
-| [**CONTRIBUTING.md**](CONTRIBUTING.md) | Local checks and how a change gets reviewed |
-| [**CODE_OF_CONDUCT.md**](CODE_OF_CONDUCT.md) | Expected behavior |
-| [**docs/brand.md**](docs/brand.md) | Logo, mark and display font |
-| [**workflow/contracts/**](workflow/contracts/) | The role contracts the `jaxflow` runs follow |
+---
 
 ## Trust model
 
-Jax OS is built for one owner on one trusted host: no authentication of its own, every listener on `127.0.0.1`, no multi-tenant or public deployment. Put it behind a tunnel only with an auth layer of your own. [`SECURITY.md`](SECURITY.md) states what is in and out of scope.
+Jax OS is built for **one owner on one trusted host**: loopback bind (`127.0.0.1`) everywhere, local SQLite state, server-side path canonicalization for file access, and no public or multi-tenant deployment. Expose remotely only through a private tunnel or authenticated reverse proxy (such as Tailscale Serve). See [`SECURITY.md`](SECURITY.md) for scope and reporting.
+
+---
+
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [**INSTALL.md**](INSTALL.md) | Step-by-step installation, secrets, and `jaxflow doctor` |
+| [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) | Runtime architecture, collector boundaries, and system invariants |
+| [**SECURITY.md**](SECURITY.md) | Trust model, threat scope, and vulnerability reporting |
+| [**CHANGELOG.md**](CHANGELOG.md) | Release history |
+| [**CONTRIBUTING.md**](CONTRIBUTING.md) | Local checks and review workflow |
+| [**CODE_OF_CONDUCT.md**](CODE_OF_CONDUCT.md) | Community guidelines |
+| [**docs/brand.md**](docs/brand.md) | Logo, mark, and typography |
+| [**workflow/contracts/**](workflow/contracts/) | Role contracts enforced by `jaxflow` runs |
+
+---
 
 ## Acknowledgements
 
-Built with Claude Code and Codex. The display font is [Orbitron](https://github.com/google/fonts/tree/main/ofl/orbitron) under the SIL Open Font License (`src/fonts/OFL.txt`).
+Built with Claude Code, Codex, OpenCode, and Antigravity. The display font is [Orbitron](https://github.com/google/fonts/tree/main/ofl/orbitron) under the SIL Open Font License (`src/fonts/OFL.txt`).
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE).
