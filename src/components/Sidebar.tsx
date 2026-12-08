@@ -1,10 +1,12 @@
 "use client";
 
 import { PanelLeftClose } from "lucide-react";
+import { Link } from "react-router";
 import { useTranslations } from "use-intl";
 import { BrandImage } from "./BrandImage";
 import { NavList } from "./NavList";
 import type { SidebarMode } from "@/lib/nav";
+import { useUpdates } from "@/lib/updatesQuery";
 
 export function Sidebar({
   mode,
@@ -14,6 +16,11 @@ export function Sidebar({
   onToggle: () => void;
 }) {
   const t = useTranslations("shell");
+  const updates = useUpdates();
+  const snapshot = updates.data?.ok ? updates.data.data : null;
+  const jaxosVersion = snapshot?.jaxos.currentVersion ?? null;
+  const updatesAvailable = snapshot?.updatesAvailable ?? 0;
+  const versionLabel = jaxosVersion === "dev" ? "dev" : jaxosVersion ? `v${jaxosVersion}` : null;
 
   if (mode === "hidden") return null;
 
@@ -55,6 +62,14 @@ export function Sidebar({
       {/* profile + toggle */}
       {collapsed ? (
         <div className="mt-2.5 flex flex-col items-center gap-2.5">
+          {updatesAvailable > 0 ? (
+            <Link
+              to="/settings#updates"
+              aria-label={t("updateAvailableTitle", { count: updatesAvailable })}
+              title={t("updateAvailableTitle", { count: updatesAvailable })}
+              className="h-2.5 w-2.5 rounded-full bg-warning [animation:jax-pulse_1.6s_infinite]"
+            />
+          ) : null}
           <span
             title={t("profileName")}
             className="flex h-[34px] w-[34px] items-center justify-center"
@@ -82,6 +97,18 @@ export function Sidebar({
                 {t("profileStatus")}
               </span>
             </div>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            {versionLabel ? <span className="font-mono text-[10.5px] text-muted">{versionLabel}</span> : <span />}
+            {updatesAvailable > 0 ? (
+              <Link
+                to="/settings#updates"
+                title={t("updateAvailableTitle", { count: updatesAvailable })}
+                className="rounded-full border border-warning/30 bg-warning/15 px-2 py-0.5 text-[10.5px] text-warning"
+              >
+                {t("updateAvailablePill")}
+              </Link>
+            ) : null}
           </div>
         </div>
       )}

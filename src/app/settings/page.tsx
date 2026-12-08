@@ -1,7 +1,8 @@
 "use client";
 
 import { useTranslations } from "use-intl";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router";
 import { nextToolsTab, resolveToolsTab, visibleToolsTabs, type ToolsTab } from "@/lib/agent-settings";
 import { agentsOf, useGeneralSettings } from "@/lib/settingsQuery";
 import { GeneralSettingsSection } from "../../components/tools/GeneralSettingsSection";
@@ -10,6 +11,7 @@ import { MissionSettingsSection } from "@/components/tools/MissionSettingsSectio
 import { OpenCodeProvidersSection } from "@/components/tools/OpenCodeProvidersSection";
 import { RulesSection } from "@/components/rules/RulesSection";
 import { InventorySection } from "@/components/tools/InventorySection";
+import { UpdatesSection } from "@/components/tools/UpdatesSection";
 import { toolStyles as css } from "@/components/tools/toolStyles";
 
 export default function SettingsPage() {
@@ -22,6 +24,21 @@ export default function SettingsPage() {
   if (tab !== selected) setTab(tab); // reset the stored selection too, so a returning tab does not snap back
   const [providerConnection, setProviderConnection] = useState<string | null>(null);
   const tabRefs = useRef<Partial<Record<ToolsTab, HTMLButtonElement | null>>>({});
+  const location = useLocation();
+  const [pendingUpdatesScroll, setPendingUpdatesScroll] = useState(false);
+
+  useEffect(() => {
+    if (location.hash === "#updates") {
+      setTab("general");
+      setPendingUpdatesScroll(true);
+    }
+  }, [location.hash, location.key]);
+
+  useEffect(() => {
+    if (!pendingUpdatesScroll || tab !== "general") return;
+    document.getElementById("updates")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setPendingUpdatesScroll(false);
+  }, [tab, pendingUpdatesScroll]);
 
   return (
     <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-[22px] [animation:jax-rise_.4s_ease]">
@@ -83,6 +100,7 @@ export default function SettingsPage() {
         hidden={tab !== "general"}
       >
         <GeneralSettingsSection />
+        <UpdatesSection />
       </div>
       <div
         role="tabpanel"

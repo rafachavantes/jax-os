@@ -7,6 +7,10 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 const harness = vi.hoisted(() => ({ settings: undefined as unknown }));
+const routerHarness = vi.hoisted(() => ({ hash: "", key: "0" }));
+vi.mock("react-router", () => ({
+  useLocation: () => ({ hash: routerHarness.hash, key: routerHarness.key, pathname: "/settings", search: "", state: null }),
+}));
 vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
 
@@ -21,7 +25,10 @@ vi.mock("@/components/tools/InventorySection", () => ({ InventorySection: () => 
 
 import en from "../../../messages/en-US.json";
 import pt from "../../../messages/pt-BR.json";
+import { installTestDom } from "@/spa/testDom";
 import SettingsPage from "./page";
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("SettingsPage tabs", () => {
   it("keeps the mockup tab order and mounts every panel", () => {
@@ -77,6 +84,50 @@ const settingsWith = (opencode: boolean) => ({
     integrations: { linear: false, ttyd: false, webhook: false,
       agents: { claude: true, codex: true, opencode, agy: false }, classifier: false, github: false, vault: false },
   },
+});
+
+describe("SettingsPage — Updates section (MOA-550)", () => {
+  it("mounts the updates section inside the general panel", () => {
+    const html = renderToStaticMarkup(createElement(SettingsPage));
+    expect(html).toContain('id="updates"');
+    const panel = html.slice(html.indexOf('id="tools-panel-general"'), html.indexOf('id="tools-panel-agents"'));
+    expect(panel).toContain('id="updates"');
+  });
+
+  it("switches to general and scrolls #updates once visible, re-scrolling on repeated clicks", async () => {
+    routerHarness.hash = "";
+    routerHarness.key = "0";
+    harness.settings = undefined;
+    const dom = installTestDom();
+    dom.mount(createElement(SettingsPage));
+    const rules = dom.findButton("tabs.rules");
+    expect(rules).toBeTruthy();
+    dom.click(rules!);
+
+    const updatesEl = dom.document.getElementById("updates");
+    expect(updatesEl).toBeTruthy();
+    let hiddenWhenScrolled: string | null | undefined;
+    const scrollSpy = vi.fn(() => {
+      hiddenWhenScrolled = dom.document.getElementById("tools-panel-general")?.getAttribute("hidden") ?? null;
+    });
+    (updatesEl as unknown as { scrollIntoView: () => void }).scrollIntoView = scrollSpy;
+
+    routerHarness.hash = "#updates";
+    routerHarness.key = "1";
+    dom.rerender(createElement(SettingsPage));
+    await flush();
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(hiddenWhenScrolled).toBeNull();
+
+    routerHarness.key = "2";
+    dom.rerender(createElement(SettingsPage));
+    await flush();
+    expect(scrollSpy).toHaveBeenCalledTimes(2);
+
+    dom.unmount();
+    routerHarness.hash = "";
+    routerHarness.key = "0";
+  });
 });
 
 describe("SettingsPage — Providers tab follows OpenCode", () => {
