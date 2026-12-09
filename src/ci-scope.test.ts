@@ -194,92 +194,15 @@ function resolveGlobPattern(
   return null;
 }
 
-const DOCS_SAMPLE_PATHS: readonly string[] = [
-  ...DOCS_ROOT_FILES,
-  "docs/guide.md",
-  "docs/nested/guide.md",
-  "docs/screenshots/a.png",
-  "docs/screenshots/a.jpg",
-  "docs/screenshots/a.jpeg",
-  "docs/screenshots/a.webp",
-  ".github/ISSUE_TEMPLATE/bug.md",
-];
+const GLOB_META_RE = /[*?[{]/;
 
-function globToRegExp(pattern: string): RegExp {
-  let out = "^";
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "*") {
-      if (pattern[i + 1] === "*") {
-        i += 1;
-        if (pattern[i + 1] === "/") {
-          i += 1;
-          out += "(?:.*/)?";
-        } else {
-          out += ".*";
-        }
-      } else {
-        out += "[^/]*";
-      }
-    } else if (ch === "?") {
-      out += "[^/]";
-    } else if (ch === "{") {
-      const close = pattern.indexOf("}", i + 1);
-      if (close !== -1) {
-        const parts = pattern
-          .slice(i + 1, close)
-          .split(",")
-          .map((p) => p.replace(/[.+^$|()\\[\]{}]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]"));
-        out += `(?:${parts.join("|")})`;
-        i = close;
-      } else {
-        out += "\\{";
-      }
-    } else if (ch === "[") {
-      const close = pattern.indexOf("]", i + 1);
-      if (close !== -1) {
-        let cls = pattern.slice(i + 1, close);
-        if (cls.startsWith("!")) cls = `^${cls.slice(1)}`;
-        out += `[${cls}]`;
-        i = close;
-      } else {
-        out += "\\[";
-      }
-    } else if (/[.+^$|()\\]/.test(ch)) {
-      out += `\\${ch}`;
-    } else {
-      out += ch;
-    }
-  }
-  out += "$";
-  return new RegExp(out);
-}
-
-function canGlobMatchDocsAllowlist(relToRepo: string): boolean {
-  if (!isRepoRelative(relToRepo)) return false;
-  if (isDocsAllowlistedPath(relToRepo)) return true;
-  if (!/[*?[{]/.test(relToRepo)) return false;
-
-  const re = globToRegExp(relToRepo);
-  if (DOCS_SAMPLE_PATHS.some((sample) => re.test(sample))) return true;
-
-  const segments = relToRepo.split("/");
-  const concreteDir = segments
-    .slice(0, -1)
-    .map((seg) => (/[*?[{]/.test(seg) ? "a" : seg))
-    .join("/");
-  if (concreteDir !== "") {
-    const candidates = [
-      `${concreteDir}/a.md`,
-      `${concreteDir}/a.png`,
-      `${concreteDir}/a.jpg`,
-      `${concreteDir}/a.jpeg`,
-      `${concreteDir}/a.webp`,
-    ];
-    if (candidates.some((c) => isDocsAllowlistedPath(c) && re.test(c))) return true;
-  }
-
-  return false;
+function canGlobMatchDocsAllowlist(repoRelPattern: string): boolean {
+  if (!isRepoRelative(repoRelPattern)) return false;
+  if (isDocsAllowlistedPath(repoRelPattern)) return true;
+  if (repoRelPattern === "docs" || repoRelPattern.startsWith("docs/")) return true;
+  if (repoRelPattern === ".github" || repoRelPattern.startsWith(".github/")) return true;
+  const firstSegment = repoRelPattern.split("/", 1)[0];
+  return GLOB_META_RE.test(firstSegment);
 }
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -294,20 +217,23 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
 };
 
 function decodeHtmlEntities(value: string): string {
-  return value.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
-    if (dec !== undefined) {
-      const cp = Number.parseInt(dec, 10);
-      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-    }
-    if (hex !== undefined) {
-      const cp = Number.parseInt(hex, 16);
-      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-    }
-    if (named !== undefined) {
-      return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;
-    }
-    return match;
-  });
+  return value.replace(
+    /&(?:#(\d+);?|#[xX]([0-9a-fA-F]+);?|([a-zA-Z]+);)/g,
+    (match, dec, hex, named) => {
+      if (dec !== undefined) {
+        const cp = Number.parseInt(dec, 10);
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      if (hex !== undefined) {
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      if (named !== undefined) {
+        return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;
+      }
+      return match;
+    },
+  );
 }
 
 function resolveHtmlAssetRef(srcRoot: string, repoRoot: string, rawRef: string): string | null {
@@ -375,9 +301,9 @@ function visitModuleSpecifiers(
   visit(sourceFile);
 }
 
-const HTML_ASSET_TAG_RE = /<(script|link|img)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+const HTML_ASSET_TAG_RE = /<(script|link|img)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
 const HTML_ATTR_RE = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-const INLINE_SCRIPT_RE = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/gi;
+const INLINE_SCRIPT_RE = /<script(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script\s*>/gi;
 
 export function findDocsImportsInSrc(srcRoot: string, repoRoot: string): string[] {
   const realRepoRoot = realpathSync.native(repoRoot);
@@ -411,7 +337,7 @@ export function findDocsImportsInSrc(srcRoot: string, repoRoot: string): string[
       violations.add(label);
       return;
     }
-    const firstGlob = resolvedPattern.search(/[*?[{]/);
+    const firstGlob = resolvedPattern.search(GLOB_META_RE);
     if (firstGlob === -1) {
       recordIfDocs(resolvedPattern, label);
       return;
@@ -519,14 +445,18 @@ function extractGoEmbedDirectives(content: string): Array<{ line: number; text: 
 
     if (state === "code") {
       if (ch === "/" && next === "/") {
-        const atColZero = i === 0 || content[i - 1] === "\n";
+        let j = i - 1;
+        while (j >= 0 && (content[j] === " " || content[j] === "\t")) {
+          j -= 1;
+        }
+        const onlyHorizontalWsBefore = j < 0 || content[j] === "\n";
         const start = i;
         const directiveLine = line;
         while (i < content.length && content[i] !== "\n") {
           i += 1;
         }
         const rawComment = content.slice(start, i).replace(/\r$/, "");
-        if (atColZero && /^\/\/go:embed\b/.test(rawComment)) {
+        if (onlyHorizontalWsBefore && /^\/\/go:embed\b/.test(rawComment)) {
           directives.push({ line: directiveLine, text: rawComment.trim() });
         }
         if (i < content.length && content[i] === "\n") {
@@ -904,8 +834,31 @@ function extractWorkflowStepRun(yml: string, stepName: string): string {
   return `${body.join("\n")}\n`;
 }
 
-function runGit(cwd: string, args: string[]): string {
-  const res = spawnSync("git", args, { cwd, encoding: "utf8" });
+export function isolatedGitEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  extra: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (!key.startsWith("GIT_")) {
+      env[key] = value;
+    }
+  }
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = "/dev/null";
+  return { ...env, ...extra };
+}
+
+function runGit(
+  cwd: string,
+  args: string[],
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): string {
+  const res = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+    cwd,
+    env: isolatedGitEnv(baseEnv),
+    encoding: "utf8",
+  });
   if (res.error) throw res.error;
   if (res.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed (${res.status}): ${res.stderr}`);
@@ -913,7 +866,10 @@ function runGit(cwd: string, args: string[]): string {
   return res.stdout.trim();
 }
 
-function initWorkflowFixtureRepo(classifierScript?: string): {
+function initWorkflowFixtureRepo(
+  classifierScript?: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): {
   repoDir: string;
   outDir: string;
   baseSha: string;
@@ -922,10 +878,10 @@ function initWorkflowFixtureRepo(classifierScript?: string): {
   const repoDir = mkdtempSync(join(tmpdir(), "ci-scope-wf-repo-"));
   const outDir = mkdtempSync(join(tmpdir(), "ci-scope-wf-out-"));
   try {
-    runGit(repoDir, ["init"]);
-    runGit(repoDir, ["config", "user.email", "test@example.com"]);
-    runGit(repoDir, ["config", "user.name", "Test"]);
-    runGit(repoDir, ["config", "commit.gpgsign", "false"]);
+    runGit(repoDir, ["init"], baseEnv);
+    runGit(repoDir, ["config", "user.email", "test@example.com"], baseEnv);
+    runGit(repoDir, ["config", "user.name", "Test"], baseEnv);
+    runGit(repoDir, ["config", "commit.gpgsign", "false"], baseEnv);
 
     writeFixture(repoDir, "README.md", "# Base\n");
     const destScript = join(repoDir, "scripts", "ci-scope.sh");
@@ -937,9 +893,9 @@ function initWorkflowFixtureRepo(classifierScript?: string): {
     }
     chmodSync(destScript, 0o755);
 
-    runGit(repoDir, ["add", "."]);
-    runGit(repoDir, ["commit", "-m", "base"]);
-    const baseSha = runGit(repoDir, ["rev-parse", "HEAD"]);
+    runGit(repoDir, ["add", "."], baseEnv);
+    runGit(repoDir, ["commit", "-m", "base"], baseEnv);
+    const baseSha = runGit(repoDir, ["rev-parse", "HEAD"], baseEnv);
     return {
       repoDir,
       outDir,
@@ -961,18 +917,23 @@ function runWorkflowScopeStep(
   repoDir: string,
   outDir: string,
   baseSha: string,
-  eventName = "pull_request",
+  options: {
+    eventName?: string;
+    baseEnv?: NodeJS.ProcessEnv;
+    extraEnv?: Record<string, string>;
+  } = {},
 ): { status: number | null; stdout: string; stderr: string; githubOutput: string } {
+  const { eventName = "pull_request", baseEnv = process.env, extraEnv = {} } = options;
   const githubOutputPath = join(outDir, `github-output-${Math.random().toString(36).slice(2)}`);
   writeFileSync(githubOutputPath, "");
   const res = spawnSync("bash", ["-c", scopeScript], {
     cwd: repoDir,
-    env: {
-      ...process.env,
+    env: isolatedGitEnv(baseEnv, {
       EVENT_NAME: eventName,
       BASE_SHA: baseSha,
       GITHUB_OUTPUT: githubOutputPath,
-    },
+      ...extraEnv,
+    }),
     encoding: "utf8",
   });
   expect(res.error).toBeUndefined();
@@ -1024,24 +985,144 @@ describe("live CI workflow guard (.github/workflows/ci.yml)", () => {
     }
   });
 
-  it("forces full CI on self-change of scripts/ci-scope.sh without invoking the classifier", () => {
-    const fixture = initWorkflowFixtureRepo();
+  it("isolates fixture Git commands and workflow subprocess from inherited GIT_* env vars", () => {
+    const parentDir = mkdtempSync(join(tmpdir(), "ci-scope-parent-repo-"));
+    let fixture: ReturnType<typeof initWorkflowFixtureRepo> | null = null;
     try {
-      const sentinel = join(fixture.outDir, "classifier-invoked");
-      const stubPath = join(fixture.repoDir, "scripts", "ci-scope.sh");
-      writeFileSync(
-        stubPath,
-        `#!/usr/bin/env bash\ntouch "${sentinel}"\nprintf 'docs=false\\nfrontend=false\\ngo=false\\n'\n`,
+      runGit(parentDir, ["init"]);
+      runGit(parentDir, ["config", "user.email", "parent@example.com"]);
+      runGit(parentDir, ["config", "user.name", "Parent Author"]);
+      runGit(parentDir, ["config", "commit.gpgsign", "false"]);
+      writeFixture(parentDir, "README.md", "# Parent\n");
+      runGit(parentDir, ["add", "."]);
+      runGit(parentDir, ["commit", "-m", "parent init"]);
+      const parentHead = runGit(parentDir, ["rev-parse", "HEAD"]);
+
+      const pollutedEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_DIR: join(parentDir, ".git"),
+        GIT_WORK_TREE: parentDir,
+        GIT_INDEX_FILE: join(parentDir, ".git", "index"),
+        GIT_COMMON_DIR: join(parentDir, ".git"),
+        GIT_OBJECT_DIRECTORY: join(parentDir, ".git", "objects"),
+      };
+
+      const cleaned = isolatedGitEnv(pollutedEnv);
+      expect(cleaned.GIT_DIR).toBeUndefined();
+      expect(cleaned.GIT_WORK_TREE).toBeUndefined();
+      expect(cleaned.GIT_INDEX_FILE).toBeUndefined();
+      expect(cleaned.GIT_CONFIG_NOSYSTEM).toBe("1");
+      expect(cleaned.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+
+      fixture = initWorkflowFixtureRepo(undefined, pollutedEnv);
+      writeFixture(fixture.repoDir, "README.md", "# Child docs update\n");
+      runGit(fixture.repoDir, ["add", "README.md"], pollutedEnv);
+      runGit(fixture.repoDir, ["commit", "-m", "child docs update"], pollutedEnv);
+
+      const result = runWorkflowScopeStep(
+        scopeScript,
+        fixture.repoDir,
+        fixture.outDir,
+        fixture.baseSha,
+        { baseEnv: pollutedEnv },
       );
-      chmodSync(stubPath, 0o755);
-      runGit(fixture.repoDir, ["add", "scripts/ci-scope.sh"]);
-      runGit(fixture.repoDir, ["commit", "-m", "modify classifier"]);
+      expect(result.status).toBe(0);
+      expect(result.githubOutput).toBe("docs=true\nfrontend=false\ngo=false\n");
+
+      expect(runGit(parentDir, ["rev-parse", "HEAD"])).toBe(parentHead);
+      expect(runGit(parentDir, ["config", "--local", "user.name"])).toBe("Parent Author");
+      expect(runGit(parentDir, ["status", "--porcelain"])).toBe("");
+    } finally {
+      fixture?.cleanup();
+      rmSync(parentDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ".github/workflows/ci.yml",
+    "scripts/ci-scope.sh",
+    "src/ci-scope.test.ts",
+  ])("forces full CI on self-change of %s without invoking the classifier", (selfPath) => {
+    const sentinel = join(tmpdir(), `ci-scope-wf-self-${Math.random().toString(36).slice(2)}`);
+    const stub = `#!/usr/bin/env bash\ntouch "${sentinel}"\nprintf 'docs=false\\nfrontend=false\\ngo=false\\n'\n`;
+    const fixture = initWorkflowFixtureRepo(stub);
+    try {
+      if (selfPath === "scripts/ci-scope.sh") {
+        writeFixture(fixture.repoDir, selfPath, `${stub}# touched\n`);
+        chmodSync(join(fixture.repoDir, selfPath), 0o755);
+      } else {
+        writeFixture(fixture.repoDir, selfPath, `# modified ${selfPath}\n`);
+      }
+      runGit(fixture.repoDir, ["add", selfPath]);
+      runGit(fixture.repoDir, ["commit", "-m", `modify ${selfPath}`]);
 
       const result = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, fixture.baseSha);
       expect(result.status).toBe(0);
       expect(result.githubOutput).toBe("docs=true\nfrontend=true\ngo=true\n");
       expect(existsSync(sentinel)).toBe(false);
     } finally {
+      rmSync(sentinel, { force: true });
+      fixture.cleanup();
+    }
+  });
+
+  it("fails closed to full CI without invoking classifier when git diff fails", () => {
+    const sentinel = join(tmpdir(), `ci-scope-wf-diff-fail-${Math.random().toString(36).slice(2)}`);
+    const fakeBin = mkdtempSync(join(tmpdir(), "ci-scope-fakebin-git-"));
+    const stub = `#!/usr/bin/env bash\ntouch "${sentinel}"\nprintf 'docs=false\\nfrontend=false\\ngo=false\\n'\n`;
+    const fixture = initWorkflowFixtureRepo(stub);
+    try {
+      writeFixture(fixture.repoDir, "README.md", "# Docs change\n");
+      runGit(fixture.repoDir, ["add", "README.md"]);
+      runGit(fixture.repoDir, ["commit", "-m", "docs change"]);
+
+      const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+      expect(realGit).not.toBe("");
+      const fakeGit = join(fakeBin, "git");
+      writeFileSync(
+        fakeGit,
+        `#!/usr/bin/env bash\nif [ "\${1:-}" = "diff" ]; then\n  exit 1\nfi\nexec "${realGit}" "$@"\n`,
+      );
+      chmodSync(fakeGit, 0o755);
+
+      const result = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, fixture.baseSha, {
+        extraEnv: { PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("git diff failed");
+      expect(result.githubOutput).toBe("docs=true\nfrontend=true\ngo=true\n");
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      rmSync(sentinel, { force: true });
+      rmSync(fakeBin, { recursive: true, force: true });
+      fixture.cleanup();
+    }
+  });
+
+  it("fails closed to full CI without invoking classifier when self-change grep fails", () => {
+    const sentinel = join(tmpdir(), `ci-scope-wf-grep-fail-${Math.random().toString(36).slice(2)}`);
+    const fakeBin = mkdtempSync(join(tmpdir(), "ci-scope-fakebin-grep-"));
+    const stub = `#!/usr/bin/env bash\ntouch "${sentinel}"\nprintf 'docs=false\\nfrontend=false\\ngo=false\\n'\n`;
+    const fixture = initWorkflowFixtureRepo(stub);
+    try {
+      writeFixture(fixture.repoDir, "README.md", "# Docs change\n");
+      runGit(fixture.repoDir, ["add", "README.md"]);
+      runGit(fixture.repoDir, ["commit", "-m", "docs change"]);
+
+      const fakeGrep = join(fakeBin, "grep");
+      writeFileSync(fakeGrep, "#!/usr/bin/env bash\nexit 2\n");
+      chmodSync(fakeGrep, 0o755);
+
+      const result = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, fixture.baseSha, {
+        extraEnv: { PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Self-change grep failed (exit 2)");
+      expect(result.githubOutput).toBe("docs=true\nfrontend=true\ngo=true\n");
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      rmSync(sentinel, { force: true });
+      rmSync(fakeBin, { recursive: true, force: true });
       fixture.cleanup();
     }
   });
@@ -1207,16 +1288,19 @@ describe("repo invariants for path-scoped CI", () => {
           'const a = import.meta.glob("/docs/*.md", { eager: true, query: "?raw", import: "default" });',
           'const b = import.meta.glob(["./clean/*.ts", "../docs/screenshots/*.png"]);',
           'const c = import.meta.glob("./clean/*.ts");',
-          "export const used = [a, b, c];",
+          'const d = import.meta.glob("/docs/nested/release-*");',
+          'const e = import.meta.glob("@/components/*.tsx");',
+          'const f = import.meta.glob("/src/**/*.ts");',
+          "export const used = [a, b, c, d, e, f];",
         ].join("\n"),
       );
-      expect(findDocsImportsInSrc(srcDir, tmp)).toEqual(["App.tsx:1", "App.tsx:2"]);
+      expect(findDocsImportsInSrc(srcDir, tmp)).toEqual(["App.tsx:1", "App.tsx:2", "App.tsx:4"]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("findDocsImportsInSrc catches docs-only inline script imports and entity-encoded asset refs in index.html while ignoring data-src", () => {
+  it("findDocsImportsInSrc catches docs-only inline script imports and entity-encoded asset refs in index.html while ignoring data-src and custom elements", () => {
     const tmp = mkdtempSync(join(tmpdir(), "ci-scope-html-imp-"));
     try {
       const srcDir = join(tmp, "src");
@@ -1232,7 +1316,9 @@ describe("repo invariants for path-scoped CI", () => {
           '    <script type="module" src="/docs/guide.md?raw"></script>',
           '    <img src="/docs/screenshots/a.png" />',
           '    <img data-src="/docs/screenshots/a.png" />',
+          '    <img-preview src="/docs/screenshots/a.png"></img-preview>',
           '    <img src="&#47;docs/screenshots/a.png" />',
+          '    <img src="&#47docs/screenshots/a.png" />',
           '    <script type="module" src="&#x2f;docs/guide.md?raw"></script>',
           "  </head>",
           "  <body>",
@@ -1243,10 +1329,11 @@ describe("repo invariants for path-scoped CI", () => {
         ].join("\n"),
       );
       expect(findDocsImportsInSrc(srcDir, tmp)).toEqual([
-        "index.html:12",
+        "index.html:10",
+        "index.html:11",
+        "index.html:14",
         "index.html:5",
         "index.html:6",
-        "index.html:8",
         "index.html:9",
       ]);
     } finally {
@@ -1334,6 +1421,31 @@ describe("repo invariants for path-scoped CI", () => {
       rmSync(tmpEmpty, { recursive: true, force: true });
       rmSync(tmpSym, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("checkWebassetsEmbedWholeDir catches indented //go:embed directives inside grouped var (...) blocks", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ci-scope-embed-grouped-"));
+    try {
+      writeFixture(
+        tmp,
+        "internal/webassets/embed_dist.go",
+        [
+          "//go:build embedweb",
+          "package webassets",
+          "//go:embed all:dist",
+          "var distFS embed.FS",
+          "var (",
+          "\t//go:embed dist/favicon.ico",
+          "\ticon embed.FS",
+          ")",
+        ].join("\n"),
+      );
+      expect(checkWebassetsEmbedWholeDir(join(tmp, "internal", "webassets"), tmp)).toEqual([
+        "embed_dist.go:6: disallowed embed directive '//go:embed dist/favicon.ico' (only '//go:embed all:dist' is permitted)",
+      ]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
