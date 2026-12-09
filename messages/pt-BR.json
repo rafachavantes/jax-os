@@ -853,6 +853,7 @@
       "statusDev": "Build de dev",
       "statusNotInstalled": "Não instalado",
       "statusUnavailable": "Indisponível",
+      "majorBadge": "Major — verifique breaking changes",
       "copyCommand": "Copiar comando",
       "copied": "Copiado",
       "releaseNotes": "Notas da versão",

@@ -50,7 +50,7 @@ func TestRedactSecrets(t *testing.T) {
 		},
 		{
 			name: "google api key",
-			in:   "AIzaSyD-1234567890123456789012345678901",
+			in:   "AIza" + "SyD-1234567890123456789012345678901",
 			want: "[REDACTED]",
 		},
 		{

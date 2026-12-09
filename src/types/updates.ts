@@ -12,6 +12,7 @@ export type UpdateItem = {
   currentVersion: string | null;
   latestVersion: string | null;
   status: UpdateStatus;
+  majorUpdate?: boolean;
   updateCommand: string;
   releaseUrl: string | null;
   error: string | null;

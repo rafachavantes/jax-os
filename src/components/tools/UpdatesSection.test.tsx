@@ -6,6 +6,7 @@ import { installTestDom, type MountedHarness } from "@/spa/testDom";
 import { UPDATES_QUERY_KEY } from "@/lib/updatesQuery";
 import { useUpdateGeneralSettingsMutation } from "@/lib/settingsQuery";
 import { Sidebar } from "@/components/Sidebar";
+import en from "../../../messages/en-US.json";
 import { UpdatesSection } from "./UpdatesSection";
 
 vi.mock("use-intl", () => ({
@@ -226,5 +227,49 @@ describe("UpdatesSection", () => {
     expect(dom.container.textContent).not.toContain("updateAvailablePill");
     expect(dom.container.textContent).not.toContain("Claude Code");
     expect(dom.container.textContent).toContain("v0.1.0");
+  });
+
+  it("shows the major update warning badge only for update_available items with majorUpdate: true", async () => {
+    const openCodeMajor = {
+      id: "opencode",
+      label: "OpenCode",
+      currentVersion: "1.18.34",
+      latestVersion: "2.4.6",
+      status: "update_available",
+      majorUpdate: true,
+      updateCommand: "opencode upgrade",
+      releaseUrl: "https://github.com/anomalyco/opencode/releases/tag/v2.4.6",
+      error: null,
+    };
+    const codexMinor = {
+      id: "codex",
+      label: "Codex",
+      currentVersion: "0.42.0",
+      latestVersion: "0.43.0",
+      status: "update_available",
+      majorUpdate: false,
+      updateCommand: "npm i -g @openai/codex@latest",
+      releaseUrl: null,
+      error: null,
+    };
+    const snapshot = makeSnapshot(2, [openCodeMajor, codexMinor]);
+    snapshot.jaxos = { ...snapshot.jaxos, majorUpdate: false } as typeof snapshot.jaxos;
+
+    const { dom } = await mountSection(vi.fn(async () => jsonResponse({ ok: true, data: snapshot })));
+
+    expect(en.tools.updates.majorBadge).toBe("Major — check breaking changes");
+    const majorBadges = dom.findAll(
+      (el) => el.tagName.toLowerCase() === "span" && el.textContent === "majorBadge",
+    );
+    expect(majorBadges).toHaveLength(1);
+    expect(majorBadges[0].className).toContain("text-danger");
+
+    dom.unmount();
+    qc?.clear();
+
+    const nonMajorSnapshot = makeSnapshot(1, [codexMinor]);
+    nonMajorSnapshot.jaxos = { ...nonMajorSnapshot.jaxos, majorUpdate: false } as typeof nonMajorSnapshot.jaxos;
+    const mounted = await mountSection(vi.fn(async () => jsonResponse({ ok: true, data: nonMajorSnapshot })));
+    expect(mounted.dom.container.textContent).not.toContain("majorBadge");
   });
 });
