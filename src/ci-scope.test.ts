@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,9 +133,22 @@ function listProductionSources(srcRoot: string): string[] {
   return results.sort();
 }
 
-function isStrictlyInsideRoot(realTarget: string, realRoot: string): boolean {
+function tryRealpath(target: string): { ok: true; real: string } | { ok: false } {
+  try {
+    return { ok: true, real: realpathSync.native(target) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isContained(realRoot: string, realTarget: string, allowEqual = false): boolean {
   const rel = relative(realRoot, realTarget);
-  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  if (rel === "") return allowEqual;
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function isRepoRelative(relToRepo: string): boolean {
+  return relToRepo !== "" && relToRepo !== ".." && !relToRepo.startsWith("../") && !isAbsolute(relToRepo);
 }
 
 function lineAtOffset(text: string, offset: number): number {
@@ -161,8 +174,144 @@ function resolveSpecifier(
   return null;
 }
 
+function resolveGlobPattern(
+  srcRoot: string,
+  repoRoot: string,
+  fromFileAbs: string,
+  rawPattern: string,
+): string | null {
+  const withoutNegation = rawPattern.startsWith("!") ? rawPattern.slice(1) : rawPattern;
+  const stripped = withoutNegation.replace(/#.*$/, "").replace(/\?[a-zA-Z0-9_=&%-]*$/, "");
+  if (stripped.startsWith("@/")) {
+    return resolve(srcRoot, stripped.slice(2));
+  }
+  if (stripped.startsWith("./") || stripped.startsWith("../")) {
+    return resolve(dirname(fromFileAbs), stripped);
+  }
+  if (stripped.startsWith("/") && !stripped.startsWith("//")) {
+    return resolve(repoRoot, stripped.slice(1));
+  }
+  return null;
+}
+
+const DOCS_SAMPLE_PATHS: readonly string[] = [
+  ...DOCS_ROOT_FILES,
+  "docs/guide.md",
+  "docs/nested/guide.md",
+  "docs/screenshots/a.png",
+  "docs/screenshots/a.jpg",
+  "docs/screenshots/a.jpeg",
+  "docs/screenshots/a.webp",
+  ".github/ISSUE_TEMPLATE/bug.md",
+];
+
+function globToRegExp(pattern: string): RegExp {
+  let out = "^";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        i += 1;
+        if (pattern[i + 1] === "/") {
+          i += 1;
+          out += "(?:.*/)?";
+        } else {
+          out += ".*";
+        }
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (ch === "{") {
+      const close = pattern.indexOf("}", i + 1);
+      if (close !== -1) {
+        const parts = pattern
+          .slice(i + 1, close)
+          .split(",")
+          .map((p) => p.replace(/[.+^$|()\\[\]{}]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]"));
+        out += `(?:${parts.join("|")})`;
+        i = close;
+      } else {
+        out += "\\{";
+      }
+    } else if (ch === "[") {
+      const close = pattern.indexOf("]", i + 1);
+      if (close !== -1) {
+        let cls = pattern.slice(i + 1, close);
+        if (cls.startsWith("!")) cls = `^${cls.slice(1)}`;
+        out += `[${cls}]`;
+        i = close;
+      } else {
+        out += "\\[";
+      }
+    } else if (/[.+^$|()\\]/.test(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += "$";
+  return new RegExp(out);
+}
+
+function canGlobMatchDocsAllowlist(relToRepo: string): boolean {
+  if (!isRepoRelative(relToRepo)) return false;
+  if (isDocsAllowlistedPath(relToRepo)) return true;
+  if (!/[*?[{]/.test(relToRepo)) return false;
+
+  const re = globToRegExp(relToRepo);
+  if (DOCS_SAMPLE_PATHS.some((sample) => re.test(sample))) return true;
+
+  const segments = relToRepo.split("/");
+  const concreteDir = segments
+    .slice(0, -1)
+    .map((seg) => (/[*?[{]/.test(seg) ? "a" : seg))
+    .join("/");
+  if (concreteDir !== "") {
+    const candidates = [
+      `${concreteDir}/a.md`,
+      `${concreteDir}/a.png`,
+      `${concreteDir}/a.jpg`,
+      `${concreteDir}/a.jpeg`,
+      `${concreteDir}/a.webp`,
+    ];
+    if (candidates.some((c) => isDocsAllowlistedPath(c) && re.test(c))) return true;
+  }
+
+  return false;
+}
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  quot: '"',
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  sol: "/",
+  num: "#",
+  quest: "?",
+};
+
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    if (named !== undefined) {
+      return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;
+    }
+    return match;
+  });
+}
+
 function resolveHtmlAssetRef(srcRoot: string, repoRoot: string, rawRef: string): string | null {
-  const ref = rawRef.trim().split(/[?#]/, 1)[0];
+  const ref = decodeHtmlEntities(rawRef).trim().split(/[?#]/, 1)[0];
   if (ref === "" || ref.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(ref)) {
     return null;
   }
@@ -178,6 +327,7 @@ function resolveHtmlAssetRef(srcRoot: string, repoRoot: string, rawRef: string):
 function visitModuleSpecifiers(
   sourceFile: ts.SourceFile,
   onSpecifier: (specNode: ts.StringLiteralLike) => void,
+  onGlobPattern?: (patternNode: ts.StringLiteralLike) => void,
 ): void {
   const visit = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
@@ -201,6 +351,23 @@ function visitModuleSpecifiers(
       const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
       if ((isDynamicImport || isRequire) && ts.isStringLiteralLike(node.arguments[0])) {
         onSpecifier(node.arguments[0]);
+      } else if (
+        onGlobPattern
+        && ts.isPropertyAccessExpression(node.expression)
+        && (node.expression.name.text === "glob" || node.expression.name.text === "globEager")
+        && ts.isMetaProperty(node.expression.expression)
+        && node.expression.expression.keywordToken === ts.SyntaxKind.ImportKeyword
+      ) {
+        const firstArg = node.arguments[0];
+        if (ts.isStringLiteralLike(firstArg)) {
+          onGlobPattern(firstArg);
+        } else if (ts.isArrayLiteralExpression(firstArg)) {
+          for (const elem of firstArg.elements) {
+            if (ts.isStringLiteralLike(elem)) {
+              onGlobPattern(elem);
+            }
+          }
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -209,73 +376,130 @@ function visitModuleSpecifiers(
 }
 
 const HTML_ASSET_TAG_RE = /<(script|link|img)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+const HTML_ATTR_RE = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 const INLINE_SCRIPT_RE = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/gi;
 
 export function findDocsImportsInSrc(srcRoot: string, repoRoot: string): string[] {
+  const realRepoRoot = realpathSync.native(repoRoot);
+  const resolvedSrc = tryRealpath(srcRoot);
+  if (!resolvedSrc.ok || !statSync(resolvedSrc.real).isDirectory() || !isContained(realRepoRoot, resolvedSrc.real, true)) {
+    return ["srcRoot: unsafe source directory"];
+  }
+  const realSrcRoot = resolvedSrc.real;
+
   const violations = new Set<string>();
-  const resolvedRepoRoot = resolve(repoRoot);
   const recordIfDocs = (resolvedTarget: string | null, label: string) => {
     if (resolvedTarget === null) return;
-    const relToRepo = relative(resolvedRepoRoot, resolvedTarget).replace(/\\/g, "/");
-    if (
-      relToRepo !== ""
-      && relToRepo !== ".."
-      && !relToRepo.startsWith("../")
-      && !isAbsolute(relToRepo)
-      && isDocsAllowlistedPath(relToRepo)
-    ) {
+    const relToRepo = relative(realRepoRoot, resolvedTarget).replace(/\\/g, "/");
+    if (isRepoRelative(relToRepo) && isDocsAllowlistedPath(relToRepo)) {
       violations.add(label);
+      return;
+    }
+    const resolvedReal = tryRealpath(resolvedTarget);
+    if (resolvedReal.ok) {
+      const canonicalRel = relative(realRepoRoot, resolvedReal.real).replace(/\\/g, "/");
+      if (!isContained(realRepoRoot, resolvedReal.real, false) || isDocsAllowlistedPath(canonicalRel)) {
+        violations.add(label);
+      }
     }
   };
 
-  for (const rel of listProductionSources(srcRoot)) {
-    const absFile = resolve(srcRoot, rel);
-    const content = readFileSync(absFile, "utf8");
+  const recordIfDocsGlob = (resolvedPattern: string | null, label: string) => {
+    if (resolvedPattern === null) return;
+    const relToRepo = relative(realRepoRoot, resolvedPattern).replace(/\\/g, "/");
+    if (canGlobMatchDocsAllowlist(relToRepo)) {
+      violations.add(label);
+      return;
+    }
+    const firstGlob = resolvedPattern.search(/[*?[{]/);
+    if (firstGlob === -1) {
+      recordIfDocs(resolvedPattern, label);
+      return;
+    }
+    const prefixBeforeGlob = resolvedPattern.slice(0, firstGlob);
+    const lastSep = prefixBeforeGlob.lastIndexOf(sep);
+    if (lastSep > 0) {
+      const staticDir = prefixBeforeGlob.slice(0, lastSep);
+      const remainder = resolvedPattern.slice(lastSep + 1);
+      const resolvedDir = tryRealpath(staticDir);
+      if (resolvedDir.ok) {
+        if (!isContained(realRepoRoot, resolvedDir.real, true)) {
+          violations.add(label);
+          return;
+        }
+        const canonicalRel = relative(realRepoRoot, join(resolvedDir.real, remainder)).replace(/\\/g, "/");
+        if (canGlobMatchDocsAllowlist(canonicalRel)) {
+          violations.add(label);
+        }
+      }
+    }
+  };
+
+  for (const rel of listProductionSources(realSrcRoot)) {
+    const absFile = resolve(realSrcRoot, rel);
+    const resolvedFile = tryRealpath(absFile);
+    if (!resolvedFile.ok || !isContained(realRepoRoot, resolvedFile.real, false) || !statSync(resolvedFile.real).isFile()) {
+      violations.add(`${rel}: unsafe source file`);
+      continue;
+    }
+    const content = readFileSync(resolvedFile.real, "utf8");
     const sourceFile = ts.createSourceFile(rel, content, ts.ScriptTarget.Latest, true, scriptKindFor(rel));
-    visitModuleSpecifiers(sourceFile, (specNode) => {
-      const resolved = resolveSpecifier(srcRoot, resolvedRepoRoot, absFile, specNode.text);
-      const { line } = sourceFile.getLineAndCharacterOfPosition(specNode.getStart(sourceFile));
-      recordIfDocs(resolved, `${rel}:${line + 1}`);
-    });
+    visitModuleSpecifiers(
+      sourceFile,
+      (specNode) => {
+        const resolved = resolveSpecifier(realSrcRoot, realRepoRoot, resolvedFile.real, specNode.text);
+        const { line } = sourceFile.getLineAndCharacterOfPosition(specNode.getStart(sourceFile));
+        recordIfDocs(resolved, `${rel}:${line + 1}`);
+      },
+      (patternNode) => {
+        const resolved = resolveGlobPattern(realSrcRoot, realRepoRoot, resolvedFile.real, patternNode.text);
+        const { line } = sourceFile.getLineAndCharacterOfPosition(patternNode.getStart(sourceFile));
+        recordIfDocsGlob(resolved, `${rel}:${line + 1}`);
+      },
+    );
   }
 
-  const indexPath = join(repoRoot, "index.html");
+  const indexPath = join(realRepoRoot, "index.html");
   if (existsSync(indexPath)) {
-    const realRepoRoot = realpathSync.native(repoRoot);
-    let realIndexPath: string | null = null;
-    try {
-      realIndexPath = realpathSync.native(indexPath);
-    } catch {
-      realIndexPath = null;
-    }
-    if (realIndexPath !== null && isStrictlyInsideRoot(realIndexPath, realRepoRoot) && statSync(realIndexPath).isFile()) {
-      const html = readFileSync(realIndexPath, "utf8");
+    const resolvedIndex = tryRealpath(indexPath);
+    if (resolvedIndex.ok && isContained(realRepoRoot, resolvedIndex.real, false) && statSync(resolvedIndex.real).isFile()) {
+      const html = readFileSync(resolvedIndex.real, "utf8");
+      const htmlWithoutComments = html.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, " "));
 
-      for (const tagMatch of html.matchAll(HTML_ASSET_TAG_RE)) {
+      for (const tagMatch of htmlWithoutComments.matchAll(HTML_ASSET_TAG_RE)) {
         const tag = tagMatch[1].toLowerCase();
+        const targetAttr = tag === "link" ? "href" : "src";
         const attrs = tagMatch[2];
         const attrsOffset = (tagMatch.index ?? 0) + 1 + tagMatch[1].length;
-        const attrRe = tag === "link"
-          ? /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi
-          : /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
-        for (const attrMatch of attrs.matchAll(attrRe)) {
-          const rawRef = attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? "";
-          const resolved = resolveHtmlAssetRef(srcRoot, resolvedRepoRoot, rawRef);
+        for (const attrMatch of attrs.matchAll(HTML_ATTR_RE)) {
+          const attrName = attrMatch[1].toLowerCase();
+          if (attrName !== targetAttr) continue;
+          const rawRef = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4];
+          if (rawRef === undefined) continue;
+          const resolved = resolveHtmlAssetRef(realSrcRoot, realRepoRoot, rawRef);
           const line = lineAtOffset(html, attrsOffset + (attrMatch.index ?? 0));
           recordIfDocs(resolved, `index.html:${line}`);
         }
       }
 
-      for (const scriptMatch of html.matchAll(INLINE_SCRIPT_RE)) {
+      for (const scriptMatch of htmlWithoutComments.matchAll(INLINE_SCRIPT_RE)) {
         const body = scriptMatch[2];
         if (body.trim() === "") continue;
         const bodyStart = (scriptMatch.index ?? 0) + "<script".length + scriptMatch[1].length + 1;
         const sourceFile = ts.createSourceFile("index.html", body, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-        visitModuleSpecifiers(sourceFile, (specNode) => {
-          const resolved = resolveSpecifier(srcRoot, resolvedRepoRoot, resolve(resolvedRepoRoot, "index.html"), specNode.text);
-          const line = lineAtOffset(html, bodyStart + specNode.getStart(sourceFile));
-          recordIfDocs(resolved, `index.html:${line}`);
-        });
+        visitModuleSpecifiers(
+          sourceFile,
+          (specNode) => {
+            const resolved = resolveSpecifier(realSrcRoot, realRepoRoot, resolvedIndex.real, specNode.text);
+            const line = lineAtOffset(html, bodyStart + specNode.getStart(sourceFile));
+            recordIfDocs(resolved, `index.html:${line}`);
+          },
+          (patternNode) => {
+            const resolved = resolveGlobPattern(realSrcRoot, realRepoRoot, resolvedIndex.real, patternNode.text);
+            const line = lineAtOffset(html, bodyStart + patternNode.getStart(sourceFile));
+            recordIfDocsGlob(resolved, `index.html:${line}`);
+          },
+        );
       }
     }
   }
@@ -283,15 +507,112 @@ export function findDocsImportsInSrc(srcRoot: string, repoRoot: string): string[
   return [...violations].sort();
 }
 
+function extractGoEmbedDirectives(content: string): Array<{ line: number; text: string }> {
+  const directives: Array<{ line: number; text: string }> = [];
+  type State = "code" | "blockComment" | "rawString" | "doubleQuotedString" | "runeLiteral";
+  let state: State = "code";
+  let line = 1;
+
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    const next = content[i + 1];
+
+    if (state === "code") {
+      if (ch === "/" && next === "/") {
+        const atColZero = i === 0 || content[i - 1] === "\n";
+        const start = i;
+        const directiveLine = line;
+        while (i < content.length && content[i] !== "\n") {
+          i += 1;
+        }
+        const rawComment = content.slice(start, i).replace(/\r$/, "");
+        if (atColZero && /^\/\/go:embed\b/.test(rawComment)) {
+          directives.push({ line: directiveLine, text: rawComment.trim() });
+        }
+        if (i < content.length && content[i] === "\n") {
+          line += 1;
+        }
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        state = "blockComment";
+        i += 1;
+        continue;
+      }
+      if (ch === "`") {
+        state = "rawString";
+        continue;
+      }
+      if (ch === '"') {
+        state = "doubleQuotedString";
+        continue;
+      }
+      if (ch === "'") {
+        state = "runeLiteral";
+        continue;
+      }
+      if (ch === "\n") {
+        line += 1;
+      }
+    } else if (state === "blockComment") {
+      if (ch === "*" && next === "/") {
+        state = "code";
+        i += 1;
+        continue;
+      }
+      if (ch === "\n") {
+        line += 1;
+      }
+    } else if (state === "rawString") {
+      if (ch === "`") {
+        state = "code";
+        continue;
+      }
+      if (ch === "\n") {
+        line += 1;
+      }
+    } else if (state === "doubleQuotedString") {
+      if (ch === "\\") {
+        if (next === "\n") line += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        state = "code";
+        continue;
+      }
+      if (ch === "\n") {
+        state = "code";
+        line += 1;
+      }
+    } else if (state === "runeLiteral") {
+      if (ch === "\\") {
+        if (next === "\n") line += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === "'") {
+        state = "code";
+        continue;
+      }
+      if (ch === "\n") {
+        state = "code";
+        line += 1;
+      }
+    }
+  }
+
+  return directives;
+}
+
 export function checkWebassetsEmbedWholeDir(webassetsDir: string, repoRoot: string): string[] {
   const realRepoRoot = realpathSync.native(repoRoot);
-  let realWebassetsDir: string;
-  try {
-    realWebassetsDir = realpathSync.native(webassetsDir);
-  } catch {
+  const resolvedWebassets = tryRealpath(webassetsDir);
+  if (!resolvedWebassets.ok) {
     return ["webassets directory is missing or a dangling symlink"];
   }
-  if (!isStrictlyInsideRoot(realWebassetsDir, realRepoRoot) || !statSync(realWebassetsDir).isDirectory()) {
+  const realWebassetsDir = resolvedWebassets.real;
+  if (!isContained(realRepoRoot, realWebassetsDir, false) || !statSync(realWebassetsDir).isDirectory()) {
     return ["webassets directory resolves outside repo root or is not a directory"];
   }
 
@@ -300,17 +621,14 @@ export function checkWebassetsEmbedWholeDir(webassetsDir: string, repoRoot: stri
 
   const scanGoFile = (realFile: string, relPath: string) => {
     const content = readFileSync(realFile, "utf8");
-    content.split("\n").forEach((line, idx) => {
-      const trimmed = line.trim();
-      if (/^\/\/go:embed\b/.test(trimmed)) {
-        directiveCount += 1;
-        if (trimmed !== "//go:embed all:dist") {
-          violations.push(
-            `${relPath}:${idx + 1}: disallowed embed directive '${trimmed}' (only '//go:embed all:dist' is permitted)`,
-          );
-        }
+    for (const directive of extractGoEmbedDirectives(content)) {
+      directiveCount += 1;
+      if (directive.text !== "//go:embed all:dist") {
+        violations.push(
+          `${relPath}:${directive.line}: disallowed embed directive '${directive.text}' (only '//go:embed all:dist' is permitted)`,
+        );
       }
-    });
+    }
   };
 
   const walk = (absDir: string, relDir: string) => {
@@ -319,22 +637,20 @@ export function checkWebassetsEmbedWholeDir(webassetsDir: string, repoRoot: stri
       const relPath = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
 
       if (entry.isSymbolicLink()) {
-        let realTarget: string;
-        try {
-          realTarget = realpathSync.native(entryPath);
-        } catch {
+        const resolvedTarget = tryRealpath(entryPath);
+        if (!resolvedTarget.ok) {
           violations.push(`${relPath}: dangling symlink inside webassets`);
           continue;
         }
-        if (!isStrictlyInsideRoot(realTarget, realRepoRoot)) {
+        if (!isContained(realRepoRoot, resolvedTarget.real, false)) {
           violations.push(`${relPath}: symlink resolves outside repo root`);
           continue;
         }
         if (entry.name.endsWith(".go") && !entry.name.endsWith("_test.go")) {
-          if (!statSync(realTarget).isFile()) {
+          if (!statSync(resolvedTarget.real).isFile()) {
             violations.push(`${relPath}: non-regular .go symlink target`);
           } else {
-            scanGoFile(realTarget, relPath);
+            scanGoFile(resolvedTarget.real, relPath);
           }
         }
         // Do not follow directory symlinks.
@@ -347,18 +663,16 @@ export function checkWebassetsEmbedWholeDir(webassetsDir: string, repoRoot: stri
       }
 
       if (entry.name.endsWith(".go") && !entry.name.endsWith("_test.go")) {
-        let realFile: string;
-        try {
-          realFile = realpathSync.native(entryPath);
-        } catch {
+        const resolvedFile = tryRealpath(entryPath);
+        if (!resolvedFile.ok) {
           violations.push(`${relPath}: unreadable .go file`);
           continue;
         }
-        if (!isStrictlyInsideRoot(realFile, realRepoRoot) || !statSync(realFile).isFile()) {
+        if (!isContained(realRepoRoot, resolvedFile.real, false) || !statSync(resolvedFile.real).isFile()) {
           violations.push(`${relPath}: .go file resolves outside repo root or is not a regular file`);
           continue;
         }
-        scanGoFile(realFile, relPath);
+        scanGoFile(resolvedFile.real, relPath);
       }
     }
   };
@@ -530,27 +844,258 @@ describe("scripts/ci-scope.sh classifier", () => {
   });
 });
 
+function extractWorkflowStepRun(yml: string, stepName: string): string {
+  const lines = yml.split(/\r?\n/);
+  const escaped = stepName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stepHeaderRe = new RegExp(`^(\\s*)-\\s+name:\\s+${escaped}\\s*$`);
+  let stepIndent = -1;
+  let i = 0;
+
+  for (; i < lines.length; i++) {
+    const match = lines[i].match(stepHeaderRe);
+    if (match) {
+      stepIndent = match[1].length;
+      i += 1;
+      break;
+    }
+  }
+  if (stepIndent === -1) {
+    throw new Error(`Workflow step not found: ${stepName}`);
+  }
+
+  let runIndent = -1;
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() === "") continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent <= stepIndent) break;
+    const runMatch = line.match(/^(\s*)run:\s*\|-?\s*$/);
+    if (runMatch) {
+      runIndent = runMatch[1].length;
+      i += 1;
+      break;
+    }
+  }
+  if (runIndent === -1) {
+    throw new Error(`Multiline run block not found for step: ${stepName}`);
+  }
+
+  const body: string[] = [];
+  let blockIndent = -1;
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() === "") {
+      body.push("");
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    if (blockIndent === -1) {
+      if (indent <= runIndent) break;
+      blockIndent = indent;
+    } else if (indent < blockIndent) {
+      break;
+    }
+    body.push(line.slice(blockIndent));
+  }
+
+  while (body.length > 0 && body[body.length - 1] === "") {
+    body.pop();
+  }
+  return `${body.join("\n")}\n`;
+}
+
+function runGit(cwd: string, args: string[]): string {
+  const res = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed (${res.status}): ${res.stderr}`);
+  }
+  return res.stdout.trim();
+}
+
+function initWorkflowFixtureRepo(classifierScript?: string): {
+  repoDir: string;
+  outDir: string;
+  baseSha: string;
+  cleanup: () => void;
+} {
+  const repoDir = mkdtempSync(join(tmpdir(), "ci-scope-wf-repo-"));
+  const outDir = mkdtempSync(join(tmpdir(), "ci-scope-wf-out-"));
+  try {
+    runGit(repoDir, ["init"]);
+    runGit(repoDir, ["config", "user.email", "test@example.com"]);
+    runGit(repoDir, ["config", "user.name", "Test"]);
+    runGit(repoDir, ["config", "commit.gpgsign", "false"]);
+
+    writeFixture(repoDir, "README.md", "# Base\n");
+    const destScript = join(repoDir, "scripts", "ci-scope.sh");
+    mkdirSync(dirname(destScript), { recursive: true });
+    if (classifierScript !== undefined) {
+      writeFileSync(destScript, classifierScript);
+    } else {
+      copyFileSync(SCRIPT_PATH, destScript);
+    }
+    chmodSync(destScript, 0o755);
+
+    runGit(repoDir, ["add", "."]);
+    runGit(repoDir, ["commit", "-m", "base"]);
+    const baseSha = runGit(repoDir, ["rev-parse", "HEAD"]);
+    return {
+      repoDir,
+      outDir,
+      baseSha,
+      cleanup: () => {
+        rmSync(repoDir, { recursive: true, force: true });
+        rmSync(outDir, { recursive: true, force: true });
+      },
+    };
+  } catch (err) {
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(outDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+function runWorkflowScopeStep(
+  scopeScript: string,
+  repoDir: string,
+  outDir: string,
+  baseSha: string,
+  eventName = "pull_request",
+): { status: number | null; stdout: string; stderr: string; githubOutput: string } {
+  const githubOutputPath = join(outDir, `github-output-${Math.random().toString(36).slice(2)}`);
+  writeFileSync(githubOutputPath, "");
+  const res = spawnSync("bash", ["-c", scopeScript], {
+    cwd: repoDir,
+    env: {
+      ...process.env,
+      EVENT_NAME: eventName,
+      BASE_SHA: baseSha,
+      GITHUB_OUTPUT: githubOutputPath,
+    },
+    encoding: "utf8",
+  });
+  expect(res.error).toBeUndefined();
+  return {
+    status: res.status,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    githubOutput: readFileSync(githubOutputPath, "utf8"),
+  };
+}
+
 describe("live CI workflow guard (.github/workflows/ci.yml)", () => {
+  const workflowYml = readFileSync(WORKFLOW_PATH, "utf8");
+  const scopeScript = extractWorkflowStepRun(workflowYml, "Detect changed scope");
+
   it("preserves job id ci, immutable BASE_SHA diff/log, self-change guard, output validation, and ci-scope.test.ts", () => {
-    const yml = readFileSync(WORKFLOW_PATH, "utf8");
-    expect(yml).toMatch(/^\s{2}ci:\s*$/m);
-    expect(yml).toContain("BASE_SHA: ${{ github.event.pull_request.base.sha }}");
-    expect(yml).not.toMatch(/git (diff|log)[^\n]*origin\//);
-    expect(yml).toMatch(/git diff -z --no-renames --name-only "\$\{BASE_SHA\}\.\.HEAD"/);
-    expect(yml).toContain("./scripts/ci-scope.sh --null");
-    expect(yml).toContain("-e '.github/workflows/ci.yml'");
-    expect(yml).toContain("-e 'scripts/ci-scope.sh'");
-    expect(yml).toContain("-e 'src/ci-scope.test.ts'");
-    expect(yml).toContain("^docs=(true|false)$");
-    expect(yml).toContain("^frontend=(true|false)$");
-    expect(yml).toContain("^go=(true|false)$");
-    expect(yml).toContain('docs=false');
-    expect(yml).toContain('frontend=false');
-    expect(yml).toContain('go=false');
-    expect(yml).toContain('cmp -s "$out_tmp"');
-    expect(yml).toMatch(
+    expect(workflowYml).toMatch(/^\s{2}ci:\s*$/m);
+    expect(workflowYml).toContain("BASE_SHA: ${{ github.event.pull_request.base.sha }}");
+    expect(workflowYml).not.toMatch(/git (diff|log)[^\n]*origin\//);
+    expect(workflowYml).toMatch(/git diff -z --no-renames --name-only "\$\{BASE_SHA\}\.\.HEAD"/);
+    expect(workflowYml).toContain("./scripts/ci-scope.sh --null");
+    expect(workflowYml).toContain("-e '.github/workflows/ci.yml'");
+    expect(workflowYml).toContain("-e 'scripts/ci-scope.sh'");
+    expect(workflowYml).toContain("-e 'src/ci-scope.test.ts'");
+    expect(workflowYml).toContain("^docs=(true|false)$");
+    expect(workflowYml).toContain("^frontend=(true|false)$");
+    expect(workflowYml).toContain("^go=(true|false)$");
+    expect(workflowYml).toContain("docs=false");
+    expect(workflowYml).toContain("frontend=false");
+    expect(workflowYml).toContain("go=false");
+    expect(workflowYml).toContain('cmp -s "$out_tmp"');
+    expect(workflowYml).toMatch(
       /- name: Static checks\n\s+if: steps\.scope\.outputs\.frontend == 'true'\n\s+run: pnpm exec vitest run[^\n]*\bsrc\/ci-scope\.test\.ts\b/,
     );
+  });
+
+  it("executes Detect changed scope on a docs-only commit and emits narrow docs-only flags", () => {
+    const fixture = initWorkflowFixtureRepo();
+    try {
+      writeFixture(fixture.repoDir, "README.md", "# Updated docs\n");
+      runGit(fixture.repoDir, ["add", "README.md"]);
+      runGit(fixture.repoDir, ["commit", "-m", "docs update"]);
+
+      const result = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, fixture.baseSha);
+      expect(result.status).toBe(0);
+      expect(result.githubOutput).toBe("docs=true\nfrontend=false\ngo=false\n");
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("forces full CI on self-change of scripts/ci-scope.sh without invoking the classifier", () => {
+    const fixture = initWorkflowFixtureRepo();
+    try {
+      const sentinel = join(fixture.outDir, "classifier-invoked");
+      const stubPath = join(fixture.repoDir, "scripts", "ci-scope.sh");
+      writeFileSync(
+        stubPath,
+        `#!/usr/bin/env bash\ntouch "${sentinel}"\nprintf 'docs=false\\nfrontend=false\\ngo=false\\n'\n`,
+      );
+      chmodSync(stubPath, 0o755);
+      runGit(fixture.repoDir, ["add", "scripts/ci-scope.sh"]);
+      runGit(fixture.repoDir, ["commit", "-m", "modify classifier"]);
+
+      const result = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, fixture.baseSha);
+      expect(result.status).toBe(0);
+      expect(result.githubOutput).toBe("docs=true\nfrontend=true\ngo=true\n");
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it.each([
+    {
+      label: "all-false output",
+      stubBody: "printf 'docs=false\\nfrontend=false\\ngo=false\\n'",
+    },
+    {
+      label: "NUL byte in output",
+      stubBody: "printf 'docs=true\\0\\nfrontend=false\\ngo=false\\n'",
+    },
+    {
+      label: "non-zero classifier exit",
+      stubBody: "exit 1",
+    },
+  ])("fails closed to full CI on malformed classifier behavior ($label)", ({ stubBody }) => {
+    const sentinel = join(tmpdir(), `ci-scope-wf-called-${Math.random().toString(36).slice(2)}`);
+    const fixture = initWorkflowFixtureRepo(
+      `#!/usr/bin/env bash\ntouch "${sentinel}"\n${stubBody}\n`,
+    );
+    try {
+      writeFixture(fixture.repoDir, "README.md", "# Docs change triggering stub classifier\n");
+      runGit(fixture.repoDir, ["add", "README.md"]);
+      runGit(fixture.repoDir, ["commit", "-m", "docs change"]);
+
+      const result = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, fixture.baseSha);
+      expect(result.status).toBe(0);
+      expect(result.githubOutput).toBe("docs=true\nfrontend=true\ngo=true\n");
+      expect(existsSync(sentinel)).toBe(true);
+    } finally {
+      rmSync(sentinel, { force: true });
+      fixture.cleanup();
+    }
+  });
+
+  it("fails closed to full CI when BASE_SHA is invalid or unreachable", () => {
+    const fixture = initWorkflowFixtureRepo();
+    try {
+      writeFixture(fixture.repoDir, "README.md", "# Docs change\n");
+      runGit(fixture.repoDir, ["add", "README.md"]);
+      runGit(fixture.repoDir, ["commit", "-m", "docs change"]);
+
+      const unreachable = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, "0".repeat(40));
+      expect(unreachable.status).toBe(0);
+      expect(unreachable.githubOutput).toBe("docs=true\nfrontend=true\ngo=true\n");
+
+      const invalid = runWorkflowScopeStep(scopeScript, fixture.repoDir, fixture.outDir, "not-a-sha");
+      expect(invalid.status).toBe(0);
+      expect(invalid.githubOutput).toBe("docs=true\nfrontend=true\ngo=true\n");
+    } finally {
+      fixture.cleanup();
+    }
   });
 });
 
@@ -624,7 +1169,54 @@ describe("repo invariants for path-scoped CI", () => {
     }
   });
 
-  it("findDocsImportsInSrc catches docs-only inline script imports and asset refs in index.html", () => {
+  it("findDocsImportsInSrc rejects a symlinked srcRoot pointing outside the repo without reading external files", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ci-scope-srcroot-"));
+    const outside = mkdtempSync(join(tmpdir(), "ci-scope-srcroot-out-"));
+    try {
+      writeFixture(outside, "leak.ts", 'import g from "../docs/guide.md?raw";\nexport const x = g;\n');
+      symlinkSync(outside, join(tmp, "src"));
+      expect(findDocsImportsInSrc(join(tmp, "src"), tmp)).toEqual(["srcRoot: unsafe source directory"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("findDocsImportsInSrc catches in-tree symlink imports pointing to docs-only files", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ci-scope-sym-imp-"));
+    try {
+      const srcDir = join(tmp, "src");
+      writeFixture(tmp, "docs/guide.md", "# Guide\n");
+      mkdirSync(srcDir, { recursive: true });
+      symlinkSync(join("..", "docs", "guide.md"), join(srcDir, "guide.md"));
+      writeFixture(tmp, "src/App.tsx", 'import g from "./guide.md?raw";\nexport const x = g;\n');
+      expect(findDocsImportsInSrc(srcDir, tmp)).toEqual(["App.tsx:1"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("findDocsImportsInSrc catches Vite import.meta.glob patterns matching docs-only paths while ignoring clean src globs", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ci-scope-glob-imp-"));
+    try {
+      const srcDir = join(tmp, "src");
+      writeFixture(
+        tmp,
+        "src/App.tsx",
+        [
+          'const a = import.meta.glob("/docs/*.md", { eager: true, query: "?raw", import: "default" });',
+          'const b = import.meta.glob(["./clean/*.ts", "../docs/screenshots/*.png"]);',
+          'const c = import.meta.glob("./clean/*.ts");',
+          "export const used = [a, b, c];",
+        ].join("\n"),
+      );
+      expect(findDocsImportsInSrc(srcDir, tmp)).toEqual(["App.tsx:1", "App.tsx:2"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("findDocsImportsInSrc catches docs-only inline script imports and entity-encoded asset refs in index.html while ignoring data-src", () => {
     const tmp = mkdtempSync(join(tmpdir(), "ci-scope-html-imp-"));
     try {
       const srcDir = join(tmp, "src");
@@ -639,6 +1231,9 @@ describe("repo invariants for path-scoped CI", () => {
           '    <link rel="icon" href="/src/app/icon.svg" />',
           '    <script type="module" src="/docs/guide.md?raw"></script>',
           '    <img src="/docs/screenshots/a.png" />',
+          '    <img data-src="/docs/screenshots/a.png" />',
+          '    <img src="&#47;docs/screenshots/a.png" />',
+          '    <script type="module" src="&#x2f;docs/guide.md?raw"></script>',
           "  </head>",
           "  <body>",
           '    <script type="module">import g from "/docs/guide.md?raw";</script>',
@@ -648,8 +1243,10 @@ describe("repo invariants for path-scoped CI", () => {
         ].join("\n"),
       );
       expect(findDocsImportsInSrc(srcDir, tmp)).toEqual([
+        "index.html:12",
         "index.html:5",
         "index.html:6",
+        "index.html:8",
         "index.html:9",
       ]);
     } finally {
@@ -659,6 +1256,33 @@ describe("repo invariants for path-scoped CI", () => {
 
   it("checkWebassetsEmbedWholeDir passes on live internal/webassets", () => {
     expect(checkWebassetsEmbedWholeDir(WEBASSETS_DIR, REPO_ROOT)).toEqual([]);
+  });
+
+  it("checkWebassetsEmbedWholeDir ignores //go:embed lines inside block comments and raw strings", () => {
+    const tmpBlock = mkdtempSync(join(tmpdir(), "ci-scope-embed-block-"));
+    const tmpRaw = mkdtempSync(join(tmpdir(), "ci-scope-embed-raw-"));
+    try {
+      writeFixture(
+        tmpBlock,
+        "internal/webassets/embed_dist.go",
+        "package webassets\n/*\n//go:embed all:dist\n*/\nvar x int\n",
+      );
+      expect(checkWebassetsEmbedWholeDir(join(tmpBlock, "internal", "webassets"), tmpBlock)).toEqual([
+        "missing //go:embed all:dist directive across internal/webassets",
+      ]);
+
+      writeFixture(
+        tmpRaw,
+        "internal/webassets/embed_dist.go",
+        "package webassets\nconst s = `\n//go:embed all:dist\n`\n",
+      );
+      expect(checkWebassetsEmbedWholeDir(join(tmpRaw, "internal", "webassets"), tmpRaw)).toEqual([
+        "missing //go:embed all:dist directive across internal/webassets",
+      ]);
+    } finally {
+      rmSync(tmpBlock, { recursive: true, force: true });
+      rmSync(tmpRaw, { recursive: true, force: true });
+    }
   });
 
   it("checkWebassetsEmbedWholeDir rejects per-file embeds in additional .go files, zero directives, and out-of-tree symlinks", () => {
