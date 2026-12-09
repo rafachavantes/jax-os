@@ -546,6 +546,51 @@ func TestRunDoctorUpdatesColdCacheSilent(t *testing.T) {
 	}
 }
 
+func TestRunDoctorUpdateAdvisoriesMajorAndMinor(t *testing.T) {
+	e, opts := doctorFixture(t)
+	opts.Get = func(url string) (int, map[string]any, error) {
+		if strings.Contains(url, "/api/updates") {
+			return 200, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"jaxos": map[string]any{
+						"id": "jaxos", "currentVersion": "1.0.0", "latestVersion": "2.0.0",
+						"status": "update_available", "majorUpdate": true, "updateCommand": "jaxos update",
+					},
+					"agents": []any{
+						map[string]any{
+							"id": "codex", "currentVersion": "0.174.0", "latestVersion": "0.175.0",
+							"status": "update_available", "majorUpdate": false, "updateCommand": "codex update",
+						},
+						map[string]any{
+							"id": "opencode", "currentVersion": "1.18.34", "latestVersion": "2.4.6",
+							"status": "update_available", "majorUpdate": true, "updateCommand": "opencode upgrade",
+						},
+					},
+				},
+			}, nil
+		}
+		return 200, map[string]any{"ok": true}, nil
+	}
+	lines, code := RunDoctor(e, opts)
+	if code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"update:jaxos 1.0.0 -> 2.0.0 (major — check breaking changes) — run: jaxos update",
+		"update:codex 0.174.0 -> 0.175.0 — run: codex update",
+		"update:opencode 1.18.34 -> 2.4.6 (major — check breaking changes) — run: opencode upgrade",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "update:codex 0.174.0 -> 0.175.0 (major") {
+		t.Fatalf("non-major update got major warning:\n%s", joined)
+	}
+}
+
 func containsLine(values []string, needle string) bool {
 	for _, value := range values {
 		if value == needle {

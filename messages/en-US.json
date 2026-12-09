@@ -853,6 +853,7 @@
       "statusDev": "Dev build",
       "statusNotInstalled": "Not installed",
       "statusUnavailable": "Unavailable",
+      "majorBadge": "Major — check breaking changes",
       "copyCommand": "Copy command",
       "copied": "Copied",
       "releaseNotes": "Release notes",

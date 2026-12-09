@@ -231,8 +231,7 @@ func updateAdvisoryLines(body map[string]any) []string {
 		status := stringField(jaxos, "status")
 		current := stringField(jaxos, "currentVersion")
 		if status == "update_available" {
-			lines = append(lines, fmt.Sprintf("update:jaxos %s -> %s — run: %s",
-				current, stringField(jaxos, "latestVersion"), stringField(jaxos, "updateCommand")))
+			lines = append(lines, formatUpdateLine("jaxos", jaxos))
 		} else if current != "" {
 			lines = append(lines, fmt.Sprintf("version:jaxos %s (%s)", current, status))
 		}
@@ -243,11 +242,19 @@ func updateAdvisoryLines(body map[string]any) []string {
 		if !ok || stringField(agent, "status") != "update_available" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("update:%s %s -> %s — run: %s",
-			stringField(agent, "id"), stringField(agent, "currentVersion"),
-			stringField(agent, "latestVersion"), stringField(agent, "updateCommand")))
+		lines = append(lines, formatUpdateLine(stringField(agent, "id"), agent))
 	}
 	return lines
+}
+
+func formatUpdateLine(id string, item map[string]any) string {
+	cur := stringField(item, "currentVersion")
+	latest := stringField(item, "latestVersion")
+	cmd := stringField(item, "updateCommand")
+	if major, _ := item["majorUpdate"].(bool); major {
+		return fmt.Sprintf("update:%s %s -> %s (major — check breaking changes) — run: %s", id, cur, latest, cmd)
+	}
+	return fmt.Sprintf("update:%s %s -> %s — run: %s", id, cur, latest, cmd)
 }
 
 func stringField(m map[string]any, key string) string {

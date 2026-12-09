@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +32,7 @@ type UpdateItem struct {
 	CurrentVersion *string      `json:"currentVersion"`
 	LatestVersion  *string      `json:"latestVersion"`
 	Status         UpdateStatus `json:"status"`
+	MajorUpdate    bool         `json:"majorUpdate"`
 	UpdateCommand  string       `json:"updateCommand"`
 	ReleaseURL     *string      `json:"releaseUrl"`
 	Error          *string      `json:"error"`
@@ -50,6 +53,7 @@ type CheckerOptions struct {
 	JaxosVersion       string
 	ReadSettings       func() (core.GeneralSettings, error)
 	ResolveTool        func(string) string
+	EvalSymlinks       func(string) (string, error)
 	RunVersion         func(ctx context.Context, path string) (string, error)
 	GitHubClient       *http.Client
 	NPMClient          *http.Client
@@ -97,6 +101,9 @@ func NewChecker(opts CheckerOptions) *Checker {
 	}
 	if opts.ResolveTool == nil {
 		opts.ResolveTool = func(string) string { return "" }
+	}
+	if opts.EvalSymlinks == nil {
+		opts.EvalSymlinks = filepath.EvalSymlinks
 	}
 	if opts.RunVersion == nil {
 		opts.RunVersion = func(ctx context.Context, path string) (string, error) {
@@ -319,18 +326,74 @@ var agentSpecs = []agentSpec{
 	{id: "agy", label: "Antigravity", binary: "agy", bit: 8},
 }
 
-func updateCommand(id string) string {
+func npmPkg(id string) string {
+	switch id {
+	case "claude":
+		return "@anthropic-ai/claude-code"
+	case "codex":
+		return "@openai/codex"
+	case "opencode":
+		return "opencode-ai"
+	default:
+		return ""
+	}
+}
+
+func containsAnyPath(a, b string, needles ...string) bool {
+	for _, needle := range needles {
+		if strings.Contains(a, needle) || strings.Contains(b, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func detectUpdateCommand(id, toolPath string, evalSymlinks func(string) (string, error)) string {
 	switch id {
 	case "jaxos":
 		return "jaxos update"
+	case "agy":
+		return "agy update"
+	}
+	pkg := npmPkg(id)
+	if pkg == "" {
+		return ""
+	}
+	real := toolPath
+	if toolPath != "" && evalSymlinks != nil {
+		if resolved, err := evalSymlinks(toolPath); err == nil && resolved != "" {
+			real = resolved
+		}
+	}
+	realSlash := filepath.ToSlash(real)
+	origSlash := filepath.ToSlash(toolPath)
+	switch {
+	case containsAnyPath(realSlash, origSlash, "/Cellar/", "/homebrew/", "/linuxbrew/", "/.linuxbrew/"):
+		switch id {
+		case "claude":
+			if containsAnyPath(realSlash, origSlash, "/Cellar/") {
+				return "brew upgrade claude-code"
+			}
+			return "brew upgrade --cask claude-code"
+		case "codex":
+			return "brew upgrade codex"
+		case "opencode":
+			return "brew upgrade opencode"
+		}
+	case containsAnyPath(realSlash, origSlash, "/.pnpm", "/pnpm/"):
+		return "pnpm add -g " + pkg
+	case containsAnyPath(realSlash, origSlash, "/.bun/"):
+		return "bun add -g " + pkg
+	case containsAnyPath(realSlash, origSlash, "/node_modules/", "/.nvm/", "/.volta/", "/volta/"):
+		return "npm i -g " + pkg
+	}
+	switch id {
 	case "claude":
 		return "claude update"
 	case "codex":
-		return "npm i -g @openai/codex"
+		return "codex update"
 	case "opencode":
 		return "opencode upgrade"
-	case "agy":
-		return "agy update"
 	}
 	return ""
 }
@@ -362,11 +425,11 @@ func (c *Checker) probe(parent context.Context, mask uint8) *UpdateSnapshot {
 	}
 	wg.Wait()
 	available := 0
-	if jaxos.Status == StatusUpdateAvailable {
+	if jaxos.Status == StatusUpdateAvailable && !jaxos.MajorUpdate {
 		available++
 	}
 	for _, item := range agents {
-		if item.Status == StatusUpdateAvailable {
+		if item.Status == StatusUpdateAvailable && !item.MajorUpdate {
 			available++
 		}
 	}
@@ -380,7 +443,7 @@ func (c *Checker) probe(parent context.Context, mask uint8) *UpdateSnapshot {
 }
 
 func (c *Checker) probeJaxos(parent context.Context) UpdateItem {
-	item := UpdateItem{ID: "jaxos", Label: "Jax OS", UpdateCommand: updateCommand("jaxos")}
+	item := UpdateItem{ID: "jaxos", Label: "Jax OS", UpdateCommand: detectUpdateCommand("jaxos", "", c.opts.EvalSymlinks)}
 	current, parsed := ParseSemVer(c.opts.JaxosVersion)
 	dev := !parsed || c.opts.JaxosVersion == "dev"
 	if dev {
@@ -412,6 +475,7 @@ func (c *Checker) probeJaxos(parent context.Context) UpdateItem {
 		item.Status = StatusUpToDate
 	} else {
 		item.Status = StatusUpdateAvailable
+		item.MajorUpdate = compareNumeric(latest.Major, current.Major) > 0
 	}
 	return item
 }
@@ -427,8 +491,12 @@ func jaxosFailure(item UpdateItem, dev bool, serr *SafeError) UpdateItem {
 }
 
 func (c *Checker) probeAgent(parent context.Context, spec agentSpec) UpdateItem {
-	item := UpdateItem{ID: spec.id, Label: spec.label, UpdateCommand: updateCommand(spec.id)}
 	path := c.opts.ResolveTool(spec.binary)
+	item := UpdateItem{
+		ID:            spec.id,
+		Label:         spec.label,
+		UpdateCommand: detectUpdateCommand(spec.id, path, c.opts.EvalSymlinks),
+	}
 	if path == "" {
 		item.Status = StatusNotInstalled
 		return item
@@ -465,6 +533,7 @@ func (c *Checker) probeAgent(parent context.Context, spec agentSpec) UpdateItem 
 		item.Status = StatusUpToDate
 	} else {
 		item.Status = StatusUpdateAvailable
+		item.MajorUpdate = compareNumeric(latest.Major, installed.Major) > 0
 	}
 	return item
 }

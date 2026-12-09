@@ -115,8 +115,15 @@ export function UpdatesSection() {
                 <span className="font-medium">{item.label}</span>
                 <span className="font-mono text-[11.5px] text-body-ink">{formatUpdateVersion(item.currentVersion)}</span>
                 <span className="font-mono text-[11.5px] text-body-ink">{formatUpdateVersion(item.latestVersion)}</span>
-                <span className={`inline-block w-fit rounded-full border px-2 py-0.5 text-[11px] ${STATUS_CLASS[item.status]}`}>
-                  {t(STATUS_LABEL[item.status])}
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className={`inline-block w-fit rounded-full border px-2 py-0.5 text-[11px] ${STATUS_CLASS[item.status]}`}>
+                    {t(STATUS_LABEL[item.status])}
+                  </span>
+                  {item.status === "update_available" && item.majorUpdate ? (
+                    <span className="inline-block w-fit rounded-full border border-danger/30 bg-danger/15 px-2 py-0.5 text-[11px] text-danger">
+                      {t("majorBadge")}
+                    </span>
+                  ) : null}
                 </span>
                 <span className="flex min-w-0 flex-wrap items-center gap-2">
                   <code className="min-w-0 break-all rounded bg-surface-2 px-2 py-1 font-mono text-[11px] text-body-ink">

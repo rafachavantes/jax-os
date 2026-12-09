@@ -618,3 +618,175 @@ func TestCheckerSignedRedirectSanitized(t *testing.T) {
 		t.Fatalf("jaxos = %+v", jaxos)
 	}
 }
+
+func TestDetectUpdateCommand(t *testing.T) {
+	noSymlink := func(p string) (string, error) { return p, nil }
+	errSymlink := func(string) (string, error) { return "", errors.New("not found") }
+
+	cases := []struct {
+		name     string
+		id       string
+		toolPath string
+		eval     func(string) (string, error)
+		want     string
+	}{
+		{
+			name: "jaxos always jaxos update",
+			id:   "jaxos", toolPath: "/home/u/.local/bin/jaxos", eval: noSymlink,
+			want: "jaxos update",
+		},
+		{
+			name: "agy always agy update",
+			id:   "agy", toolPath: "/home/u/.local/bin/agy", eval: noSymlink,
+			want: "agy update",
+		},
+		{
+			name: "codex standalone direct",
+			id:   "codex", toolPath: "/home/u/.codex/packages/standalone/0.174.0/codex", eval: noSymlink,
+			want: "codex update",
+		},
+		{
+			name: "codex symlinked to standalone",
+			id:   "codex", toolPath: "/home/u/.local/bin/codex",
+			eval: func(p string) (string, error) { return "/home/u/.codex/packages/standalone/0.174.0/codex", nil },
+			want: "codex update",
+		},
+		{
+			name: "codex npm node_modules",
+			id:   "codex", toolPath: "/usr/local/lib/node_modules/@openai/codex/bin/codex.js", eval: noSymlink,
+			want: "npm i -g @openai/codex",
+		},
+		{
+			name: "codex symlinked into npm node_modules",
+			id:   "codex", toolPath: "/usr/local/bin/codex",
+			eval: func(p string) (string, error) { return "/usr/local/lib/node_modules/@openai/codex/bin/codex.js", nil },
+			want: "npm i -g @openai/codex",
+		},
+		{
+			name: "claude nvm install",
+			id:   "claude", toolPath: "/home/u/.nvm/versions/node/v22.0.0/bin/claude", eval: errSymlink,
+			want: "npm i -g @anthropic-ai/claude-code",
+		},
+		{
+			name: "opencode volta install",
+			id:   "opencode", toolPath: "/home/u/.volta/bin/opencode", eval: errSymlink,
+			want: "npm i -g opencode-ai",
+		},
+		{
+			name: "codex pnpm global with nested node_modules",
+			id:   "codex", toolPath: "/home/u/.local/share/pnpm/codex",
+			eval: func(p string) (string, error) {
+				return "/home/u/.local/share/pnpm/global/5/.pnpm/@openai+codex@0.174.0/node_modules/@openai/codex/bin/codex.js", nil
+			},
+			want: "pnpm add -g @openai/codex",
+		},
+		{
+			name: "claude pnpm path",
+			id:   "claude", toolPath: "/home/u/pnpm/claude", eval: errSymlink,
+			want: "pnpm add -g @anthropic-ai/claude-code",
+		},
+		{
+			name: "opencode bun global",
+			id:   "opencode", toolPath: "/home/u/.bun/bin/opencode",
+			eval: func(p string) (string, error) {
+				return "/home/u/.bun/install/global/node_modules/opencode-ai/bin/opencode", nil
+			},
+			want: "bun add -g opencode-ai",
+		},
+		{
+			name: "codex homebrew cellar",
+			id:   "codex", toolPath: "/opt/homebrew/bin/codex",
+			eval: func(p string) (string, error) { return "/opt/homebrew/Cellar/codex/0.174.0/bin/codex", nil },
+			want: "brew upgrade codex",
+		},
+		{
+			name: "claude homebrew cellar formula",
+			id:   "claude", toolPath: "/opt/homebrew/bin/claude",
+			eval: func(p string) (string, error) { return "/opt/homebrew/Cellar/claude-code/2.1.337/bin/claude", nil },
+			want: "brew upgrade claude-code",
+		},
+		{
+			name: "claude homebrew cask",
+			id:   "claude", toolPath: "/opt/homebrew/bin/claude",
+			eval: func(p string) (string, error) { return "/opt/homebrew/Caskroom/claude-code/2.1.337/claude", nil },
+			want: "brew upgrade --cask claude-code",
+		},
+		{
+			name: "opencode linuxbrew",
+			id:   "opencode", toolPath: "/home/linuxbrew/.linuxbrew/bin/opencode", eval: errSymlink,
+			want: "brew upgrade opencode",
+		},
+		{
+			name: "codex not installed default",
+			id:   "codex", toolPath: "", eval: noSymlink,
+			want: "codex update",
+		},
+		{
+			name: "claude not installed default",
+			id:   "claude", toolPath: "", eval: noSymlink,
+			want: "claude update",
+		},
+		{
+			name: "opencode not installed default",
+			id:   "opencode", toolPath: "", eval: noSymlink,
+			want: "opencode upgrade",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := detectUpdateCommand(tc.id, tc.toolPath, tc.eval); got != tc.want {
+				t.Fatalf("detectUpdateCommand(%q, %q) = %q, want %q", tc.id, tc.toolPath, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckerMajorUpdateFlagAndBadgeCount(t *testing.T) {
+	f := newCheckerFixture(t, core.AgentIntegrations{Codex: true, Opencode: true}, "v2.0.0")
+	f.tools = map[string]string{
+		"codex":    "/home/u/.local/bin/codex",
+		"opencode": "/home/u/.opencode/bin/opencode",
+	}
+	f.versions = map[string]string{
+		"/home/u/.local/bin/codex":       "codex-cli 0.174.0",
+		"/home/u/.opencode/bin/opencode": "1.18.34",
+	}
+	// jaxos: 2.0.0 -> 10.0.0 (major jump, also exercises numeric comparison "10" > "2")
+	// opencode: 1.18.34 -> 2.4.6 (major jump -> MajorUpdate=true, excluded from UpdatesAvailable)
+	// codex: 0.174.0 -> 0.175.0 (minor jump -> MajorUpdate=false, counted in UpdatesAvailable)
+	f.setRoute("/jaxos", jsonRoute(`{"tag_name":"v10.0.0"}`))
+	f.setRoute("/opencode", jsonRoute(`{"tag_name":"v2.4.6"}`))
+	f.setRoute("/codex", jsonRoute(`{"version":"0.175.0"}`))
+
+	c := f.checker(func(o *CheckerOptions) {
+		o.EvalSymlinks = func(p string) (string, error) {
+			if p == "/home/u/.local/bin/codex" {
+				return "/home/u/.codex/packages/standalone/0.174.0/codex", nil
+			}
+			return p, nil
+		}
+	})
+	snap, err := c.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if snap.Jaxos.Status != StatusUpdateAvailable || !snap.Jaxos.MajorUpdate {
+		t.Fatalf("jaxos = %+v, want StatusUpdateAvailable with MajorUpdate=true", snap.Jaxos)
+	}
+	opencode := itemByID(t, snap, "opencode")
+	if opencode.Status != StatusUpdateAvailable || !opencode.MajorUpdate {
+		t.Fatalf("opencode = %+v, want StatusUpdateAvailable with MajorUpdate=true", opencode)
+	}
+	codex := itemByID(t, snap, "codex")
+	if codex.Status != StatusUpdateAvailable || codex.MajorUpdate {
+		t.Fatalf("codex = %+v, want StatusUpdateAvailable with MajorUpdate=false", codex)
+	}
+	if codex.UpdateCommand != "codex update" {
+		t.Fatalf("codex.UpdateCommand = %q, want %q", codex.UpdateCommand, "codex update")
+	}
+	if snap.UpdatesAvailable != 1 {
+		t.Fatalf("snap.UpdatesAvailable = %d, want 1 (only non-major codex update)", snap.UpdatesAvailable)
+	}
+}
