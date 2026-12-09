@@ -195,14 +195,38 @@ function resolveGlobPattern(
 }
 
 const GLOB_META_RE = /[*?[{]/;
+const DOCS_GLOB_ALLOWED_EXT_RE = /\.(md|png|jpg|jpeg|webp)$/;
+
+function literalTrailingExt(pattern: string): string | null {
+  const lastMeta = Math.max(
+    pattern.lastIndexOf("*"),
+    pattern.lastIndexOf("?"),
+    pattern.lastIndexOf("["),
+    pattern.lastIndexOf("]"),
+    pattern.lastIndexOf("{"),
+    pattern.lastIndexOf("}"),
+  );
+  const tail = lastMeta === -1 ? pattern : pattern.slice(lastMeta + 1);
+  const lastSlash = tail.lastIndexOf("/");
+  const baseTail = lastSlash === -1 ? tail : tail.slice(lastSlash + 1);
+  const match = /\.[A-Za-z0-9_-]+$/.exec(baseTail);
+  return match ? match[0] : null;
+}
 
 function canGlobMatchDocsAllowlist(repoRelPattern: string): boolean {
   if (!isRepoRelative(repoRelPattern)) return false;
   if (isDocsAllowlistedPath(repoRelPattern)) return true;
-  if (repoRelPattern === "docs" || repoRelPattern.startsWith("docs/")) return true;
-  if (repoRelPattern === ".github" || repoRelPattern.startsWith(".github/")) return true;
+  if (!GLOB_META_RE.test(repoRelPattern)) return false;
+  const ext = literalTrailingExt(repoRelPattern);
+  if (repoRelPattern === "docs" || repoRelPattern.startsWith("docs/")) {
+    return ext === null || DOCS_GLOB_ALLOWED_EXT_RE.test(ext);
+  }
+  if (repoRelPattern === ".github" || repoRelPattern.startsWith(".github/")) {
+    return ext === null || ext === ".md";
+  }
   const firstSegment = repoRelPattern.split("/", 1)[0];
-  return GLOB_META_RE.test(firstSegment);
+  if (!GLOB_META_RE.test(firstSegment)) return false;
+  return ext === null || DOCS_GLOB_ALLOWED_EXT_RE.test(ext) || ext === ".example";
 }
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -1068,10 +1092,11 @@ describe("live CI workflow guard (.github/workflows/ci.yml)", () => {
 
   it("fails closed to full CI without invoking classifier when git diff fails", () => {
     const sentinel = join(tmpdir(), `ci-scope-wf-diff-fail-${Math.random().toString(36).slice(2)}`);
-    const fakeBin = mkdtempSync(join(tmpdir(), "ci-scope-fakebin-git-"));
     const stub = `#!/usr/bin/env bash\ntouch "${sentinel}"\nprintf 'docs=false\\nfrontend=false\\ngo=false\\n'\n`;
     const fixture = initWorkflowFixtureRepo(stub);
     try {
+      const fakeBin = join(fixture.outDir, "fakebin-git");
+      mkdirSync(fakeBin, { recursive: true });
       writeFixture(fixture.repoDir, "README.md", "# Docs change\n");
       runGit(fixture.repoDir, ["add", "README.md"]);
       runGit(fixture.repoDir, ["commit", "-m", "docs change"]);
@@ -1094,17 +1119,17 @@ describe("live CI workflow guard (.github/workflows/ci.yml)", () => {
       expect(existsSync(sentinel)).toBe(false);
     } finally {
       rmSync(sentinel, { force: true });
-      rmSync(fakeBin, { recursive: true, force: true });
       fixture.cleanup();
     }
   });
 
   it("fails closed to full CI without invoking classifier when self-change grep fails", () => {
     const sentinel = join(tmpdir(), `ci-scope-wf-grep-fail-${Math.random().toString(36).slice(2)}`);
-    const fakeBin = mkdtempSync(join(tmpdir(), "ci-scope-fakebin-grep-"));
     const stub = `#!/usr/bin/env bash\ntouch "${sentinel}"\nprintf 'docs=false\\nfrontend=false\\ngo=false\\n'\n`;
     const fixture = initWorkflowFixtureRepo(stub);
     try {
+      const fakeBin = join(fixture.outDir, "fakebin-grep");
+      mkdirSync(fakeBin, { recursive: true });
       writeFixture(fixture.repoDir, "README.md", "# Docs change\n");
       runGit(fixture.repoDir, ["add", "README.md"]);
       runGit(fixture.repoDir, ["commit", "-m", "docs change"]);
@@ -1122,7 +1147,6 @@ describe("live CI workflow guard (.github/workflows/ci.yml)", () => {
       expect(existsSync(sentinel)).toBe(false);
     } finally {
       rmSync(sentinel, { force: true });
-      rmSync(fakeBin, { recursive: true, force: true });
       fixture.cleanup();
     }
   });
@@ -1291,7 +1315,8 @@ describe("repo invariants for path-scoped CI", () => {
           'const d = import.meta.glob("/docs/nested/release-*");',
           'const e = import.meta.glob("@/components/*.tsx");',
           'const f = import.meta.glob("/src/**/*.ts");',
-          "export const used = [a, b, c, d, e, f];",
+          'const g = import.meta.glob("/docs/examples/*.txt");',
+          "export const used = [a, b, c, d, e, f, g];",
         ].join("\n"),
       );
       expect(findDocsImportsInSrc(srcDir, tmp)).toEqual(["App.tsx:1", "App.tsx:2", "App.tsx:4"]);
@@ -1315,6 +1340,7 @@ describe("repo invariants for path-scoped CI", () => {
           '    <link rel="icon" href="/src/app/icon.svg" />',
           '    <script type="module" src="/docs/guide.md?raw"></script>',
           '    <img src="/docs/screenshots/a.png" />',
+          '    <!-- <img src="/docs/screenshots/a.png" /> -->',
           '    <img data-src="/docs/screenshots/a.png" />',
           '    <img-preview src="/docs/screenshots/a.png"></img-preview>',
           '    <img src="&#47;docs/screenshots/a.png" />',
@@ -1331,10 +1357,10 @@ describe("repo invariants for path-scoped CI", () => {
       expect(findDocsImportsInSrc(srcDir, tmp)).toEqual([
         "index.html:10",
         "index.html:11",
-        "index.html:14",
+        "index.html:12",
+        "index.html:15",
         "index.html:5",
         "index.html:6",
-        "index.html:9",
       ]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
