@@ -16,6 +16,75 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Detect changed scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          emit_scope() {
+            local scope_text="$1"
+            printf '%s\n' "$scope_text"
+            printf '%s\n' "$scope_text" >> "$GITHUB_OUTPUT"
+          }
+
+          full_scope=$'docs=true\nfrontend=true\ngo=true'
+
+          if [ "${EVENT_NAME}" != "pull_request" ] \
+            || ! [[ "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]] \
+            || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+            || ! git rev-parse --verify HEAD >/dev/null 2>&1 \
+            || ! git merge-base --is-ancestor "${BASE_SHA}" HEAD 2>/dev/null; then
+            echo "::warning::Unable to verify PR base commit (${BASE_SHA}); running full CI."
+            emit_scope "$full_scope"
+            exit 0
+          fi
+
+          tmp=$(mktemp)
+          out_tmp=$(mktemp)
+          trap 'rm -f "$tmp" "$out_tmp"' EXIT
+
+          if ! git diff -z --no-renames --name-only "${BASE_SHA}..HEAD" > "$tmp"; then
+            echo "::warning::git diff failed; running full CI."
+            emit_scope "$full_scope"
+            exit 0
+          fi
+
+          grep_rc=0
+          grep -zqFx -e '.github/workflows/ci.yml' -e 'scripts/ci-scope.sh' -e 'src/ci-scope.test.ts' "$tmp" || grep_rc=$?
+          if [ "$grep_rc" -eq 0 ]; then
+            echo "CI workflow or scope classifier changed; forcing full CI."
+            emit_scope "$full_scope"
+            exit 0
+          elif [ "$grep_rc" -ne 1 ]; then
+            echo "::warning::Self-change grep failed (exit ${grep_rc}); running full CI."
+            emit_scope "$full_scope"
+            exit 0
+          fi
+
+          if ! ./scripts/ci-scope.sh --null < "$tmp" > "$out_tmp"; then
+            echo "::warning::scripts/ci-scope.sh exited non-zero; running full CI."
+            emit_scope "$full_scope"
+            exit 0
+          fi
+
+          mapfile -t lines < "$out_tmp"
+          raw_lines=$(wc -l < "$out_tmp")
+          if [ "$raw_lines" -ne 3 ] || [ "${#lines[@]}" -ne 3 ] \
+            || ! [[ "${lines[0]}" =~ ^docs=(true|false)$ ]] \
+            || ! [[ "${lines[1]}" =~ ^frontend=(true|false)$ ]] \
+            || ! [[ "${lines[2]}" =~ ^go=(true|false)$ ]] \
+            || ! cmp -s "$out_tmp" <(printf '%s\n%s\n%s\n' "${lines[0]}" "${lines[1]}" "${lines[2]}") \
+            || { [ "${lines[0]}" = "docs=false" ] && [ "${lines[1]}" = "frontend=false" ] && [ "${lines[2]}" = "go=false" ]; }; then
+            echo "::warning::Invalid ci-scope output; running full CI."
+            emit_scope "$full_scope"
+            exit 0
+          fi
+
+          emit_scope "$(printf '%s\n%s\n%s' "${lines[0]}" "${lines[1]}" "${lines[2]}")"
+
       - name: Node
         uses: actions/setup-node@v4
         with:
@@ -40,24 +109,33 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck
+        if: steps.scope.outputs.frontend == 'true'
         run: pnpm exec tsc --noEmit
 
       # Lean by design: type checks, static repo rules and the build. The full vitest
       # suite (integration tests that need agent CLIs, a real HOME, a specific
       # filesystem) runs locally and in every jaxflow build's --verify.
-      - name: Static checks
-        run: pnpm exec vitest run src/messages.test.ts src/hex-scope.test.ts src/oss-copy.test.ts src/oss-docs.test.ts src/types/no-server-imports.test.ts
+      - name: Static checks (docs)
+        if: steps.scope.outputs.frontend != 'true'
+        run: pnpm exec vitest run src/oss-docs.test.ts src/oss-copy.test.ts
 
-      - name: Build
+      - name: Static checks
+        if: steps.scope.outputs.frontend == 'true'
+        run: pnpm exec vitest run src/messages.test.ts src/hex-scope.test.ts src/oss-copy.test.ts src/oss-docs.test.ts src/types/no-server-imports.test.ts src/ci-scope.test.ts
+
+      - name: Build web
+        if: steps.scope.outputs.frontend == 'true' || steps.scope.outputs.go == 'true'
         run: pnpm build:web:embed
 
       - name: Go
+        if: steps.scope.outputs.go == 'true'
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
           cache: true
 
       - name: Go format check
+        if: steps.scope.outputs.go == 'true'
         run: |
           unformatted=$(gofmt -l cmd internal workflow)
           if [ -n "$unformatted" ]; then
@@ -67,24 +145,46 @@ jobs:
           fi
 
       - name: Go vet and race tests
+        if: steps.scope.outputs.go == 'true'
         run: |
           go vet ./...
           go test -race ./...
           go test -tags embedweb -race ./cmd/jaxos
 
       - name: Go lint
+        if: steps.scope.outputs.go == 'true'
         uses: golangci/golangci-lint-action@v7
         with:
           version: latest
 
       - name: Go build
+        if: steps.scope.outputs.go == 'true'
         run: CGO_ENABLED=0 go build -tags embedweb -o /tmp/jaxos ./cmd/jaxos
 
       - name: Go vulnerability check
+        if: steps.scope.outputs.go == 'true'
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
       - name: No Co-Authored-By trailers (PR only)
         if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          commits=$(git log --format=%B "origin/${{ github.event.pull_request.base.ref }}..HEAD") || exit 1
-          echo "$commits" | grep -qi '^Co-Authored-By:' && exit 1 || exit 0
+          set -euo pipefail
+          if ! [[ "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]] \
+            || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+            || ! git rev-parse --verify HEAD >/dev/null 2>&1 \
+            || ! git merge-base --is-ancestor "${BASE_SHA}" HEAD 2>/dev/null; then
+            echo "Invalid or unreachable PR base commit: ${BASE_SHA}" >&2
+            exit 1
+          fi
+          commits=$(git log --format=%B "${BASE_SHA}..HEAD")
+          grep_rc=0
+          grep -qi '^Co-Authored-By:' <<< "$commits" || grep_rc=$?
+          if [ "$grep_rc" -eq 0 ]; then
+            echo "Found forbidden Co-Authored-By trailer in PR commits." >&2
+            exit 1
+          elif [ "$grep_rc" -ne 1 ]; then
+            echo "grep failed with exit status ${grep_rc}" >&2
+            exit "$grep_rc"
+          fi
