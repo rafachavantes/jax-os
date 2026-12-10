@@ -39,6 +39,17 @@ type scanLimits struct {
 
 var defaultScanLimits = scanLimits{MaxEntries: 10_000, MaxCandidates: 512, MaxDepth: 2}
 
+var discoveryDepthTwoExcludes = map[string]bool{
+	"node_modules": true,
+	".git":         true,
+	".next":        true,
+	"dist":         true,
+	"build":        true,
+	".jax-trash":   true,
+	".local":       true,
+	".jax-os":      true,
+}
+
 type dirEntry struct {
 	Name           string
 	IsDirectory    bool
@@ -186,7 +197,7 @@ func discoverRootsWithUncertainty(root string, budget BudgetLike, limits scanLim
 			if budget.Expired() {
 				return nil, nil, false
 			}
-			if !entry.IsDirectory || entry.IsSymbolicLink {
+			if !entry.IsDirectory || entry.IsSymbolicLink || discoveryDepthTwoExcludes[entry.Name] {
 				continue
 			}
 			abs := filepath.Join(parent.abs, entry.Name)
@@ -199,14 +210,8 @@ func discoverRootsWithUncertainty(root string, budget BudgetLike, limits scanLim
 			if linked {
 				continue
 			}
-			if len(candidates) >= limits.MaxCandidates {
-				return nil, nil, false
-			}
 			candidates = append(candidates, depthOneEntry{abs: abs, rel: parent.rel + "/" + entry.Name, dir: entry.Name})
 		}
-	}
-	if len(candidates) > limits.MaxCandidates {
-		return nil, nil, false
 	}
 	type evaluated struct {
 		candidate depthOneEntry
@@ -214,6 +219,7 @@ func discoverRootsWithUncertainty(root string, budget BudgetLike, limits scanLim
 		uncertain bool
 	}
 	results := make([]evaluated, 0, len(candidates))
+	discoveredCount := 0
 	for _, candidate := range candidates {
 		if budget.Expired() {
 			return nil, nil, false
@@ -254,6 +260,12 @@ func discoverRootsWithUncertainty(root string, budget BudgetLike, limits scanLim
 						owner = statusMDValue(candidate.dir, string(data))
 					}
 				}
+			}
+		}
+		if owner || uncertain {
+			discoveredCount++
+			if discoveredCount > limits.MaxCandidates {
+				return nil, nil, false
 			}
 		}
 		results = append(results, evaluated{candidate: candidate, owner: owner, uncertain: uncertain})

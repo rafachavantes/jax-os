@@ -343,3 +343,34 @@ func TestDiscoverRootsWithUncertaintyPreservesUncertainLabels(t *testing.T) {
 		t.Fatalf("cached result lost uncertainty: roots=%+v uncertain=%+v complete=%v", roots2, uncertain2, complete2)
 	}
 }
+
+func TestDiscoverRootsCountsProjectRootsNotSubfolders(t *testing.T) {
+	root := t.TempDir()
+	for _, repo := range []string{"repo-a", "repo-b"} {
+		if err := os.MkdirAll(filepath.Join(root, repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, sub := range []string{"src", "cmd", "internal", "docs", "pkg", "node_modules", "dist"} {
+			if err := os.MkdirAll(filepath.Join(root, repo, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	limits := scanLimits{MaxEntries: 1000, MaxCandidates: 3, MaxDepth: 2}
+	budget := NewInspectionBudget(4, 2*time.Second, time.Now)
+	roots, _, complete := discoverRootsWithUncertainty(root, budget, limits, ArtifactDeps{ReposRoot: root, Now: time.Now})
+	if !complete || len(roots["repo-a"]) != 1 || len(roots["repo-b"]) != 1 {
+		t.Fatalf("expected complete discovery despite >MaxCandidates subfolders: complete=%v roots=%+v", complete, roots)
+	}
+
+	overflowRoot := t.TempDir()
+	for _, repo := range []string{"r1", "r2", "r3", "r4"} {
+		if err := os.MkdirAll(filepath.Join(overflowRoot, repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, overComplete := discoverRootsWithUncertainty(overflowRoot, NewInspectionBudget(4, 2*time.Second, time.Now), limits, ArtifactDeps{ReposRoot: overflowRoot, Now: time.Now})
+	if overComplete {
+		t.Fatalf("expected complete=false when actual project roots exceed MaxCandidates")
+	}
+}
