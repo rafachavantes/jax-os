@@ -1,0 +1,275 @@
+package workers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/host"
+	"github.com/rafachavantes/jax-os/internal/workflow"
+)
+
+type workersFakeAgyRunner struct {
+	calls atomic.Int32
+	fail  bool
+}
+
+func (r *workersFakeAgyRunner) Run(ctx context.Context, cmd host.Command) (host.CommandResult, error) {
+	r.calls.Add(1)
+	if r.fail {
+		return host.CommandResult{ExitCode: 1, Stdout: `{"response":{},"error":"rpc unavailable"}`}, errors.New("exit 1")
+	}
+	convID := cmd.Args[len(cmd.Args)-2]
+	return host.CommandResult{
+		Stdout:   fmt.Sprintf(`{"response":{"sendMessage":{"recipientId":%q,"content":"ok"}}}`, convID),
+		ExitCode: 0,
+	}, nil
+}
+
+func newWorkersAgyRegistry(t *testing.T, runner host.CmdRunner) (*workflow.AgyEndpointRegistry, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := workflow.NewAgyEndpointRegistry(workflow.AgyEndpointRegistryOptions{
+		Runner:     runner,
+		ResolveAgy: func() string { return "/usr/local/bin/agy" },
+		UserHome:   t.TempDir(),
+		PathEnv:    "/usr/local/bin",
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err := reg.Register(testCallbackSession, ln.Addr().String(), "tok-reaper"); err != nil {
+		_ = ln.Close()
+		t.Fatalf("Register: %v", err)
+	}
+	return reg, func() { _ = ln.Close() }
+}
+
+func TestWorkflowPollReapAgyDirectCallbackAndFallback(t *testing.T) {
+	t.Run("direct delivery succeeds and skips .line file", func(t *testing.T) {
+		ph := newPollHarness(t)
+		runner := &workersFakeAgyRunner{}
+		reg, cleanup := newWorkersAgyRegistry(t, runner)
+		defer cleanup()
+
+		runID := "aaaaaaaaaaaa"
+		ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
+		ph.runStarted(runID, func(payload map[string]any) { payload["caller"] = "agy" })
+		ph.now = ph.now.Add(time.Minute)
+
+		opts := ph.opts()
+		opts.AgyEndpoints = reg
+		if err := WorkflowPollWorker(opts).Run(context.Background()); err != nil {
+			t.Fatalf("poll run: %v", err)
+		}
+		if runner.calls.Load() != 1 {
+			t.Fatalf("agy runner calls = %d, want 1", runner.calls.Load())
+		}
+		if _, err := os.Stat(ph.callbackPath(runID)); !os.IsNotExist(err) {
+			t.Fatalf(".line file must not be written when direct delivery succeeds: %v", err)
+		}
+	})
+
+	t.Run("direct delivery failure falls back to .line", func(t *testing.T) {
+		ph := newPollHarness(t)
+		runner := &workersFakeAgyRunner{fail: true}
+		reg, cleanup := newWorkersAgyRegistry(t, runner)
+		defer cleanup()
+
+		runID := "bbbbbbbbbbbb"
+		ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
+		ph.runStarted(runID, func(payload map[string]any) { payload["caller"] = "agy" })
+		ph.now = ph.now.Add(time.Minute)
+
+		opts := ph.opts()
+		opts.AgyEndpoints = reg
+		if err := WorkflowPollWorker(opts).Run(context.Background()); err != nil {
+			t.Fatalf("poll run: %v", err)
+		}
+		raw, err := os.ReadFile(ph.callbackPath(runID))
+		if err != nil || !strings.Contains(string(raw), "[JAXFLOW] spec "+runID) {
+			t.Fatalf("fallback .line = %q, %v", raw, err)
+		}
+	})
+
+	t.Run("nil AgyEndpoints registry falls back to .line", func(t *testing.T) {
+		ph := newPollHarness(t)
+		runID := "cccccccccccc"
+		ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
+		ph.runStarted(runID, func(payload map[string]any) { payload["caller"] = "agy" })
+		ph.now = ph.now.Add(time.Minute)
+
+		ph.tick()
+		raw, err := os.ReadFile(ph.callbackPath(runID))
+		if err != nil || !strings.Contains(string(raw), "[JAXFLOW] spec "+runID) {
+			t.Fatalf("fallback .line with nil registry = %q, %v", raw, err)
+		}
+	})
+}
+
+func TestWorkflowPollReapCanceledCtxStillWritesFallbackLine(t *testing.T) {
+	ph := newPollHarness(t)
+	runner := &workersFakeAgyRunner{}
+	reg, cleanup := newWorkersAgyRegistry(t, runner)
+	defer cleanup()
+
+	opts := ph.opts()
+	opts.AgyEndpoints = reg
+	w := &workflowPoll{opts: opts}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Agy caller with canceled ctx skips direct Deliver and writes .line.
+	w.sendCallback(canceledCtx, map[string]any{
+		"caller": "agy", "caller_session": testCallbackSession, "kind": "build",
+	}, "aaaaaaaaaaaa", "builder", "worker", "interrupted", false)
+	if runner.calls.Load() != 0 {
+		t.Fatalf("canceled ctx must skip direct agy Deliver, got %d calls", runner.calls.Load())
+	}
+	rawAgy, err := os.ReadFile(ph.callbackPath("aaaaaaaaaaaa"))
+	if err != nil || !strings.Contains(string(rawAgy), "[JAXFLOW] build aaaaaaaaaaaa") {
+		t.Fatalf("agy post-cancel .line = %q, %v", rawAgy, err)
+	}
+
+	// Codex caller with canceled ctx skips codex queue subprocess and writes .line.
+	w.sendCallback(canceledCtx, map[string]any{
+		"caller": "codex", "caller_session": testCallbackSession, "kind": "spec",
+	}, "bbbbbbbbbbbb", "reviewer", "worker", "interrupted", false)
+	if len(ph.runner.codexCalls) != 0 {
+		t.Fatalf("canceled ctx must skip codex queue, got %v", ph.runner.codexCalls)
+	}
+	rawCodex, err := os.ReadFile(ph.callbackPath("bbbbbbbbbbbb"))
+	if err != nil || !strings.Contains(string(rawCodex), "[JAXFLOW] spec bbbbbbbbbbbb") {
+		t.Fatalf("codex post-cancel .line = %q, %v", rawCodex, err)
+	}
+}
+
+func TestWorkflowPollReapNoCallbackSuppressesAgyDirectAndFile(t *testing.T) {
+	ph := newPollHarness(t)
+	runner := &workersFakeAgyRunner{}
+	reg, cleanup := newWorkersAgyRegistry(t, runner)
+	defer cleanup()
+
+	runID := "aaaaaaaaaaaa"
+	ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{"no_callback":true}`)
+	// The ingress schema rejects unknown run-started keys, so seed the legacy
+	// no_callback payload directly (the reaper still honors candidate payloads).
+	legacyPayload, err := json.Marshal(map[string]any{
+		"phase": "p1", "runtime": "codex", "kind": "spec", "target": "x",
+		"caller": "agy", "caller_session": testCallbackSession,
+		"model": "m", "effort": "high", "session": "sess-" + runID, "repo": ph.repo,
+		"no_callback": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery)
+			 VALUES (?, ?, 'proj', 'builder', 'run-started', 'deterministic', 'wrapper', ?, 'local')`,
+			ph.now.UTC().Format(time.RFC3339Nano), runID, string(legacyPayload))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ph.now = ph.now.Add(time.Minute)
+
+	opts := ph.opts()
+	opts.AgyEndpoints = reg
+	if err := WorkflowPollWorker(opts).Run(context.Background()); err != nil {
+		t.Fatalf("poll run: %v", err)
+	}
+	// Defense-in-depth direct sendCallback call with no_callback: true.
+	w := &workflowPoll{opts: opts}
+	w.sendCallback(context.Background(), map[string]any{
+		"caller": "agy", "caller_session": testCallbackSession, "kind": "spec", "no_callback": true,
+	}, "bbbbbbbbbbbb", "reviewer", "worker", "interrupted", false)
+
+	if runner.calls.Load() != 0 {
+		t.Fatalf("no_callback must suppress direct agy delivery, got %d calls", runner.calls.Load())
+	}
+	if _, err := os.Stat(ph.callbackPath(runID)); !os.IsNotExist(err) {
+		t.Fatalf("no_callback wrote .line for %s", runID)
+	}
+	if _, err := os.Stat(ph.callbackPath("bbbbbbbbbbbb")); !os.IsNotExist(err) {
+		t.Fatalf("no_callback wrote .line for direct sendCallback")
+	}
+}
+
+func TestWorkflowPollCallbackRejectsAncestorSymlinkAndPostValidationSwap(t *testing.T) {
+	t.Run("rejects symlinked ancestor above JaxosHome", func(t *testing.T) {
+		root := t.TempDir()
+		realAnc := filepath.Join(root, "real")
+		realHome := filepath.Join(realAnc, ".jax-os")
+		if err := os.MkdirAll(realHome, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkAnc := filepath.Join(root, "link")
+		if err := os.Symlink(realAnc, linkAnc); err != nil {
+			t.Fatal(err)
+		}
+		if fd, err := ensureCallbackDir(filepath.Join(linkAnc, ".jax-os"), testCallbackSession); !errors.Is(err, workflow.ErrUnsafePath) {
+			if err == nil {
+				_ = unix.Close(fd)
+			}
+			t.Fatalf("ensureCallbackDir through symlinked ancestor err = %v, want ErrUnsafePath", err)
+		}
+		if _, err := os.Stat(filepath.Join(realHome, "callbacks")); !os.IsNotExist(err) {
+			t.Fatalf("ensureCallbackDir created callbacks through symlinked ancestor: %v", err)
+		}
+	})
+
+	t.Run("post-validation ancestor swap cannot redirect writeAtomicNoFollowAt", func(t *testing.T) {
+		root := t.TempDir()
+		origAnc := filepath.Join(root, "anc")
+		home := filepath.Join(origAnc, ".jax-os")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dirFD, err := ensureCallbackDir(home, testCallbackSession)
+		if err != nil {
+			t.Fatalf("ensureCallbackDir: %v", err)
+		}
+		defer func() { _ = unix.Close(dirFD) }()
+
+		// Move original ancestor aside and plant a symlink at origAnc pointing to outside.
+		movedAnc := filepath.Join(root, "anc-moved")
+		outside := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(outside, ".jax-os", "callbacks", testCallbackSession), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(origAnc, movedAnc); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, origAnc); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := writeAtomicNoFollowAt(dirFD, "aaaaaaaaaaaa.line", []byte("[JAXFLOW] pinned\n")); err != nil {
+			t.Fatalf("writeAtomicNoFollowAt: %v", err)
+		}
+		// File MUST land inside the originally opened (now moved) directory, NEVER outside.
+		if _, err := os.Stat(filepath.Join(outside, ".jax-os", "callbacks", testCallbackSession, "aaaaaaaaaaaa.line")); !os.IsNotExist(err) {
+			t.Fatal("writeAtomicNoFollowAt followed swapped ancestor symlink into outside dir")
+		}
+		raw, err := os.ReadFile(filepath.Join(movedAnc, ".jax-os", "callbacks", testCallbackSession, "aaaaaaaaaaaa.line"))
+		if err != nil || string(raw) != "[JAXFLOW] pinned\n" {
+			t.Fatalf("pinned dir content = %q, %v", raw, err)
+		}
+	})
+}
