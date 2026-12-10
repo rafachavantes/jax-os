@@ -286,7 +286,7 @@ func TestDispatchReviewDocDispatchAndFallback(t *testing.T) {
 		t.Fatal("tmux new-session not called")
 	}
 	command := h.tmuxCalls[len(h.tmuxCalls)-1][len(h.tmuxCalls[len(h.tmuxCalls)-1])-1]
-	if !strings.Contains(command, "env JAXFLOW_ONESHOT=1") || !strings.Contains(command, "--run-worker") ||
+	if !strings.Contains(command, "env -u ANTIGRAVITY_CSRF_TOKEN -u ANTIGRAVITY_LS_ADDRESS JAXFLOW_ONESHOT=1 JAXOS_HOME="+shellQuote(h.jaxosHome)) || !strings.Contains(command, "--run-worker") ||
 		!strings.Contains(command, shellQuote(h.exe)+" flow --run-worker ") {
 		t.Fatalf("dispatch command = %q", command)
 	}
@@ -742,7 +742,7 @@ func TestDispatchJaxflowAliasUsesDirectRunWorker(t *testing.T) {
 	}
 	calls := h.tmuxCalls[len(h.tmuxCalls)-1]
 	command := calls[len(calls)-1]
-	if !strings.Contains(command, "env JAXFLOW_ONESHOT=1 "+shellQuote(alias)+" --run-worker ") {
+	if !strings.Contains(command, "env -u ANTIGRAVITY_CSRF_TOKEN -u ANTIGRAVITY_LS_ADDRESS JAXFLOW_ONESHOT=1 JAXOS_HOME="+shellQuote(h.jaxosHome)+" "+shellQuote(alias)+" --run-worker ") {
 		t.Fatalf("dispatch command = %q", command)
 	}
 	if strings.Contains(command, " flow --run-worker ") {

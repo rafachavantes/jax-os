@@ -1,11 +1,13 @@
 package flow
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 func formatCallbackLine(kind, runID, outcome string, stage, diagnostic, contractStatus, reportPath *string, ledgerPending bool, fallback string) string {
@@ -29,6 +31,14 @@ func sendCallback(e *Env, manifest map[string]any, kind, outcome string, reportP
 			e.printErr("callback delivery failed: %s queue-failed; use jaxflow status/result\n", runID)
 		}
 		return
+	}
+	if strValue(manifest, "caller") == "agy" {
+		session := strValue(manifest, "caller_session")
+		if core.UUIDRe.MatchString(session) {
+			if delivered, err := workflow.DeliverAgyCallback(context.Background(), e.agySocketPath(), session, runID, line); err == nil && delivered {
+				return
+			}
+		}
 	}
 	writeCallbackFile(e, strValue(manifest, "caller_session"), runID, ".line", line+"\n", "callback delivery")
 }
