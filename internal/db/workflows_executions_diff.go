@@ -60,12 +60,12 @@ func GetRunDiffMeta(ctx context.Context, reader *DbReader, project, runID string
 				if err := rows.Scan(&eventType, &role, &emitter, &payload); err != nil {
 					return err
 				}
-				if eventType == "run-started" && emitter == "jaxos" {
-					continue
-				}
 				if !foundAny {
 					foundAny = true
 					meta.Role = role
+				}
+				if eventType == "run-started" && emitter == "jaxos" {
+					continue
 				}
 				switch eventType {
 				case "run-started":

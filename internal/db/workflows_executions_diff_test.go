@@ -89,7 +89,36 @@ func TestGetRunDiffMeta(t *testing.T) {
 		t.Fatalf("invalid head_sha must be ignored, got %+v", badSha)
 	}
 
-	// 5. Missing run returns (nil, nil).
+	// 5. Latest run-started emitted by jaxos sets Role while non-jaxos start supplies Kind and Target.
+	insertRawEvent(t, h, "proj", "run-started", "wrapper", core.FormatTS(now), nil, nil, nil, map[string]any{
+		"run_id": "555555555555", "kind": "build", "role": "builder", "target": "feat/latest-role",
+	})
+	insertRawEvent(t, h, "proj", "run-started", "jaxos", core.FormatTS(now.Add(time.Minute)), nil, nil, nil, map[string]any{
+		"run_id": "555555555555", "kind": "spec", "role": "lead", "target": "wrong/target",
+	})
+	jaxosLatest, err := GetRunDiffMeta(testCtx(), h.Reader(), "proj", "555555555555")
+	if err != nil {
+		t.Fatalf("jaxos-latest lookup failed: %v", err)
+	}
+	if jaxosLatest == nil || jaxosLatest.Finished || jaxosLatest.Role != "lead" ||
+		jaxosLatest.Kind != "build" || jaxosLatest.Target != "feat/latest-role" {
+		t.Fatalf("unexpected jaxos-latest meta: %+v", jaxosLatest)
+	}
+
+	// 6. Run with only a jaxos-emitted run-started row still returns non-nil metadata with its Role.
+	insertRawEvent(t, h, "proj", "run-started", "jaxos", core.FormatTS(now), nil, nil, nil, map[string]any{
+		"run_id": "666666666666", "kind": "spec", "role": "lead", "target": "ignored/target",
+	})
+	jaxosOnly, err := GetRunDiffMeta(testCtx(), h.Reader(), "proj", "666666666666")
+	if err != nil {
+		t.Fatalf("jaxos-only lookup failed: %v", err)
+	}
+	if jaxosOnly == nil || jaxosOnly.Finished || jaxosOnly.Role != "lead" ||
+		jaxosOnly.Kind != "" || jaxosOnly.Target != "" {
+		t.Fatalf("unexpected jaxos-only meta: %+v", jaxosOnly)
+	}
+
+	// 7. Missing run returns (nil, nil).
 	missing, err := GetRunDiffMeta(testCtx(), h.Reader(), "proj", "999999999999")
 	if err != nil {
 		t.Fatalf("missing run returned error: %v", err)

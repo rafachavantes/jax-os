@@ -107,6 +107,13 @@ type DiffDeps struct {
 	Budget    *InspectionBudget
 }
 
+type attrProbeFlight struct {
+	done   chan struct{}
+	ok     bool
+	err    error
+	rawErr error
+}
+
 // DiffService collects read-only committed Git diffs using an injected runner
 // and per-instance cached Git capability probe.
 type DiffService struct {
@@ -115,6 +122,7 @@ type DiffService struct {
 	attrMu      sync.Mutex
 	attrChecked bool
 	attrOK      bool
+	attrFlight  *attrProbeFlight
 }
 
 // NewDiffService returns a DiffService backed by runner (defaulting to host.ExecRunner).
@@ -811,13 +819,16 @@ func collectAlternates(ctx context.Context, objDir, reposCanonical string, depth
 	var out []string
 	maxSub := 0
 	for _, lineBytes := range bytes.Split(raw, []byte("\n")) {
-		line := strings.TrimRight(string(lineBytes), "\r")
-		if line == "" || strings.HasPrefix(line, "#") {
+		rawLine := string(lineBytes)
+		if strings.ContainsRune(rawLine, '\r') {
+			return nil, 0, errGitStorageOutside
+		}
+		if rawLine == "" || strings.HasPrefix(rawLine, "#") {
 			continue
 		}
-		altPath := line
-		if strings.HasPrefix(line, "\"") {
-			unquoted, uErr := unquoteGitCString(line)
+		altPath := rawLine
+		if strings.HasPrefix(rawLine, "\"") {
+			unquoted, uErr := unquoteGitCString(rawLine)
 			if uErr != nil {
 				return nil, 0, errGitStorageOutside
 			}
@@ -1047,30 +1058,62 @@ func (s *DiffService) validateRefFormats(ctx context.Context, q DiffQuery) error
 }
 
 func (s *DiffService) checkAttrSourceSupport(ctx context.Context) (bool, error) {
-	s.attrMu.Lock()
-	if s.attrChecked {
-		ok := s.attrOK
+	for {
+		s.attrMu.Lock()
+		if s.attrChecked {
+			ok := s.attrOK
+			s.attrMu.Unlock()
+			return ok, nil
+		}
+		if s.attrFlight != nil {
+			flight := s.attrFlight
+			s.attrMu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err != nil && ctx.Err() == nil && errors.Is(flight.rawErr, context.Canceled) {
+					continue
+				}
+				return flight.ok, flight.err
+			case <-ctx.Done():
+				return false, gitExecErr(ctx.Err())
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			s.attrMu.Unlock()
+			return false, gitExecErr(err)
+		}
+		flight := &attrProbeFlight{done: make(chan struct{})}
+		s.attrFlight = flight
 		s.attrMu.Unlock()
-		return ok, nil
-	}
-	s.attrMu.Unlock()
 
-	res, err := s.runner.Run(ctx, diffGitAgnosticCommand(diffMetaMaxBytes, "--attr-source="+diffEmptyTreeAttrSource, "--version"))
-	if err == nil && res.ExitCode == 0 {
+		res, err := s.runner.Run(ctx, diffGitAgnosticCommand(diffMetaMaxBytes, "--attr-source="+diffEmptyTreeAttrSource, "--version"))
+		var ok bool
+		var retErr error
+		var definitive bool
+		switch {
+		case err == nil && res.ExitCode == 0:
+			ok = true
+			definitive = true
+		case !isFatalRunnerErr(err) && res.ExitCode == 129:
+			ok = false
+			definitive = true
+		default:
+			retErr = gitExecErr(err)
+		}
+
 		s.attrMu.Lock()
-		s.attrChecked = true
-		s.attrOK = true
+		if definitive {
+			s.attrChecked = true
+			s.attrOK = ok
+		}
+		flight.ok = ok
+		flight.err = retErr
+		flight.rawErr = err
+		s.attrFlight = nil
+		close(flight.done)
 		s.attrMu.Unlock()
-		return true, nil
+		return ok, retErr
 	}
-	if !isFatalRunnerErr(err) && res.ExitCode == 129 {
-		s.attrMu.Lock()
-		s.attrChecked = true
-		s.attrOK = false
-		s.attrMu.Unlock()
-		return false, nil
-	}
-	return false, gitExecErr(err)
 }
 
 func (s *DiffService) gitSymbolicRef(ctx context.Context, gitDirs validatedGitDirs, ref string) (dest string, isSym bool, err error) {
@@ -1122,9 +1165,11 @@ func (s *DiffService) verifyCommitObject(ctx context.Context, gitDirs validatedG
 	if runErr == nil && res.ExitCode == 0 {
 		return strings.TrimSpace(res.Stdout) == "commit", nil
 	}
-	if !isFatalRunnerErr(runErr) && res.ExitCode != 0 &&
-		(strings.Contains(res.Stderr, "Not a valid object name") || strings.Contains(res.Stderr, "could not get object info")) {
-		return false, nil
+	if !isFatalRunnerErr(runErr) && res.ExitCode == 128 {
+		stderr := strings.TrimSpace(res.Stderr)
+		if stderr == "fatal: Not a valid object name "+sha || stderr == "fatal: git cat-file: could not get object info" {
+			return false, nil
+		}
 	}
 	return false, gitExecErr(runErr)
 }

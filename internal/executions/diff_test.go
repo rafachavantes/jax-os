@@ -448,6 +448,121 @@ func TestDiffAttrSourceProbeAndExpectedVsFatalErrors(t *testing.T) {
 			t.Fatalf("expected diff-output-too-large, got %v", err)
 		}
 	})
+
+	t.Run("cat-file-multiline-corruption", func(t *testing.T) {
+		headSHA := runGitSetup(t, repo, "rev-parse", "HEAD")
+		baseSHA := runGitSetup(t, repo, "rev-parse", "main")
+		writeFile(t, filepath.Join(repo, ".local", "runs", "000000000099", "manifest.json"),
+			`{"run_id":"000000000099","project":"proj","repo":"`+repo+`","kind":"diff","role":"reviewer","branch":"feat/x","base_sha":"`+baseSHA+`","head_sha":"`+headSHA+`"}`)
+
+		rCorrupt := &interceptRunner{
+			base: host.ExecRunner{},
+			intercept: func(_ context.Context, cmd host.Command) (host.CommandResult, error, bool) {
+				if len(cmd.Args) >= 2 && strings.HasPrefix(cmd.Args[0], "--attr-source=") && cmd.Args[1] == "--version" {
+					return host.CommandResult{ExitCode: 0, Stdout: "git version 2.43.0\n"}, nil, true
+				}
+				for i, a := range cmd.Args {
+					if a == "cat-file" && i+1 < len(cmd.Args) && cmd.Args[i+1] == "-t" {
+						return host.CommandResult{
+							ExitCode: 128,
+							Stderr:   "error: unable to unpack header of .git/objects/aa/bbbb\nfatal: git cat-file: could not get object info\n",
+						}, errors.New("exit status 128"), true
+					}
+				}
+				return host.CommandResult{}, nil, false
+			},
+		}
+		svc := NewDiffService(rCorrupt)
+		summary, err := svc.GetSummary(context.Background(), DiffQuery{Project: "proj", RunID: "000000000099"}, DiffDeps{ReposRoot: reposRoot})
+		if err == nil || err.Error() != "git repository read failed" || summary.UnavailableReason != "" {
+			t.Fatalf("corrupt cat-file GetSummary = (%+v, %v), want explicit git repository read failed (not commits-pruned)", summary, err)
+		}
+		fileRes, err := svc.GetFile(context.Background(), DiffFileQuery{
+			DiffQuery: DiffQuery{Project: "proj", RunID: "000000000099"},
+			Path:      "a.txt",
+			BaseSHA:   baseSHA,
+			HeadSHA:   headSHA,
+		}, DiffDeps{ReposRoot: reposRoot})
+		if err == nil || err.Error() != "git repository read failed" || fileRes.Stale {
+			t.Fatalf("corrupt cat-file GetFile = (%+v, %v), want explicit git repository read failed (not stale)", fileRes, err)
+		}
+	})
+
+	t.Run("attr-source-probe-coalescing", func(t *testing.T) {
+		var probeCalls atomic.Int64
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var startOnce sync.Once
+
+		rCoalesce := &interceptRunner{
+			base: host.ExecRunner{},
+			intercept: func(_ context.Context, cmd host.Command) (host.CommandResult, error, bool) {
+				if len(cmd.Args) >= 2 && strings.HasPrefix(cmd.Args[0], "--attr-source=") && cmd.Args[1] == "--version" {
+					probeCalls.Add(1)
+					startOnce.Do(func() { close(started) })
+					<-release
+					return host.CommandResult{ExitCode: 0, Stdout: "git version 2.43.0\n"}, nil, true
+				}
+				return host.CommandResult{}, nil, false
+			},
+		}
+		svc := NewDiffService(rCoalesce)
+
+		const workers = 5
+		var ready sync.WaitGroup
+		ready.Add(workers)
+		startAll := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		results := make([]bool, workers)
+		errs := make([]error, workers)
+		for i := range workers {
+			go func(idx int) {
+				defer wg.Done()
+				ready.Done()
+				<-startAll
+				results[idx], errs[idx] = svc.checkAttrSourceSupport(context.Background())
+			}(i)
+		}
+		ready.Wait()
+		close(startAll)
+		<-started
+		time.Sleep(20 * time.Millisecond)
+		close(release)
+		wg.Wait()
+
+		if got := probeCalls.Load(); got != 1 {
+			t.Fatalf("concurrent probe calls = %d, want 1", got)
+		}
+		for i := range workers {
+			if errs[i] != nil || !results[i] {
+				t.Fatalf("worker %d got (%v, %v), want (true, nil)", i, results[i], errs[i])
+			}
+		}
+
+		// Transient error stays uncached and retryable.
+		var retryCalls atomic.Int64
+		rRetry := &interceptRunner{
+			base: host.ExecRunner{},
+			intercept: func(_ context.Context, cmd host.Command) (host.CommandResult, error, bool) {
+				if len(cmd.Args) >= 2 && strings.HasPrefix(cmd.Args[0], "--attr-source=") && cmd.Args[1] == "--version" {
+					if retryCalls.Add(1) == 1 {
+						return host.CommandResult{}, host.ErrTimeout, true
+					}
+					return host.CommandResult{ExitCode: 0, Stdout: "git version 2.43.0\n"}, nil, true
+				}
+				return host.CommandResult{}, nil, false
+			},
+		}
+		retrySvc := NewDiffService(rRetry)
+		if _, err := retrySvc.checkAttrSourceSupport(context.Background()); err == nil || err.Error() != "git command timed out" {
+			t.Fatalf("first transient probe err = %v, want git command timed out", err)
+		}
+		ok, err := retrySvc.checkAttrSourceSupport(context.Background())
+		if err != nil || !ok || retryCalls.Load() != 2 {
+			t.Fatalf("retry probe got (%v, %v, calls=%d), want (true, nil, calls=2)", ok, err, retryCalls.Load())
+		}
+	})
 }
 
 func TestDiffDiscoveryAndPureGoContainment(t *testing.T) {
@@ -760,6 +875,16 @@ func TestDiffDiscoveryAndPureGoContainment(t *testing.T) {
 				}
 				// Lexical normalization yields .git/alt-parent while component-order resolution yields .git/alt-target.
 				writeFile(t, filepath.Join(repo, ".git", "objects", "info", "alternates"), "../alt-parent/link/..\n")
+			},
+		},
+		{
+			name: "alternates-carriage-return",
+			setup: func(t *testing.T, repo, _ string) {
+				alt := filepath.Join(repo, ".git", "alt-cr")
+				if err := os.MkdirAll(alt, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(repo, ".git", "objects", "info", "alternates"), alt+"\r\n")
 			},
 		},
 	} {
