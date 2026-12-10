@@ -7,8 +7,8 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("react-router", () => ({
-  Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode } & Record<string, unknown>) =>
-    createElement("a", { href: to, ...rest }, children),
+  Link: ({ to, state, children, ...rest }: { to: string; state?: unknown; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...(state !== undefined ? { "data-router-state": JSON.stringify(state) } : {}), ...rest }, children),
 }));
 vi.mock("./SourceWarning", () => ({
   SourceWarning: ({ label, detail }: { label: string; detail: string }) =>
@@ -327,5 +327,60 @@ describe("InboxStrip — M2 bounded preview (spec AC2)", () => {
     expect(html).not.toContain("Project 4");
     expect(html).toContain("showAll");
     expect(html).toContain("title"); // the count-bearing title still describes all five
+  });
+});
+
+describe("InboxStrip — View branch diff on merge approval rows (MOA-552)", () => {
+  it("renders View branch diff linking to branch+base when mergeAsk carries branch and target, and omits it on legacy gate fallback", () => {
+    const mergeCard: MissionCard = {
+      ...cardBase,
+      headline: "needs-you",
+      gate: "awaiting-approval",
+      sessions: [{
+        transport: "tmux",
+        session: "s",
+        panes: [{
+          pane: "%1", tmuxIncarnation: "1:1", session: "s", role: "lead", state: "needs-you",
+          lastEventTs: null, pendingQuestion: null, capsuleEventId: 9, capsuleStatus: "needs_input",
+          capsuleMinutes: null, capsuleDeclaredAt: null, live: true, tmuxSession: null, subagentCount: 0,
+          capsuleMergeAsk: 1, capsuleMergeBranch: "feat/x", capsuleMergeTarget: "main", capsuleQuestion: "May I merge?",
+        }],
+      }],
+    };
+    const withLink = renderToStaticMarkup(createElement(InboxStrip, {
+      mission: missionWithCards(
+        [{ kind: "gate", dir: "p1", name: "p1", gate: "awaiting-approval", updated: "2026-12-10T10:00:00.000Z" }],
+        [mergeCard],
+      ),
+      onExpand: () => {},
+    }));
+    expect(withLink).toContain("actions.viewBranchDiff");
+    expect(withLink).toContain('href="/executions/diff?project=p1&amp;branch=feat%2Fx&amp;base=main"');
+    expect(withLink).toContain('data-router-state="{&quot;from&quot;:&quot;/&quot;}"');
+
+    const fallbackCard: MissionCard = {
+      ...cardBase,
+      headline: "needs-you",
+      gate: "awaiting-approval",
+      sessions: [{
+        transport: "tmux",
+        session: "s",
+        panes: [{
+          pane: "%1", tmuxIncarnation: "1:1", session: "s", role: "lead", state: "needs-you",
+          lastEventTs: null, pendingQuestion: null, capsuleEventId: 9, capsuleStatus: "needs_input",
+          capsuleMinutes: null, capsuleDeclaredAt: null, live: true, tmuxSession: null, subagentCount: 0,
+          capsuleMergeAsk: null, capsuleQuestion: null,
+        }],
+      }],
+    };
+    const withoutLink = renderToStaticMarkup(createElement(InboxStrip, {
+      mission: missionWithCards(
+        [{ kind: "gate", dir: "p1", name: "p1", gate: "awaiting-approval", updated: "2026-12-10T10:00:00.000Z" }],
+        [fallbackCard],
+      ),
+      onExpand: () => {},
+    }));
+    expect(withoutLink).toContain("actions.approveMerge");
+    expect(withoutLink).not.toContain("actions.viewBranchDiff");
   });
 });

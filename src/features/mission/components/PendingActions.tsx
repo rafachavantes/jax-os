@@ -7,6 +7,7 @@ import {
   cancelAction, composeIndexedReply, confirmCancel, hasQuestionText, isMergeAskEligible, selectPendingAction,
   type MissionCard, type MissionPendingQuestion,
 } from "@/lib/mission";
+import { diffUrl } from "@/lib/diffUrl";
 import { BTN_DANGER, BTN_GHOST, BTN_PRIMARY, cardAccessHref } from "./cardStyles";
 
 export type PendingUiAction =
@@ -77,10 +78,21 @@ export function bareCapsuleStatus(card: MissionCard): "needs_input" | "blocked" 
   return null;
 }
 
+export function mergeApprovalDiffHref(
+  card: Pick<MissionCard, "dir">,
+  action: PendingUiAction,
+): string | undefined {
+  if (action?.kind !== "approve") return undefined;
+  const branch = action.branch?.trim();
+  const target = action.target?.trim();
+  if (!branch || !target) return undefined;
+  return diffUrl({ project: card.dir, branch, base: target });
+}
+
 // Decision 9: the merge/generic/approve button set, shared by ActionRow (compact face) and InboxStrip's question/gate rows (Task 9) — one source of truth. Freeform renders nothing here (Decision 12).
 export function PendingActionButtons({
-  action, busy, answered = false, onExpand, onAction,
-}: { action: PendingUiAction; busy: boolean; answered?: boolean; onExpand?: () => void; onAction: (url: string, body: unknown) => void }) {
+  action, busy, answered = false, diffHref, onExpand, onAction,
+}: { action: PendingUiAction; busy: boolean; answered?: boolean; diffHref?: string; onExpand?: () => void; onAction: (url: string, body: unknown) => void }) {
   const t = useTranslations("mission");
   // merge-button-hide fix: a successful POST for THIS action's eventId hides the buttons right
   // away instead of waiting for the next hub poll to prove it — the caller sets `answered` from
@@ -118,6 +130,11 @@ export function PendingActionButtons({
           onClick={() => onAction("/api/workflow/answer", { event_id: action.eventId, reply: action.replyNo })}>
           {t("actions.deny")}
         </button>
+        {diffHref ? (
+          <Link key="diff" to={diffHref} state={{ from: "/" }} className={BTN_GHOST}>
+            {t("actions.viewBranchDiff")}
+          </Link>
+        ) : null}
       </>
     );
   }
@@ -168,7 +185,7 @@ export function ActionRow({
     <div className="flex flex-col gap-1">
       <QuestionLine action={action} />
       <div className="flex flex-wrap items-center gap-1.5">
-        {isActionable ? <PendingActionButtons action={action} busy={busy} answered={answered} onExpand={onExpand} onAction={onAction} /> : null}
+        {isActionable ? <PendingActionButtons action={action} busy={busy} answered={answered} diffHref={mergeApprovalDiffHref(card, action)} onExpand={onExpand} onAction={onAction} /> : null}
         {bareCapsule ? (
           <span className="flex items-center gap-1.5 text-[11.5px] text-muted">
             {t(status === "blocked" ? "inbox.blocked" : status === "needs_input" ? "inbox.needsInput" : "states.needs-you")}

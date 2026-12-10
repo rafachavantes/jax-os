@@ -13,8 +13,8 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("react-router", () => ({
-  Link: ({ to, children, ...rest }: { to: string; children?: React.ReactNode } & Record<string, unknown>) =>
-    createElement("a", { href: to, ...rest }, children),
+  Link: ({ to, state, children, ...rest }: { to: string; state?: unknown; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...(state !== undefined ? { "data-router-state": JSON.stringify(state) } : {}), ...rest }, children),
 }));
 // F1: renders a distinguishing marker with the epochMs it was given, so tests can assert
 // presence/absence and the exact timestamp passed through, instead of the previous `=> null`
@@ -39,9 +39,9 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 
 import type { MissionCard, MissionPane, MissionPendingQuestion } from "@/lib/mission";
-import { buildMission, dispatchBodyFor, gateWaitingLine, heartbeatPath, statusPillSuffix, stuckLine, worstFinding } from "@/lib/mission";
+import { buildMission, dispatchBodyFor, gateWaitingLine, heartbeatPath, statusPillSuffix, stuckLine, toMissionLastRun, worstFinding } from "@/lib/mission";
 import {
-  actionEventId, bareCapsuleStatus, bucketPrefsPatch, CancelDialog, pendingUiAction, PendingActionButtons, PrefsMenu, PrSummary, ProjectCard, dispatchValid, handleCancelDialogClose,
+  actionEventId, bareCapsuleStatus, bucketPrefsPatch, CancelDialog, mergeApprovalDiffHref, pendingUiAction, PendingActionButtons, PrefsMenu, PrSummary, ProjectCard, dispatchValid, handleCancelDialogClose,
 } from "./ProjectCard";
 import { LIMITS } from "@/lib/workflow";
 
@@ -1476,5 +1476,114 @@ describe("PrSummary — M2 factual provider fields (spec AC10)", () => {
     const html = renderToStaticMarkup(createElement(PrSummary, { pr: mission.model.cards[0].pr, githubEnabled: true }));
     expect(html).toContain("prFields.mergeCLEAN");
     expect(html).toContain("prFields.reviewApproved");
+  });
+});
+
+describe("MOA-552 — View diff entry points on Mission Control", () => {
+  it("toMissionLastRun copies kind from HubLastRun onto MissionLastRun", () => {
+    const mapped = toMissionLastRun(
+      {
+        runId: "0123456789ab", role: "builder", kind: "build", runtime: "codex", target: "feat/x",
+        finishedAt: "2026-12-10T10:00:00.000Z", outcome: "success", contractStatus: "ok", stage: null,
+        diagnostic: null, headSha: "9f2b487abcdef0123456789abcdef0123456789a", findings: null,
+        runtimeModel: null, profileName: null, reportRel: null, targetRel: null,
+        verifyCommand: null, buildCommand: null,
+      },
+      new Map(),
+    );
+    expect(mapped?.kind).toBe("build");
+  });
+
+  it("LastRunLine renders View diff only for build and diff runs, using destinationProject when present", () => {
+    const buildCard: MissionCard = {
+      ...FAILED_RUN,
+      lastRun: { ...FAILED_RUN.lastRun!, runId: "0123456789ab", kind: "build", destinationProject: "dest-repo" },
+    };
+    const buildHtml = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: buildCard }));
+    expect(buildHtml).toContain("actions.viewDiff");
+    expect(buildHtml).toContain('href="/executions/diff?project=dest-repo&amp;run=0123456789ab"');
+    expect(buildHtml).toContain('data-router-state="{&quot;from&quot;:&quot;/&quot;}"');
+
+    const diffCard: MissionCard = {
+      ...FAILED_RUN,
+      lastRun: { ...FAILED_RUN.lastRun!, runId: "abcdef012345", role: "reviewer", kind: "diff", labelKey: "reviewOk", tone: "success" },
+    };
+    const diffHtml = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: diffCard }));
+    expect(diffHtml).toContain("actions.viewDiff");
+    expect(diffHtml).toContain('href="/executions/diff?project=p1&amp;run=abcdef012345"');
+    expect(diffHtml).toContain('data-router-state="{&quot;from&quot;:&quot;/&quot;}"');
+
+    for (const kind of ["spec", "plan", null, undefined] as const) {
+      const nonCodeCard: MissionCard = {
+        ...FAILED_RUN,
+        lastRun: { ...FAILED_RUN.lastRun!, runId: "abcdef012345", kind },
+      };
+      const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: nonCodeCard }));
+      expect(html).not.toContain("actions.viewDiff");
+      expect(html).not.toContain("/executions/diff");
+    }
+  });
+
+  it("mergeApprovalDiffHref returns branch diff URL only when approve has non-blank branch and target", () => {
+    expect(
+      mergeApprovalDiffHref(base, {
+        kind: "approve", eventId: 9, question: "merge?", replyYes: "yes", replyNo: "no",
+        answerable: true, branch: "feat/x", target: "main",
+      }),
+    ).toBe("/executions/diff?project=p1&branch=feat%2Fx&base=main");
+
+    expect(
+      mergeApprovalDiffHref(base, {
+        kind: "approve", eventId: 9, question: "merge?", replyYes: "yes", replyNo: "no",
+        answerable: true, branch: "feat/x",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      mergeApprovalDiffHref(base, {
+        kind: "approve", eventId: 9, question: "merge?", replyYes: "yes", replyNo: "no",
+        answerable: true, target: "main",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      mergeApprovalDiffHref(base, {
+        kind: "approve", eventId: 9, question: "merge?", replyYes: "yes", replyNo: "no",
+        answerable: true, branch: "feat/x", target: "   ",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      mergeApprovalDiffHref(base, {
+        kind: "approve", eventId: 9, question: "merge?", replyYes: "yes", replyNo: "no",
+        answerable: true, branch: "  ", target: "main",
+      }),
+    ).toBeUndefined();
+
+    expect(mergeApprovalDiffHref(base, null)).toBeUndefined();
+  });
+
+  it("PendingActionButtons renders View branch diff after Deny only when branch and target are present", () => {
+    const withBranchAndTarget: MissionCard = {
+      ...base,
+      headline: "needs-you",
+      sessions: [{ transport: "tmux", session: "s", panes: [tmuxApprovePane({ ...MQ_FIELDS, capsuleQuestion: "May I merge?" })] }],
+    };
+    const withHtml = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: withBranchAndTarget }));
+    expect(withHtml).toContain("actions.viewBranchDiff");
+    expect(withHtml).toContain('href="/executions/diff?project=p1&amp;branch=feat%2Fx&amp;base=main"');
+    expect(withHtml).toContain('data-router-state="{&quot;from&quot;:&quot;/&quot;}"');
+    expect(withHtml.indexOf("actions.deny")).toBeLessThan(withHtml.indexOf("actions.viewBranchDiff"));
+
+    const gateFallbackWithoutBranchTarget: MissionCard = {
+      ...base,
+      headline: "needs-you",
+      gate: "awaiting-approval",
+      branch: "feat/x",
+      sessions: [{ transport: "tmux", session: "s", panes: [tmuxApprovePane()] }],
+    };
+    const withoutHtml = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card: gateFallbackWithoutBranchTarget }));
+    expect(withoutHtml).toContain("actions.approveMerge");
+    expect(withoutHtml).not.toContain("actions.viewBranchDiff");
   });
 });

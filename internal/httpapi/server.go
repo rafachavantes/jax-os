@@ -77,6 +77,7 @@ type Server struct {
 	codexOwnerCache       *core.SingleFlightCache[string, string]
 	hubLiveCache          *core.SingleFlightCache[string, hubLiveSources]
 	inspectionCoordinator *executions.Coordinator
+	diffService           *executions.DiffService
 	hostRunner            host.CmdRunner
 	pkgObserver           *host.PackageObserver
 	envRuntime            *host.EnvironmentRuntime
@@ -136,6 +137,7 @@ func New(opts Options) *Server {
 		codexOwnerCache:       core.NewSingleFlightCache[string, string](60*time.Second, 64),
 		hubLiveCache:          core.NewSingleFlightCache[string, hubLiveSources](2*time.Second, 2),
 		inspectionCoordinator: executions.NewCoordinator(),
+		diffService:           executions.NewDiffService(opts.Runner),
 		hostRunner:            opts.Runner,
 		linearClient:          opts.LinearClient,
 		subsCollector:         opts.Subscriptions,
@@ -230,6 +232,8 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/tmux/take-control", s.handleTmuxTakeControlPost)
 	apiMux.HandleFunc("GET /api/executions", s.handleExecutionsGet)
 	apiMux.HandleFunc("GET /api/executions/inspection", s.handleExecutionsInspectionGet)
+	apiMux.HandleFunc("GET /api/executions/diff", s.handleExecutionsDiffGet)
+	apiMux.HandleFunc("GET /api/executions/diff/file", s.handleExecutionsDiffFileGet)
 	apiMux.HandleFunc("POST /api/mission", s.handleMissionStart)
 	apiMux.HandleFunc("GET /api/mission/current", s.handleMissionCurrent)
 	apiMux.HandleFunc("POST /api/mission/status", s.handleMissionStatus)

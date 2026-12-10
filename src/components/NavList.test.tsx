@@ -24,7 +24,7 @@ vi.mock("@/lib/settingsQuery", () => ({
   }),
 }));
 
-import { NavList } from "./NavList";
+import { isNavItemActive, NavList } from "./NavList";
 
 let dom: MountedHarness | null = null;
 
@@ -163,5 +163,27 @@ describe("NavList — dirty-leave confirmation on a real MemoryRouter", () => {
       expect(confirm).not.toHaveBeenCalled();
       expect(env.findByTestId("location")?.textContent).toBe("/files");
     }
+  });
+});
+
+describe("NavList — sub-route active highlight (MOA-552)", () => {
+  it("matches exact routes and slash-delimited sub-routes without matching root or prefix collisions", () => {
+    expect(isNavItemActive("/", "/")).toBe(true);
+    expect(isNavItemActive("/executions", "/")).toBe(false);
+    expect(isNavItemActive("/executions/diff", "/")).toBe(false);
+    expect(isNavItemActive("/executions", "/executions")).toBe(true);
+    expect(isNavItemActive("/executions/diff", "/executions")).toBe(true);
+    expect(isNavItemActive("/executions-extra", "/executions")).toBe(false);
+  });
+
+  it("highlights /executions (and not /) on /executions/diff in both expanded and collapsed modes", () => {
+    const expanded = mountNav("/executions/diff", "expanded");
+    expect(linkTo(expanded, "/executions").getAttribute("aria-current")).toBe("page");
+    expect(linkTo(expanded, "/").getAttribute("aria-current")).toBeNull();
+    expanded.unmount();
+
+    const collapsed = mountNav("/executions/diff", "collapsed");
+    expect(linkTo(collapsed, "/executions").getAttribute("aria-current")).toBe("page");
+    expect(linkTo(collapsed, "/").getAttribute("aria-current")).toBeNull();
   });
 });

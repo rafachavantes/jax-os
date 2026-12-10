@@ -9,6 +9,7 @@ import HomePage from "@/app/page";
 import KanbanPage from "@/app/kanban/page";
 import TmuxPage from "@/app/tmux/page";
 import ExecutionsPage from "@/app/executions/page";
+import ExecutionDiffPage from "@/features/diff/ExecutionDiffPage";
 import FilesPage from "@/app/files/page";
 import TokensPage from "@/app/tokens/page";
 import HealthPage from "@/app/health/page";
@@ -119,6 +120,7 @@ export function AppContent() {
               <Route path="/kanban" element={<KanbanPage />} />
               <Route path="/tmux" element={<TmuxPage />} />
               <Route path="/executions" element={<ExecutionsPage />} />
+              <Route path="/executions/diff" element={<ExecutionDiffPage />} />
               <Route path="/files" element={<FilesPage />} />
               <Route path="/tokens" element={<TokensPage />} />
               <Route path="/health" element={<HealthPage />} />

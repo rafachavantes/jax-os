@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { useTranslations } from "use-intl";
+import { Link } from "react-router";
 import { ChevronDown, ChevronRight, GitBranch } from "lucide-react";
 import { RelativeTime } from "@/components/RelativeTime";
+import { diffUrl } from "@/lib/diffUrl";
 import { serializeFileSelection } from "@/lib/filesUrl";
 import type { ExecutionRow, ExecutionOutcome } from "@/lib/executions";
 import type { InspectionRow } from "@/types/workflow";
@@ -70,10 +72,12 @@ export function ExecutionRows({
   rows,
   inspections = {},
   initialExpanded = null,
+  returnTo = "/executions",
 }: {
   rows: ExecutionRow[];
   inspections?: Record<string, InspectionRow | undefined>;
   initialExpanded?: string | null;
+  returnTo?: string;
 }) {
   const t = useTranslations("executions");
   const [expanded, setExpanded] = useState<string | null>(initialExpanded);
@@ -161,6 +165,15 @@ export function ExecutionRows({
                   ) : inspection?.artifactsChecked === false
                     ? <span>{t("tests")}: {t("worker.notChecked")}</span>
                     : <span>{t("testsUnavailable")}</span>}
+                  {row.kind === "build" || row.kind === "diff" ? (
+                    <Link
+                      className="font-semibold text-brand"
+                      to={diffUrl({ project: row.destination, run: row.runId })}
+                      state={{ from: returnTo }}
+                    >
+                      {t("viewDiff")}
+                    </Link>
+                  ) : null}
                 </div>
                 {overlay.warnings.length > 0 ? (
                   <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{t("warnings")}: {overlay.warnings.join(", ")}</span>

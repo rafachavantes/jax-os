@@ -19,6 +19,10 @@ const extToLang: Record<string, string> = {
   yaml: "yaml",
   yml: "yaml",
   toml: "ini",
+  go: "go",
+  sql: "sql",
+  xml: "xml",
+  svg: "xml",
 };
 
 export function langOf(rel: string): string {

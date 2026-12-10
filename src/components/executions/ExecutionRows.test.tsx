@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
+vi.mock("react-router", () => ({
+  Link: ({ to, state, children, ...rest }: { to: string; state?: unknown; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...(state !== undefined ? { "data-router-state": JSON.stringify(state) } : {}), ...rest }, children),
+}));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: ({ epochMs }: { epochMs: number }) => `RT(${epochMs})` }));
 
 import { ExecutionRows, executionRunHref, formatExecutionDuration } from "./ExecutionRows";
@@ -32,8 +36,13 @@ function inspection(overrides: Partial<InspectionRow> = {}): InspectionRow {
   };
 }
 
-function render(rows: ExecutionRow[], inspections: Record<string, InspectionRow | undefined> = {}, initialExpanded: string | null = null) {
-  return renderToStaticMarkup(createElement(ExecutionRows, { rows, inspections, initialExpanded }));
+function render(
+  rows: ExecutionRow[],
+  inspections: Record<string, InspectionRow | undefined> = {},
+  initialExpanded: string | null = null,
+  returnTo?: string,
+) {
+  return renderToStaticMarkup(createElement(ExecutionRows, { rows, inspections, initialExpanded, returnTo }));
 }
 
 describe("ExecutionRows", () => {
@@ -163,6 +172,34 @@ describe("ExecutionRows", () => {
     const html = render([row({ outcome: "unknown", durationMs: null })], { [`jax-os/${RUN}`]: inspection({ current: null }) });
     expect(html).toContain("outcome.unknown");
     expect(html).toContain("durationUnknown");
+  });
+
+  it("shows View diff link on expanded build and diff rows linking to the pinned run with default from=/executions", () => {
+    const buildHtml = render([row({ kind: "build" })], { [`jax-os/${RUN}`]: inspection() }, `jax-os/${RUN}`);
+    expect(buildHtml).toContain("viewDiff");
+    expect(buildHtml).toContain(`href="/executions/diff?project=jax-os&amp;run=${RUN}"`);
+    expect(buildHtml).toContain('data-router-state="{&quot;from&quot;:&quot;/executions&quot;}"');
+
+    const diffHtml = render([row({ kind: "diff", role: "reviewer" })], { [`jax-os/${RUN}`]: inspection() }, `jax-os/${RUN}`);
+    expect(diffHtml).toContain("viewDiff");
+    expect(diffHtml).toContain(`href="/executions/diff?project=jax-os&amp;run=${RUN}"`);
+    expect(diffHtml).toContain('data-router-state="{&quot;from&quot;:&quot;/executions&quot;}"');
+  });
+
+  it("forwards returnTo into router state.from when provided", () => {
+    const filteredReturn = "/executions?project=jax-os&cursor=abc";
+    const html = render([row({ kind: "build" })], { [`jax-os/${RUN}`]: inspection() }, `jax-os/${RUN}`, filteredReturn);
+    expect(html).toContain('data-router-state="{&quot;from&quot;:&quot;/executions?project=jax-os&amp;cursor=abc&quot;}"');
+  });
+
+  it("omits View diff link on expanded spec and plan rows", () => {
+    const specHtml = render([row({ kind: "spec", role: "reviewer" })], { [`jax-os/${RUN}`]: inspection() }, `jax-os/${RUN}`);
+    expect(specHtml).not.toContain("viewDiff");
+    expect(specHtml).not.toContain("/executions/diff");
+
+    const planHtml = render([row({ kind: "plan", role: "reviewer" })], { [`jax-os/${RUN}`]: inspection() }, `jax-os/${RUN}`);
+    expect(planHtml).not.toContain("viewDiff");
+    expect(planHtml).not.toContain("/executions/diff");
   });
 });
 

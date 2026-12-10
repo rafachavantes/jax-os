@@ -15,9 +15,11 @@ const api = vi.hoisted(() => ({ fetchEnvelope: vi.fn() })) as unknown as { fetch
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string, values?: Record<string, unknown>) => values ? `${key}:${Object.values(values).join("/")}` : key }));
 vi.mock("react-router", () => ({
+  Link: ({ to, state: _state, children, ...rest }: { to: string; state?: unknown; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children),
   useSearchParams: () => [new URLSearchParams(nav.search)],
   useNavigate: () => nav.replace,
-  useLocation: () => ({ pathname: "/executions" }),
+  useLocation: () => ({ pathname: "/executions", search: nav.search ? `?${nav.search}` : "" }),
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: (options: { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => Promise<unknown> }) => {
@@ -144,5 +146,23 @@ describe("ExecutionsPageInner explicit refresh", () => {
     expect(nav.replace).toHaveBeenCalledWith("/executions", { replace: true });
     expect(rq.refetch).toHaveBeenCalledTimes(2);
     nav.search = "";
+  });
+
+  it("passes current pathname and search as returnTo to ExecutionsBody", () => {
+    try {
+      nav.search = "project=jax-os&cursor=abc";
+      const filtered = ExecutionsPageInner();
+      expect((filtered.props as Parameters<typeof ExecutionsBody>[0]).returnTo).toBe("/executions?project=jax-os&cursor=abc");
+
+      nav.search = "project=jax-os&run=0123456789ab&period=all";
+      const runContext = ExecutionsPageInner();
+      expect((runContext.props as Parameters<typeof ExecutionsBody>[0]).returnTo).toBe("/executions?project=jax-os&run=0123456789ab&period=all");
+
+      nav.search = "";
+      const plain = ExecutionsPageInner();
+      expect((plain.props as Parameters<typeof ExecutionsBody>[0]).returnTo).toBe("/executions");
+    } finally {
+      nav.search = "";
+    }
   });
 });

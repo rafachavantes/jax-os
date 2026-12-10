@@ -6,17 +6,20 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
 // Command describes one bounded external command.
 type Command struct {
-	Name     string
-	Args     []string
-	Dir      string
-	Timeout  time.Duration
-	MaxBytes int64
-	LocaleC  bool
+	Name             string
+	Args             []string
+	Dir              string
+	Timeout          time.Duration
+	MaxBytes         int64
+	LocaleC          bool
+	StripEnvPrefixes []string
+	Env              []string
 }
 
 // CommandResult carries captured output regardless of exit status, so callers
@@ -51,8 +54,15 @@ func (ExecRunner) Run(ctx context.Context, spec Command) (CommandResult, error) 
 
 	cmd := exec.CommandContext(runCtx, spec.Name, spec.Args...)
 	cmd.Dir = spec.Dir
-	if spec.LocaleC {
-		cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	if len(spec.StripEnvPrefixes) > 0 || len(spec.Env) > 0 || spec.LocaleC {
+		env := filterEnv(os.Environ(), spec.StripEnvPrefixes)
+		if len(spec.Env) > 0 {
+			env = append(env, spec.Env...)
+		}
+		if spec.LocaleC {
+			env = append(env, "LC_ALL=C", "LANG=C")
+		}
+		cmd.Env = env
 	}
 	stdout := &cappedBuffer{max: spec.MaxBytes}
 	stderr := &cappedBuffer{max: spec.MaxBytes}
@@ -112,3 +122,29 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *cappedBuffer) String() string { return b.buf.String() }
+
+func filterEnv(environ, stripPrefixes []string) []string {
+	if len(stripPrefixes) == 0 {
+		out := make([]string, len(environ))
+		copy(out, environ)
+		return out
+	}
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		key := entry
+		if idx := strings.IndexByte(entry, '='); idx >= 0 {
+			key = entry[:idx]
+		}
+		drop := false
+		for _, prefix := range stripPrefixes {
+			if prefix != "" && strings.HasPrefix(key, prefix) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, entry)
+		}
+	}
+	return out
+}

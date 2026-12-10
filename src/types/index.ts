@@ -1,5 +1,6 @@
 export * from "./api";
 export * from "./audit";
+export * from "./diff";
 export * from "./files";
 export * from "./health";
 export * from "./kanban";

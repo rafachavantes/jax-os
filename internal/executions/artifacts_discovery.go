@@ -19,8 +19,9 @@ type discoveredRoot struct {
 }
 
 type rootCacheEntry struct {
-	At    time.Time
-	Roots map[string][]discoveredRoot
+	At        time.Time
+	Roots     map[string][]discoveredRoot
+	Uncertain map[string]bool
 }
 
 var (
@@ -115,6 +116,11 @@ func statusMDValue(projectDir, raw string) bool {
 }
 
 func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps ArtifactDeps) (map[string][]discoveredRoot, bool) {
+	roots, _, ok := discoverRootsWithUncertainty(root, budget, limits, deps)
+	return roots, ok
+}
+
+func discoverRootsWithUncertainty(root string, budget BudgetLike, limits scanLimits, deps ArtifactDeps) (map[string][]discoveredRoot, map[string]bool, bool) {
 	now := deps.Now
 	if now == nil {
 		now = time.Now
@@ -131,13 +137,13 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 		return canonicalize(root)
 	})
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	rootCacheMu.Lock()
 	cached, ok := rootCache[rootCanonical]
 	rootCacheMu.Unlock()
 	if ok && now().Sub(cached.At) < rootCacheTTL {
-		return cached.Roots, true
+		return cached.Roots, cached.Uncertain, true
 	}
 	entries := 0
 	type depthOneEntry struct{ abs, rel, dir string }
@@ -145,11 +151,11 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 	candidates := make([]depthOneEntry, 0)
 	rootEntries, err := listEntries(root, budget, fsTimeout, limits, &entries)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	for _, entry := range rootEntries {
 		if budget.Expired() {
-			return nil, false
+			return nil, nil, false
 		}
 		if !entry.IsDirectory || entry.IsSymbolicLink {
 			continue
@@ -159,7 +165,7 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 			return host.IsLinkedWorktree(abs), nil
 		})
 		if err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		if linked {
 			continue
@@ -170,15 +176,15 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 	}
 	for _, parent := range depthOne {
 		if budget.Expired() {
-			return nil, false
+			return nil, nil, false
 		}
 		children, err := listEntries(parent.abs, budget, fsTimeout, limits, &entries)
 		if err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		for _, entry := range children {
 			if budget.Expired() {
-				return nil, false
+				return nil, nil, false
 			}
 			if !entry.IsDirectory || entry.IsSymbolicLink {
 				continue
@@ -188,19 +194,19 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 				return host.IsLinkedWorktree(abs), nil
 			})
 			if err != nil {
-				return nil, false
+				return nil, nil, false
 			}
 			if linked {
 				continue
 			}
 			if len(candidates) >= limits.MaxCandidates {
-				return nil, false
+				return nil, nil, false
 			}
 			candidates = append(candidates, depthOneEntry{abs: abs, rel: parent.rel + "/" + entry.Name, dir: entry.Name})
 		}
 	}
 	if len(candidates) > limits.MaxCandidates {
-		return nil, false
+		return nil, nil, false
 	}
 	type evaluated struct {
 		candidate depthOneEntry
@@ -210,18 +216,18 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 	results := make([]evaluated, 0, len(candidates))
 	for _, candidate := range candidates {
 		if budget.Expired() {
-			return nil, false
+			return nil, nil, false
 		}
 		gitPresent, gitKnown, err := entryPresentStatus(filepath.Join(candidate.abs, ".git"), budget, fsTimeout)
 		if err != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		owner := gitPresent
 		uncertain := !gitKnown
 		if !owner && !uncertain {
 			statusPresent, statusKnown, err := entryPresentStatus(filepath.Join(candidate.abs, ".jax-os", "status.md"), budget, fsTimeout)
 			if err != nil {
-				return nil, false
+				return nil, nil, false
 			}
 			if !statusKnown {
 				uncertain = true
@@ -230,7 +236,7 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 					return canonicalize(candidate.abs)
 				})
 				if IsBudgetError(err) {
-					return nil, false
+					return nil, nil, false
 				}
 				if err != nil || !containedPath(rootCanonical, candCanonical) {
 					uncertain = true
@@ -240,7 +246,7 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 						return raw, readErr
 					})
 					if IsBudgetError(err) {
-						return nil, false
+						return nil, nil, false
 					}
 					if err != nil {
 						uncertain = true
@@ -267,14 +273,22 @@ func discoverRoots(root string, budget BudgetLike, limits scanLimits, deps Artif
 		byDir[result.candidate.dir] = current
 	}
 	roots := make(map[string][]discoveredRoot)
+	uncertain := make(map[string]bool)
 	for dir, value := range byDir {
-		if value.uncertain || len(value.owned) == 0 || !projectLabelRe.MatchString(dir) {
+		if !projectLabelRe.MatchString(dir) {
+			continue
+		}
+		if value.uncertain {
+			uncertain[dir] = true
+			continue
+		}
+		if len(value.owned) == 0 {
 			continue
 		}
 		roots[dir] = value.owned
 	}
 	rootCacheMu.Lock()
-	rootCache[rootCanonical] = rootCacheEntry{At: now(), Roots: roots}
+	rootCache[rootCanonical] = rootCacheEntry{At: now(), Roots: roots, Uncertain: uncertain}
 	rootCacheMu.Unlock()
-	return roots, true
+	return roots, uncertain, true
 }

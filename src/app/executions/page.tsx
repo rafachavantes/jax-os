@@ -48,10 +48,11 @@ export type ExecutionsBodyProps = {
   onFilter: (filters: ExecutionFilters) => void;
   onRefresh: () => void;
   onReset: () => void;
+  returnTo?: string;
 };
 
 export function ExecutionsBody({
-  filters, rows, inspections, olderHref, loading, error, inspectionError, invalid, onFilter, onRefresh, onReset,
+  filters, rows, inspections, olderHref, loading, error, inspectionError, invalid, onFilter, onRefresh, onReset, returnTo,
 }: ExecutionsBodyProps) {
   const t = useTranslations("executions");
   const selectClass = "h-8 rounded-md border border-line bg-surface-2 px-2 text-[13px] text-ink outline-none focus:border-line-strong";
@@ -136,7 +137,7 @@ export function ExecutionsBody({
       ) : !error && rows.length === 0 ? (
         <p className="rounded-lg border border-line bg-surface p-4 text-[12.5px] text-muted">{t("empty")}</p>
       ) : rows.length > 0 ? (
-        <ExecutionRows rows={rows} inspections={inspections} />
+        <ExecutionRows rows={rows} inspections={inspections} returnTo={returnTo} />
       ) : null}
 
       {rows.length > 0 ? (
@@ -159,7 +160,9 @@ export function ExecutionsPageInner() {
   const t = useTranslations("executions");
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
+  const returnTo = `${pathname}${location.search ?? ""}`;
   const search = params.toString();
   const urlParams = new URLSearchParams(search);
   const parsed = parseExecutionSearch(urlParams);
@@ -219,6 +222,7 @@ export function ExecutionsPageInner() {
       onFilter={onFilter}
       onRefresh={onRefresh}
       onReset={onReset}
+      returnTo={returnTo}
     />
   );
 }

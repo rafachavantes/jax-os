@@ -155,6 +155,9 @@ export type MonacoDiffEditorProps = {
   modified: string;
   language: string;
   readOnly?: boolean;
+  renderSideBySide?: boolean;
+  ignoreTrimWhitespace?: boolean;
+  useInlineViewWhenSpaceIsLimited?: boolean;
 };
 
 let diffSequence = 0;
@@ -162,13 +165,43 @@ let diffSequence = 0;
 // Creates exactly two PRIVATE instance-scoped models under dedicated
 // jaxos-diff-* URIs and disposes ONLY those on unmount — never MonacoEditor's
 // live file:/// models.
-export function MonacoDiffEditor({ original, modified, language, readOnly = true }: MonacoDiffEditorProps) {
+export function MonacoDiffEditor({
+  original,
+  modified,
+  language,
+  readOnly = true,
+  renderSideBySide = true,
+  ignoreTrimWhitespace,
+  useInlineViewWhenSpaceIsLimited,
+}: MonacoDiffEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const diffRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null);
   const modelsRef = useRef<{ original: monaco.editor.ITextModel; modified: monaco.editor.ITextModel } | null>(null);
-  const valuesRef = useRef({ original, modified, language });
+  const valuesRef = useRef({
+    original,
+    modified,
+    language,
+    readOnly,
+    renderSideBySide,
+    ignoreTrimWhitespace,
+    useInlineViewWhenSpaceIsLimited,
+  });
+  const didInitOptionsRef = useRef(false);
+  const prevOptionalRef = useRef({
+    ignoreTrimWhitespace,
+    useInlineViewWhenSpaceIsLimited,
+  });
 
   useLayoutEffect(() => {
-    valuesRef.current = { original, modified, language };
+    valuesRef.current = {
+      original,
+      modified,
+      language,
+      readOnly,
+      renderSideBySide,
+      ignoreTrimWhitespace,
+      useInlineViewWhenSpaceIsLimited,
+    };
   });
 
   useEffect(() => {
@@ -190,20 +223,34 @@ export function MonacoDiffEditor({ original, modified, language, readOnly = true
     );
     modelsRef.current = { original: originalModel, modified: modifiedModel };
     const observer = watchTheme();
-    const diff = monaco.editor.createDiffEditor(host, {
+    const createOptions: monaco.editor.IStandaloneDiffEditorConstructionOptions = {
       automaticLayout: true,
-      readOnly,
-      renderSideBySide: true,
-    });
+      readOnly: current.readOnly,
+      renderSideBySide: current.renderSideBySide,
+    };
+    if (current.ignoreTrimWhitespace !== undefined) {
+      createOptions.ignoreTrimWhitespace = current.ignoreTrimWhitespace;
+    }
+    if (current.useInlineViewWhenSpaceIsLimited !== undefined) {
+      createOptions.useInlineViewWhenSpaceIsLimited = current.useInlineViewWhenSpaceIsLimited;
+    }
+    const diff = monaco.editor.createDiffEditor(host, createOptions);
+    diffRef.current = diff;
     diff.setModel({ original: originalModel, modified: modifiedModel });
     return () => {
       observer.disconnect();
       diff.dispose();
       originalModel.dispose();
       modifiedModel.dispose();
+      diffRef.current = null;
       modelsRef.current = null;
+      didInitOptionsRef.current = false;
+      prevOptionalRef.current = {
+        ignoreTrimWhitespace: undefined,
+        useInlineViewWhenSpaceIsLimited: undefined,
+      };
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- models are instance-private; content syncs below
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- models are instance-private; content and options sync below
   }, []);
 
   useEffect(() => {
@@ -222,6 +269,35 @@ export function MonacoDiffEditor({ original, modified, language, readOnly = true
     monaco.editor.setModelLanguage(models.original, language);
     monaco.editor.setModelLanguage(models.modified, language);
   }, [language]);
+
+  useEffect(() => {
+    if (!didInitOptionsRef.current) {
+      didInitOptionsRef.current = true;
+      prevOptionalRef.current = {
+        ignoreTrimWhitespace,
+        useInlineViewWhenSpaceIsLimited,
+      };
+      return;
+    }
+    const diff = diffRef.current;
+    if (!diff) return;
+    const prev = prevOptionalRef.current;
+    const nextOptions: monaco.editor.IDiffEditorOptions = {
+      readOnly,
+      renderSideBySide,
+    };
+    if (ignoreTrimWhitespace !== undefined || prev.ignoreTrimWhitespace !== undefined) {
+      nextOptions.ignoreTrimWhitespace = ignoreTrimWhitespace ?? true;
+    }
+    if (useInlineViewWhenSpaceIsLimited !== undefined || prev.useInlineViewWhenSpaceIsLimited !== undefined) {
+      nextOptions.useInlineViewWhenSpaceIsLimited = useInlineViewWhenSpaceIsLimited ?? true;
+    }
+    prevOptionalRef.current = {
+      ignoreTrimWhitespace,
+      useInlineViewWhenSpaceIsLimited,
+    };
+    diff.updateOptions(nextOptions);
+  }, [readOnly, renderSideBySide, ignoreTrimWhitespace, useInlineViewWhenSpaceIsLimited]);
 
   return <div ref={hostRef} className="h-full w-full" data-monaco="diff" />;
 }

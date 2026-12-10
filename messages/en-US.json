@@ -330,6 +330,9 @@
       "manage": "manage",
       "more": "More options",
       "questionFromEarlierSession": "Asked by an earlier conversation in this pane — it can no longer be answered from here."
+    ,
+      "viewDiff": "View diff",
+      "viewBranchDiff": "View branch diff"
     },
     "expanded": {
       "unknown": "Not known yet — hub data hasn't loaded.",
@@ -1528,6 +1531,7 @@
     "branch": "Branch",
     "report": "Open report",
     "tests": "Open test output",
+    "viewDiff": "View diff",
     "reportUnavailable": "Retained report unavailable",
     "testsUnavailable": "Test output unavailable",
     "warnings": "Warnings",
@@ -1601,6 +1605,68 @@
       "notChecked": "Not checked",
       "refresh": "Updated — refresh needed",
       "lastGood": "last observed"
+    }
+  },
+  "diff": {
+    "back": "Back",
+    "title": "Diff",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "split": "Split",
+    "unified": "Unified",
+    "viewMode": "Diff layout",
+    "ignoreWhitespace": "Ignore whitespace",
+    "filesCount": "{count, plural, one {# file} other {# files}}",
+    "filterPlaceholder": "Filter files…",
+    "filterLabel": "Filter changed files",
+    "noMatchingFiles": "No files match this filter.",
+    "selectFile": "Select a file",
+    "prevFile": "Previous file",
+    "nextFile": "Next file",
+    "filePosition": "{current} / {total}",
+    "loadingSummary": "Loading diff…",
+    "loadingFile": "Loading file diff…",
+    "missingProject": "Missing project parameter.",
+    "loadError": "Could not load diff",
+    "fileLoadError": "Could not load file diff",
+    "retry": "Retry",
+    "backToExecutions": "Back to executions",
+    "empty": "No changes to display.",
+    "noSelectableFiles": "No inspectable files in this diff.",
+    "truncated": "Showing the first {shown} of {total} changed files.",
+    "staleRefreshing": "Diff updated — refreshing…",
+    "staleExhausted": "Diff changed while loading — retry to refresh.",
+    "sensitiveNotice": "Sensitive file content is hidden by security policy.",
+    "binaryNotice": "Binary file — diff preview unavailable.",
+    "tooLargeNotice": "File exceeds the 1 MB diff viewer limit.",
+    "unsupportedFilenameNotice": "Unsupported filename — cannot be opened in the diff viewer.",
+    "symlinkBadge": "Symlink target",
+    "badges": {
+      "added": "A",
+      "modified": "M",
+      "deleted": "D",
+      "renamed": "R",
+      "binary": "bin",
+      "sensitive": "secret",
+      "unsupported": "unsupported"
+    },
+    "statusLabel": {
+      "added": "Added",
+      "modified": "Modified",
+      "deleted": "Deleted",
+      "renamed": "Renamed"
+    },
+    "unavailableTitle": "Diff unavailable",
+    "unavailable": {
+      "commits-pruned": "One or more commits for this run are no longer in the repository.",
+      "no-commits-yet": "This build run has not recorded a finished commit yet.",
+      "branch-not-found": "The requested branch does not exist in this repository.",
+      "no-base-branch": "Could not determine a default base branch for this repository.",
+      "no-merge-base": "The branch and base ref do not share a common commit history.",
+      "no-commits": "This repository has no commits yet.",
+      "git-version-unsupported": "The host Git version does not support read-only committed attribute isolation.",
+      "repo-attributes-unsupported": "This repository defines active .git/info/attributes rules that are unsupported by the read-only diff viewer.",
+      "unknown": "Diff is not available for this target."
     }
   }
 }

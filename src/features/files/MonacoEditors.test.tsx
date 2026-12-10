@@ -20,7 +20,12 @@ const state = vi.hoisted(() => ({
     command?: () => void;
     type(value: string): void;
   }[],
-  diffs: [] as { model?: { original: FakeModel; modified: FakeModel }; disposed: boolean }[],
+  diffs: [] as {
+    opts: Record<string, unknown>;
+    model?: { original: FakeModel; modified: FakeModel };
+    updateOptions: ReturnType<typeof vi.fn>;
+    disposed: boolean;
+  }[],
   disposedModels: [] as string[],
 }));
 
@@ -85,7 +90,7 @@ vi.mock("monaco-editor", () => {
         state.editors.push(editor);
         return editor;
       },
-      createDiffEditor: (_host: unknown, opts: unknown) => {
+      createDiffEditor: (_host: unknown, opts: Record<string, unknown>) => {
         const diff = {
           opts, disposed: false, model: undefined as { original: FakeModel; modified: FakeModel } | undefined,
           setModel(model: { original: FakeModel; modified: FakeModel }) { diff.model = model; },
@@ -101,6 +106,7 @@ vi.mock("monaco-editor", () => {
 
 import * as monacoMock from "monaco-editor";
 import { disposeUnattachedModels, monacoFilePath } from "./editorState";
+import { langOf } from "./fileViewerMeta";
 import { MonacoDiffEditor, MonacoEditor } from "./MonacoEditors";
 
 const fakeMonaco = monacoMock as unknown as {
@@ -245,5 +251,124 @@ describe("MonacoEditors — MonacoDiffEditor private model isolation", () => {
     expect(diff.model?.modified.disposed).toBe(true);
     expect(live?.disposed).toBe(false);
     expect(state.disposedModels).not.toContain(String(live?.uri));
+  });
+});
+
+describe("MonacoEditors — MonacoDiffEditor options and Go/SQL/XML/SVG langOf", () => {
+  it("omits optional ignoreTrimWhitespace and useInlineViewWhenSpaceIsLimited when undefined", () => {
+    dom.mount(
+      createElement(MonacoDiffEditor, {
+        original: "a",
+        modified: "b",
+        language: "typescript",
+      }),
+    );
+    const diff = state.diffs[0];
+    expect(diff.opts).toEqual({
+      automaticLayout: true,
+      readOnly: true,
+      renderSideBySide: true,
+    });
+    expect("ignoreTrimWhitespace" in diff.opts).toBe(false);
+    expect("useInlineViewWhenSpaceIsLimited" in diff.opts).toBe(false);
+    expect(diff.updateOptions).not.toHaveBeenCalled();
+
+    dom.rerender(
+      createElement(MonacoDiffEditor, {
+        original: "a",
+        modified: "b",
+        language: "typescript",
+        renderSideBySide: false,
+      }),
+    );
+    expect(diff.updateOptions).toHaveBeenCalledTimes(1);
+    const updated = diff.updateOptions.mock.calls[0][0] as Record<string, unknown>;
+    expect(updated).toEqual({ readOnly: true, renderSideBySide: false });
+    expect("ignoreTrimWhitespace" in updated).toBe(false);
+    expect("useInlineViewWhenSpaceIsLimited" in updated).toBe(false);
+  });
+
+  it("forwards explicit renderSideBySide, ignoreTrimWhitespace, and useInlineViewWhenSpaceIsLimited on create and updateOptions", () => {
+    dom.mount(
+      createElement(MonacoDiffEditor, {
+        original: "a",
+        modified: "b",
+        language: "go",
+        readOnly: true,
+        renderSideBySide: false,
+        ignoreTrimWhitespace: true,
+        useInlineViewWhenSpaceIsLimited: false,
+      }),
+    );
+    const diff = state.diffs[0];
+    expect(diff.opts).toEqual({
+      automaticLayout: true,
+      readOnly: true,
+      renderSideBySide: false,
+      ignoreTrimWhitespace: true,
+      useInlineViewWhenSpaceIsLimited: false,
+    });
+    expect(diff.updateOptions).not.toHaveBeenCalled();
+
+    dom.rerender(
+      createElement(MonacoDiffEditor, {
+        original: "a",
+        modified: "b",
+        language: "go",
+        readOnly: true,
+        renderSideBySide: true,
+        ignoreTrimWhitespace: false,
+        useInlineViewWhenSpaceIsLimited: false,
+      }),
+    );
+    expect(diff.updateOptions).toHaveBeenCalledTimes(1);
+    expect(diff.updateOptions).toHaveBeenCalledWith({
+      readOnly: true,
+      renderSideBySide: true,
+      ignoreTrimWhitespace: false,
+      useInlineViewWhenSpaceIsLimited: false,
+    });
+  });
+
+  it("restores Monaco built-in defaults when optional props transition from explicit to undefined", () => {
+    dom.mount(
+      createElement(MonacoDiffEditor, {
+        original: "a",
+        modified: "b",
+        language: "go",
+        ignoreTrimWhitespace: false,
+        useInlineViewWhenSpaceIsLimited: false,
+      }),
+    );
+    const diff = state.diffs[0];
+    expect(diff.opts).toEqual({
+      automaticLayout: true,
+      readOnly: true,
+      renderSideBySide: true,
+      ignoreTrimWhitespace: false,
+      useInlineViewWhenSpaceIsLimited: false,
+    });
+
+    dom.rerender(
+      createElement(MonacoDiffEditor, {
+        original: "a",
+        modified: "b",
+        language: "go",
+      }),
+    );
+    expect(diff.updateOptions).toHaveBeenCalledTimes(1);
+    expect(diff.updateOptions).toHaveBeenCalledWith({
+      readOnly: true,
+      renderSideBySide: true,
+      ignoreTrimWhitespace: true,
+      useInlineViewWhenSpaceIsLimited: true,
+    });
+  });
+
+  it("maps go, sql, xml, and svg extensions in langOf", () => {
+    expect(langOf("internal/executions/diff.go")).toBe("go");
+    expect(langOf("internal/db/migrations/0014.sql")).toBe("sql");
+    expect(langOf("assets/config.xml")).toBe("xml");
+    expect(langOf("assets/logo.svg")).toBe("xml");
   });
 });
