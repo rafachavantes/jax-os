@@ -10,6 +10,10 @@ import { shouldConfirmLeaveTools } from "@/lib/agent-settings";
 import { shouldConfirmLeave } from "@/lib/filesWorkspace";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 
+export function isNavItemActive(pathname: string, href: string): boolean {
+  return pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
+}
+
 export function NavList({
   onNavigate,
   mode = "expanded",
@@ -52,7 +56,7 @@ export function NavList({
     return (
       <nav className="flex flex-1 flex-col gap-[3px]">
         {NAV_ITEMS.filter((item) => !item.hidden && (item.key !== "kanban" || linearEnabled) && (item.key !== "sessions" || ttydEnabled)).map((item) => {
-          const active = pathname === item.href;
+          const active = isNavItemActive(pathname, item.href);
           const Icon = item.icon;
           return (
             <Link
@@ -81,7 +85,7 @@ export function NavList({
         {tShell("cockpit")}
       </span>
       {NAV_ITEMS.filter((item) => !item.hidden && (item.key !== "kanban" || linearEnabled) && (item.key !== "sessions" || ttydEnabled)).map((item) => {
-        const active = pathname === item.href;
+        const active = isNavItemActive(pathname, item.href);
         const Icon = item.icon;
         return (
           <Link
