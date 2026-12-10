@@ -265,7 +265,7 @@ type peerCredListener struct {
 
 func (l *peerCredListener) Accept() (net.Conn, error) {
 	for {
-		conn, err := l.UnixListener.AcceptUnix()
+		conn, err := l.AcceptUnix()
 		if err != nil {
 			return nil, err
 		}
