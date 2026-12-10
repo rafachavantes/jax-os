@@ -44,13 +44,17 @@ the run ledger only — they need no git repo, no caller identity, and touch no 
   suppresses both routes. Queue needs an installed CLI that supports that command and an
   accessible existing session; acceptance does not prove receipt. Delivery failure is
   best-effort (worker stderr, then `status`/`result`) with no retry or fallback.
-  Antigravity callers receive the same `.line` drop as Claude and must NOT poll: after a
-  dispatch prints its `<run_id>`, launch `jaxflow wait <run_id>` as a background
-  `run_command` task (short `WaitMsBeforeAsync`, ~500 ms). Antigravity's native background
-  task wakes the session when the command exits with the `[JAXFLOW] ...` line. `wait`
-  trusts the run's recorded `caller_session`, never the environment, and also recovers
-  from the ledger's `run-finished` row and the pending-delivery spool when the `.line`
-  was missed.
+  Antigravity callers register their live language-server endpoint in `jaxos.service` RAM
+  over a private Unix domain socket (`$JAXOS_HOME/agy-callback.sock`) at dispatch time; on
+  finish, `jaxflow` delivers the `[JAXFLOW] ...` line directly into the originating session
+  via `agy agentapi send-message` so it wakes immediately without background `jaxflow wait`
+  or polling. Whenever direct delivery is unavailable or fails (for example after a
+  `jaxos.service` restart or when resuming the same conversation UUID via `agy -r` /
+  `agy -c`), `jaxflow` falls back to the `.line` drop, which drains automatically on the
+  next turn via the `PreInvocation` (`agy-userprompt`) hook when the conversation UUID is
+  preserved. If you open a brand-new conversation instead, use `jaxflow wait <run_id>` (or
+  `jaxflow status` / `jaxflow result <run_id>`) directly — `wait` also recovers from the
+  ledger's `run-finished` row and pending-delivery spool.
 - **`.jax-os/status.md`** is rewritten as a by-product of a finished run and of `merge`,
   always in the CONTROL repo — a run dispatched from inside a linked worktree updates the
   control repo's card, never the worktree's (`build`, `review` and `merge` all share this).
@@ -110,8 +114,10 @@ Refusals specific to `review --spec|--plan`:
 
 On finish (unless `--no-callback`) the caller receives, with `<kind>` = `spec` or
 `plan` (and `diff` for `review --diff`), via `codex queue` for Codex, the native
-`asyncRewake` hook for Claude (no tmux pane needed), or a background
-`jaxflow wait <run_id>` task for Antigravity. The outcome of a review is the
+`asyncRewake` hook for Claude (no tmux pane needed), or direct `agy agentapi
+send-message` delivery (with automatic `.line` PreInvocation drain when the conversation
+UUID is preserved, and `jaxflow wait <run_id>` for a new conversation or explicit
+fallback) for Antigravity. The outcome of a review is the
 report's own `verdict` —
 `approve` / `approve-with-changes` / `reject` — not a build's `result`.
 A fallback review appends ` (fallback: <agent> off)` as the last segment.
@@ -206,7 +212,9 @@ Other refusals and result values:
 
 On finish (unless `--no-callback`), Codex callers receive a line through `codex queue`,
 Claude callers receive it through the native `asyncRewake` hook (no tmux pane needed),
-and Antigravity callers receive it through a background `jaxflow wait <run_id>` task:
+and Antigravity callers receive it directly via `agy agentapi send-message` (with
+automatic `.line` PreInvocation drain when the conversation UUID is preserved, and
+`jaxflow wait <run_id>` for a new conversation or explicit fallback):
 
 ```
 [JAXFLOW] build <run_id> finished — <result> — <summary> — <report_path>
@@ -287,7 +295,9 @@ a missing or unusable build manifest refuses `unknown-run` with a hint naming th
 `--phase` defaults to the builder run's own phase (there is no filename to take a stem from, unlike
 `review --spec|--plan`). `--no-callback` suppresses the `[JAXFLOW] diff <run_id> finished — ...` line
 normally delivered on completion (`codex queue` for Codex, the native `asyncRewake` hook
-for Claude, or a background `jaxflow wait <run_id>` task for Antigravity).
+for Claude, or direct `agy agentapi send-message` delivery (with automatic `.line`
+PreInvocation drain when the conversation UUID is preserved, and `jaxflow wait <run_id>`
+for a new conversation or explicit fallback) for Antigravity).
 
 **Terminal-verdict re-review guard.** A second `review --diff` dispatch against a branch whose most
 recent terminal diff-review verdict (`approve`/`approve-with-changes`) is still current refuses
@@ -515,7 +525,8 @@ jaxflow result <run_id>   # prints the report path + content once finished; a ca
 jaxflow cancel <run_id>   # kills the session and posts a cancelled terminal row
 jaxflow wait <run_id> [--timeout <seconds>]   # blocks until the completion line is
                           # available, then prints it and exits 0; on timeout prints the
-                          # status hint. Antigravity's reactive callback (background it).
+                          # status hint. explicit fallback (e.g. from a brand-new
+                          # conversation or when direct callbacks are unavailable).
 ```
 
 `wait` refuses `run-id-invalid` for a malformed id and `unknown-run` when no `run-started`
@@ -551,8 +562,9 @@ prints `chain: broken at <run_id> (<reason>)` instead of the block; a cycle prin
 `chain: cycle at <run_id>`.
 
 A finished run also delivers `[JAXFLOW] <kind> <run_id> finished — ... ` to this session
-(`codex queue` for Codex, the native `asyncRewake` hook for Claude, or a background
-`jaxflow wait <run_id>` task for Antigravity), so `status`/`result`
+(`codex queue` for Codex, the native `asyncRewake` hook for Claude, or direct `agy
+agentapi send-message` delivery (with automatic `.line` PreInvocation fallback when the
+conversation UUID is preserved) for Antigravity), so `status`/`result`
 are for checking BEFORE that line arrives, or when delivery is skipped.
 A non-zero exit means refused —
 the reason is usually a single kebab-case code on stderr (e.g. `path-outside-allowlist`), but
@@ -564,7 +576,8 @@ a few refusals inherited from the underlying engine are printed as plain English
 - Never dispatch a review with `--spec`/`--plan` pointing outside `~/repos`.
 - Never create a build's worktree yourself — `jaxflow build` reserves its own.
 - Never poll `status` in a tight loop — dispatch, then wait for the callback line
-  (`jaxflow wait <run_id>` on Antigravity).
+  (delivered directly via `agy agentapi send-message` on Antigravity, with automatic
+  `.line` `PreInvocation` drain when the conversation UUID is preserved).
 - Never invoke `jaxos flow --run-worker` / `jaxflow --run-worker` directly; it is
   `jaxflow`'s own internal entry point for the background tmux session, not a
   user-facing verb.

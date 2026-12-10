@@ -1,7 +1,7 @@
 // Package hook implements the tmux-gated Claude/Codex/Antigravity event
 // translator that legacy scripts/jaxflow_hook.py provided. It imports only
-// the standard library and internal/core so every fast-exit path stays under
-// the 5 ms budget.
+// the standard library, golang.org/x/sys/unix, internal/core, and
+// internal/workflow so every fast-exit path stays under the 5 ms budget.
 package hook
 
 import (
@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 // Result is the captured outcome of one external command.
@@ -32,46 +34,55 @@ type Poster func(url string, payload map[string]any) (map[string]any, error)
 
 // Options carries the injectable seams used by tests.
 type Options struct {
-	LookupEnv     func(string) (string, bool)
-	Run           Runner
-	Post          Poster
-	Now           func() time.Time
-	Stdin         io.Reader
-	Stdout        io.Writer
-	Stderr        io.Writer
-	PollInterval  time.Duration
-	WatchDeadline time.Duration
-	Home          string
-	Kick          func()
+	LookupEnv        func(string) (string, bool)
+	Run              Runner
+	Post             Poster
+	Now              func() time.Time
+	Stdin            io.Reader
+	Stdout           io.Writer
+	Stderr           io.Writer
+	PollInterval     time.Duration
+	WatchDeadline    time.Duration
+	Home             string
+	AgySocketPath    string
+	TelemetryTimeout time.Duration
+	Kick             func()
 }
 
 type options struct {
-	lookup        func(string) (string, bool)
-	run           Runner
-	post          Poster
-	now           func() time.Time
-	stdin         io.Reader
-	stdout        io.Writer
-	stderr        io.Writer
-	pollInterval  time.Duration
-	watchDeadline time.Duration
-	home          string
-	kick          func()
+	lookup           func(string) (string, bool)
+	run              Runner
+	post             Poster
+	customPost       bool
+	now              func() time.Time
+	stdin            io.Reader
+	stdout           io.Writer
+	stderr           io.Writer
+	pollInterval     time.Duration
+	watchDeadline    time.Duration
+	home             string
+	agySocketPath    string
+	telemetryTimeout time.Duration
+	wroteStdout      bool
+	kick             func()
 }
 
 func newOptions(o Options) *options {
 	opt := &options{
-		lookup:        o.LookupEnv,
-		run:           o.Run,
-		post:          o.Post,
-		now:           o.Now,
-		stdin:         o.Stdin,
-		stdout:        o.Stdout,
-		stderr:        o.Stderr,
-		pollInterval:  o.PollInterval,
-		watchDeadline: o.WatchDeadline,
-		kick:          o.Kick,
-		home:          o.Home,
+		lookup:           o.LookupEnv,
+		run:              o.Run,
+		post:             o.Post,
+		customPost:       o.Post != nil,
+		now:              o.Now,
+		stdin:            o.Stdin,
+		stdout:           o.Stdout,
+		stderr:           o.Stderr,
+		pollInterval:     o.PollInterval,
+		watchDeadline:    o.WatchDeadline,
+		kick:             o.Kick,
+		home:             o.Home,
+		agySocketPath:    o.AgySocketPath,
+		telemetryTimeout: o.TelemetryTimeout,
 	}
 	if opt.lookup == nil {
 		opt.lookup = os.LookupEnv
@@ -107,6 +118,12 @@ func newOptions(o Options) *options {
 			opt.home = filepath.Join(userHome, ".jax-os")
 		}
 	}
+	if opt.telemetryTimeout <= 0 {
+		opt.telemetryTimeout = 4 * time.Second
+	}
+	if opt.agySocketPath == "" && opt.home != "" {
+		opt.agySocketPath = filepath.Join(opt.home, workflow.AgySocketName)
+	}
 	if opt.kick == nil {
 		opt.kick = func() { defaultKick(opt) }
 	}
@@ -121,7 +138,11 @@ func Run(args []string, opts Options) int {
 		mode = args[0]
 	}
 	if isAgyMode(mode) {
-		defer func() { _, _ = fmt.Fprintln(o.stdout, "{}") }()
+		defer func() {
+			if !o.wroteStdout {
+				_, _ = fmt.Fprintln(o.stdout, "{}")
+			}
+		}()
 	}
 	code, err := runInner(args, o)
 	if err != nil {
@@ -205,59 +226,92 @@ func codexEvent(mode string, payload map[string]any, o *options) (int, error) {
 	return 0, nil
 }
 
+func (o *options) postWithContext(ctx context.Context, url string, payload map[string]any) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !o.customPost {
+		return httpPostWithContext(ctx, url, payload)
+	}
+	return o.post(url, payload)
+}
+
 func agyEvent(mode string, payload map[string]any, o *options) (int, error) {
+	telemetryCtx, cancel := context.WithTimeout(context.Background(), o.telemetryTimeout)
+	defer cancel()
+
+	telemetryErr := agyTelemetry(telemetryCtx, mode, payload, o)
+	if telemetryErr != nil {
+		if mode != "agy-userprompt" {
+			return 0, telemetryErr
+		}
+		_, _ = fmt.Fprintln(o.stderr, "jaxflow-hook: "+boundError(telemetryErr))
+	}
+	if mode == "agy-userprompt" {
+		drainAgyCallbacks(payload, o)
+	}
+	return 0, nil
+}
+
+func agyTelemetry(telemetryCtx context.Context, mode string, payload map[string]any, o *options) error {
 	if v, _ := o.lookup("TMUX"); v == "" {
-		return 0, nil
+		return nil
 	}
 	pane, _ := o.lookup("TMUX_PANE")
 	if pane == "" {
-		return 0, nil
+		return nil
 	}
 	if !uuidRe().MatchString(stringField(payload, "conversationId")) {
-		return 0, nil
+		return nil
 	}
 	if mode == "agy-userprompt" {
 		if inv, ok := payload["invocationNum"]; ok && inv != nil && !isNumberOne(inv) {
-			return 0, nil
+			return nil
 		}
 	}
 	if agyToolGate(mode, payload) {
-		return 0, nil
+		return nil
 	}
 	if isToolused(mode) {
 		claimed, err := claimToolBucket(pane, o.now(), filepath.Join(o.home, "hook-throttle"))
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if !claimed {
-			return 0, nil
+			return nil
 		}
 	}
-	project := projectFromCwd(stringField(payload, "cwd"), o.run)
-	if project == "" {
-		return 0, nil
+	boundedRun := func(_ context.Context, argv []string, cwd string) (Result, error) {
+		if err := telemetryCtx.Err(); err != nil {
+			return Result{}, err
+		}
+		return o.run(telemetryCtx, argv, cwd)
 	}
-	session, incarnation := resolveIdentity(pane, o.run)
-	event := eventFromInput(mode, project, pane, session, payload, o.run)
+	project := projectFromCwd(stringField(payload, "cwd"), boundedRun)
+	if project == "" {
+		return nil
+	}
+	session, incarnation := resolveIdentity(pane, boundedRun)
+	event := eventFromInput(mode, project, pane, session, payload, boundedRun)
 	if event == nil {
-		return 0, nil
+		return nil
 	}
 	if incarnation != "" {
 		event["tmux_incarnation"] = incarnation
 	}
 	if session != "" && (mode == "agy-userprompt" || mode == "agy-stop") {
-		_, _ = o.post(sessionsURL(o), map[string]any{
+		_, _ = o.postWithContext(telemetryCtx, sessionsURL(o), map[string]any{
 			"project": project, "session": session, "pane": pane,
 			"role": event["role"], "tmux_incarnation": incarnation,
 		})
 	}
-	if _, err := o.post(eventsURL(o), event); err != nil {
-		return 0, err
+	if _, err := o.postWithContext(telemetryCtx, eventsURL(o), event); err != nil {
+		return err
 	}
 	if mode == "agy-stop" && hasMessageTail(event) {
 		o.kick()
 	}
-	return 0, nil
+	return nil
 }
 
 func claudeEvent(mode string, payload map[string]any, o *options) (int, error) {

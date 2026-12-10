@@ -22,8 +22,11 @@ bypass rule above applies: report it, propose the alternative, wait for confirma
 Reviewer runtime for a dispatched cold review is Codex (Claude when Codex is off),
 using the saved reviewer model/effort in `/settings` → Agents.
 
-Every dispatch prints a `run_id`. Completion is reactive on Antigravity: launch
-`jaxflow wait <run_id>` as a background `run_command` task (short
-`WaitMsBeforeAsync`), and the native background-task system wakes this session the
-moment it exits, printing the `[JAXFLOW] ...` line. Never poll `jaxflow status` in a
-loop and never block the TUI waiting.
+Every dispatch prints a `run_id`. Completion is delivered directly into this Antigravity
+session via `agy agentapi send-message` — do not launch `jaxflow wait <run_id>` in the
+background, never poll `jaxflow status` in a loop, and never block the TUI waiting; the
+session wakes automatically with the `[JAXFLOW] ...` line. When the conversation UUID is
+preserved (`agy -r` / `agy -c`, or after a `jaxos.service` restart), the `.line` fallback
+drains automatically on the next turn via `PreInvocation`. If you open a brand-new
+conversation, use `jaxflow wait <run_id>` (or `jaxflow status` / `jaxflow result <run_id>`)
+directly.
