@@ -330,6 +330,9 @@
       "manage": "gerenciar",
       "more": "Mais opções",
       "questionFromEarlierSession": "Feita por uma conversa anterior neste pane — não pode mais ser respondida por aqui."
+    ,
+      "viewDiff": "Ver diff",
+      "viewBranchDiff": "Ver diff da branch"
     },
     "expanded": {
       "unknown": "Ainda não conhecido — dados do hub não carregaram.",
@@ -1528,6 +1531,7 @@
     "branch": "Branch",
     "report": "Abrir relatório",
     "tests": "Abrir saída dos testes",
+    "viewDiff": "Ver diff",
     "reportUnavailable": "Relatório retido indisponível",
     "testsUnavailable": "Saída dos testes indisponível",
     "warnings": "Avisos",
@@ -1601,6 +1605,68 @@
       "notChecked": "Não verificada",
       "refresh": "Atualizado — recarregue",
       "lastGood": "visto por último"
+    }
+  },
+  "diff": {
+    "back": "Voltar",
+    "title": "Diff",
+    "refresh": "Atualizar",
+    "refreshing": "Atualizando…",
+    "split": "Dividido",
+    "unified": "Unificado",
+    "viewMode": "Layout do diff",
+    "ignoreWhitespace": "Ignorar espaços",
+    "filesCount": "{count, plural, one {# arquivo} other {# arquivos}}",
+    "filterPlaceholder": "Filtrar arquivos…",
+    "filterLabel": "Filtrar arquivos alterados",
+    "noMatchingFiles": "Nenhum arquivo corresponde ao filtro.",
+    "selectFile": "Selecione um arquivo",
+    "prevFile": "Arquivo anterior",
+    "nextFile": "Próximo arquivo",
+    "filePosition": "{current} / {total}",
+    "loadingSummary": "Carregando diff…",
+    "loadingFile": "Carregando diff do arquivo…",
+    "missingProject": "Parâmetro de projeto ausente.",
+    "loadError": "Não foi possível carregar o diff",
+    "fileLoadError": "Não foi possível carregar o diff do arquivo",
+    "retry": "Tentar novamente",
+    "backToExecutions": "Voltar para execuções",
+    "empty": "Nenhuma alteração para exibir.",
+    "noSelectableFiles": "Nenhum arquivo inspecionável neste diff.",
+    "truncated": "Mostrando os primeiros {shown} de {total} arquivos alterados.",
+    "staleRefreshing": "Diff atualizado — recarregando…",
+    "staleExhausted": "O diff mudou durante o carregamento — tente novamente para atualizar.",
+    "sensitiveNotice": "O conteúdo de arquivos sensíveis fica oculto pela política de segurança.",
+    "binaryNotice": "Arquivo binário — prévia de diff indisponível.",
+    "tooLargeNotice": "O arquivo excede o limite de 1 MB do visualizador de diff.",
+    "unsupportedFilenameNotice": "Nome de arquivo não suportado — não pode ser aberto no visualizador de diff.",
+    "symlinkBadge": "Alvo de symlink",
+    "badges": {
+      "added": "A",
+      "modified": "M",
+      "deleted": "D",
+      "renamed": "R",
+      "binary": "bin",
+      "sensitive": "segredo",
+      "unsupported": "não suportado"
+    },
+    "statusLabel": {
+      "added": "Adicionado",
+      "modified": "Modificado",
+      "deleted": "Removido",
+      "renamed": "Renomeado"
+    },
+    "unavailableTitle": "Diff indisponível",
+    "unavailable": {
+      "commits-pruned": "Um ou mais commits desta execução não estão mais no repositório.",
+      "no-commits-yet": "Esta execução de build ainda não registrou um commit finalizado.",
+      "branch-not-found": "A branch solicitada não existe neste repositório.",
+      "no-base-branch": "Não foi possível determinar uma branch base padrão para este repositório.",
+      "no-merge-base": "A branch e a referência base não compartilham histórico de commits.",
+      "no-commits": "Este repositório ainda não possui commits.",
+      "git-version-unsupported": "A versão do Git no host não suporta isolamento somente leitura de atributos por commit.",
+      "repo-attributes-unsupported": "Este repositório define regras ativas em .git/info/attributes não suportadas pelo visualizador somente leitura.",
+      "unknown": "O diff não está disponível para este alvo."
     }
   }
 }
