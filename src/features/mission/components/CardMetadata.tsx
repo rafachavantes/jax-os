@@ -1,11 +1,13 @@
 "use client";
 
 import { Bot, Clock3, GitBranch, GitPullRequest, Hourglass, MoreHorizontal } from "lucide-react";
+import { Link } from "react-router";
 import { useTranslations } from "use-intl";
 import {
   artifactRelForRun, elapsedMinutesSince, gateWaitingLine, heartbeatPath, stuckLine, worstFinding, worstPaneState,
   type MissionActiveRunSummary, type MissionCard, type MissionCardPr, type MissionLastRun, type MissionState,
 } from "@/lib/mission";
+import { diffUrl } from "@/lib/diffUrl";
 import { useProjectPrefsMutation } from "@/lib/prefsAction";
 import { serializeFileSelection } from "@/lib/filesUrl";
 import { RelativeTime } from "@/components/RelativeTime";
@@ -362,6 +364,15 @@ export function LastRunLine({ card, run = card.lastRun }: { card: MissionCard; r
         <a href={`/files?${serializeFileSelection(new URLSearchParams(), { root: "repos", rel: artifactRelForRun(card, lastRun, lastRun.targetRel) }).toString()}`} className="font-semibold text-brand">
           {t("expanded.openDocument")}
         </a>
+      ) : null}
+      {lastRun.runId && (lastRun.kind === "build" || lastRun.kind === "diff") ? (
+        <Link
+          to={diffUrl({ project: lastRun.destinationProject ?? card.dir, run: lastRun.runId })}
+          state={{ from: "/" }}
+          className="font-semibold text-brand"
+        >
+          {t("actions.viewDiff")}
+        </Link>
       ) : null}
       {lastRun.runId ? <ExecutionHistoryLink runId={lastRun.runId} destination={lastRun.destinationProject ?? card.dir} /> : null}
     </div>

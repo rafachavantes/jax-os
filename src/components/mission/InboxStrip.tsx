@@ -7,7 +7,7 @@ import { sessionAccessHref } from "@/lib/sessionAccess";
 import { answerEventId, attentionRespondTarget, boardCardKeyFor, cancelAction, cardKey, confirmCancel, paneAccessSelector, postWorkflowAction, sessionDisplay, stripPresentation, stuckBoardCards, type InboxRow, type Mission, type MissionCard, type MissionPane } from "@/lib/mission";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "./SourceWarning";
-import { actionEventId, bareCapsuleStatus, CancelDialog, pendingUiAction, PendingActionButtons } from "./ProjectCard";
+import { actionEventId, bareCapsuleStatus, CancelDialog, mergeApprovalDiffHref, pendingUiAction, PendingActionButtons } from "./ProjectCard";
 import { useState } from "react";
 
 type Props = {
@@ -118,6 +118,7 @@ export function QuestionRowButtons({
   return (
     <PendingActionButtons
       action={action} busy={busy} answered={answered}
+      diffHref={mergeApprovalDiffHref(card, action)}
       onExpand={target !== null ? () => expandAndScroll(target, onExpand) : undefined}
       onAction={onAction}
     />

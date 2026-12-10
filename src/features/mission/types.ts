@@ -129,6 +129,7 @@ export type LastRunLabelKey =
 export type MissionLastRun = {
   runId: string;
   role: Role;
+  kind?: HubLastRun["kind"];
   contractStatus: ContractStatus;
   stage: Stage | null;
   diagnostic: string | null;

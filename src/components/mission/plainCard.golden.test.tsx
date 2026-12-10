@@ -6,6 +6,10 @@ vi.mock("use-intl", () => ({
   useTranslations: () => (key: string) => key,
   useLocale: () => "en-US",
 }));
+vi.mock("react-router", () => ({
+  Link: ({ to, state: _state, children, ...rest }: { to: string; state?: unknown; children?: React.ReactNode } & Record<string, unknown>) =>
+    createElement("a", { href: to, ...rest }, children),
+}));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
 vi.mock("@tanstack/react-query", () => ({
   useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),

@@ -183,7 +183,7 @@ export function toMissionLastRun(run: HubLastRun | null | undefined, locations: 
   // link (never the parent's root); the result itself stays visible.
   const suppressArtifacts = destinationPath === null;
   return {
-    runId: run.runId, role: run.role, contractStatus: run.contractStatus, stage: run.stage,
+    runId: run.runId, role: run.role, kind: run.kind, contractStatus: run.contractStatus, stage: run.stage,
     diagnostic: run.diagnostic, finishedAt: run.finishedAt, headSha: run.headSha, labelKey, tone,
     findings: run.findings, target: run.target, verifyCommand: run.verifyCommand, buildCommand: run.buildCommand,
     runtimeModel: run.runtimeModel, profileName: run.profileName,
