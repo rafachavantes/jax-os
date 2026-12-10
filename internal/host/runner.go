@@ -18,6 +18,7 @@ type Command struct {
 	Timeout          time.Duration
 	MaxBytes         int64
 	LocaleC          bool
+	ReplaceEnv       bool
 	StripEnvPrefixes []string
 	Env              []string
 }
@@ -54,7 +55,18 @@ func (ExecRunner) Run(ctx context.Context, spec Command) (CommandResult, error) 
 
 	cmd := exec.CommandContext(runCtx, spec.Name, spec.Args...)
 	cmd.Dir = spec.Dir
-	if len(spec.StripEnvPrefixes) > 0 || len(spec.Env) > 0 || spec.LocaleC {
+	if spec.ReplaceEnv {
+		// Guaranteed non-nil slice even when spec.Env is nil so os/exec never
+		// falls back to inheriting os.Environ().
+		env := make([]string, 0, len(spec.Env)+2)
+		if len(spec.Env) > 0 {
+			env = append(env, spec.Env...)
+		}
+		if spec.LocaleC {
+			env = append(env, "LC_ALL=C", "LANG=C")
+		}
+		cmd.Env = env
+	} else if len(spec.StripEnvPrefixes) > 0 || len(spec.Env) > 0 || spec.LocaleC {
 		env := filterEnv(os.Environ(), spec.StripEnvPrefixes)
 		if len(spec.Env) > 0 {
 			env = append(env, spec.Env...)
