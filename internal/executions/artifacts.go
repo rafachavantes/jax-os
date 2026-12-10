@@ -128,7 +128,23 @@ func resolveAgainst(cwd, path string) string {
 	return filepath.Join(cwd, path)
 }
 
-var projectLabelRe = regexp.MustCompile(`^[\x20-\x7e]{1,64}$`)
+var (
+	projectLabelRe = regexp.MustCompile(`^[\x20-\x7e]{1,64}$`)
+	errOutsideRoot = errors.New("outside root")
+)
+
+func isLowerHex40(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 func readBoundedFile(path string, cap int64) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -185,6 +201,50 @@ func readBoundedFileInside(path, rootCanonical string, cap int64, canonicalize f
 	return data, canonFull, nil
 }
 
+// readBoundedFileInsideAllowMissing walks relSegments downward from
+// rootCanonical via os.Lstat without following symlinks at any step.
+// Missing intermediate directories or leaf files return os.ErrNotExist;
+// any symlink segment (including dangling symlinks) or invalid segment
+// returns errOutsideRoot.
+func readBoundedFileInsideAllowMissing(rootCanonical string, relSegments []string, cap int64) ([]byte, error) {
+	if rootCanonical == "" || len(relSegments) == 0 {
+		return nil, errOutsideRoot
+	}
+	cur := rootCanonical
+	for i, seg := range relSegments {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "/\\\x00") {
+			return nil, errOutsideRoot
+		}
+		cur = filepath.Join(cur, seg)
+		if !containedPath(rootCanonical, cur) {
+			return nil, errOutsideRoot
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, os.ErrNotExist
+			}
+			return nil, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, errOutsideRoot
+		}
+		if i < len(relSegments)-1 {
+			if !fi.IsDir() {
+				return nil, errors.New("not a directory")
+			}
+		}
+	}
+	data, err := readBoundedFile(cur, cap)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) {
+			return nil, errOutsideRoot
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
 func regularFileInside(path, rootCanonical string, deps ArtifactDeps) bool {
 	canonicalize := deps.Realpath
 	if canonicalize == nil {
@@ -212,6 +272,8 @@ type manifest struct {
 	Branch   *string
 	Kind     string
 	Role     string
+	BaseSHA  *string
+	HeadSHA  *string
 }
 
 func boundedManifestString(value any, cap int) *string {
@@ -263,8 +325,17 @@ func parseManifest(raw string) *manifest {
 		branch = target
 	}
 	worktree := boundedManifestString(obj["worktree"], 512)
+	var baseSHA, headSHA *string
+	if v, ok := obj["base_sha"].(string); ok && isLowerHex40(v) {
+		s := v
+		baseSHA = &s
+	}
+	if v, ok := obj["head_sha"].(string); ok && isLowerHex40(v) {
+		s := v
+		headSHA = &s
+	}
 	return &manifest{
 		RunID: *runID, Project: *project, Repo: *repo, Worktree: worktree,
-		Branch: branch, Kind: kind, Role: role,
+		Branch: branch, Kind: kind, Role: role, BaseSHA: baseSHA, HeadSHA: headSHA,
 	}
 }

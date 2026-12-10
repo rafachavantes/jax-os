@@ -2,8 +2,10 @@ package executions
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,5 +224,122 @@ func TestInspectArtifactsRejectsFIFOWithoutBlocking(t *testing.T) {
 	}
 	if facts[0].Report != nil || facts[0].Branch != nil {
 		t.Fatalf("FIFO artifacts must be rejected, got %+v", facts[0])
+	}
+}
+
+func TestParseManifestOptionalSHAs(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	head := strings.Repeat("b", 40)
+
+	// Legacy manifest without base_sha/head_sha remains valid.
+	legacy := parseManifest(`{"run_id":"111111111111","project":"proj","repo":"/tmp/proj","kind":"build","role":"builder"}`)
+	if legacy == nil || legacy.BaseSHA != nil || legacy.HeadSHA != nil {
+		t.Fatalf("expected legacy manifest with nil SHAs, got %+v", legacy)
+	}
+
+	// Valid 40-char lowercase hex SHAs are parsed.
+	withSHAs := parseManifest(`{"run_id":"111111111111","project":"proj","repo":"/tmp/proj","kind":"diff","role":"reviewer","base_sha":"` + base + `","head_sha":"` + head + `"}`)
+	if withSHAs == nil || withSHAs.BaseSHA == nil || *withSHAs.BaseSHA != base || withSHAs.HeadSHA == nil || *withSHAs.HeadSHA != head {
+		t.Fatalf("expected parsed SHAs, got %+v", withSHAs)
+	}
+
+	// Malformed optional SHAs stay nil without invalidating the manifest.
+	badSHAs := parseManifest(`{"run_id":"111111111111","project":"proj","repo":"/tmp/proj","kind":"build","role":"builder","base_sha":"UPPERCASE","head_sha":"1234"}`)
+	if badSHAs == nil || badSHAs.BaseSHA != nil || badSHAs.HeadSHA != nil {
+		t.Fatalf("malformed optional SHAs should stay nil without rejecting manifest, got %+v", badSHAs)
+	}
+}
+
+func TestReadBoundedFileInsideAllowMissing(t *testing.T) {
+	root := t.TempDir()
+	rootCanon, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "secret.txt"), "secret")
+	writeFile(t, filepath.Join(rootCanon, ".local", "runs", "111111111111", "manifest.json"), `{"ok":true}`)
+
+	// Valid regular file.
+	data, err := readBoundedFileInsideAllowMissing(rootCanon, []string{".local", "runs", "111111111111", "manifest.json"}, 64<<10)
+	if err != nil || string(data) != `{"ok":true}` {
+		t.Fatalf("valid file read = (%q, %v)", string(data), err)
+	}
+
+	// Missing intermediate directory returns os.ErrNotExist.
+	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{".local", "runs", "222222222222", "manifest.json"}, 64<<10); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing intermediate dir err = %v, want os.ErrNotExist", err)
+	}
+
+	// Missing leaf file in existing dir returns os.ErrNotExist.
+	if err := os.MkdirAll(filepath.Join(rootCanon, ".local", "runs", "333333333333"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{".local", "runs", "333333333333", "manifest.json"}, 64<<10); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing leaf err = %v, want os.ErrNotExist", err)
+	}
+
+	// Symlinked intermediate directory (even pointing in-bounds or dangling) returns errOutsideRoot.
+	if err := os.Symlink(outside, filepath.Join(rootCanon, ".local", "runs", "444444444444")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{".local", "runs", "444444444444", "secret.txt"}, 64<<10); !errors.Is(err, errOutsideRoot) {
+		t.Fatalf("symlink intermediate err = %v, want errOutsideRoot", err)
+	}
+
+	// Dangling symlink leaf returns errOutsideRoot (never os.ErrNotExist).
+	if err := os.Symlink(filepath.Join(outside, "does-not-exist"), filepath.Join(rootCanon, ".local", "runs", "333333333333", "dangling.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{".local", "runs", "333333333333", "dangling.json"}, 64<<10); !errors.Is(err, errOutsideRoot) {
+		t.Fatalf("dangling symlink err = %v, want errOutsideRoot", err)
+	}
+
+	// Symlinked leaf file returns errOutsideRoot.
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(rootCanon, ".local", "runs", "333333333333", "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{".local", "runs", "333333333333", "link.json"}, 64<<10); !errors.Is(err, errOutsideRoot) {
+		t.Fatalf("symlink leaf err = %v, want errOutsideRoot", err)
+	}
+}
+
+func TestDiscoverRootsWithUncertaintyPreservesUncertainLabels(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "status.md"), "---\nproject: badproj\nstage: build\n---\n")
+
+	// Good project with .git directory.
+	if err := os.MkdirAll(filepath.Join(root, "goodproj", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Uncertain project: status.md symlinked outside reposRoot causes read failure -> uncertain[badproj]=true.
+	if err := os.MkdirAll(filepath.Join(root, "badproj", ".jax-os"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "status.md"), filepath.Join(root, "badproj", ".jax-os", "status.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	budget := NewInspectionBudget(4, 2*time.Second, time.Now)
+	deps := ArtifactDeps{ReposRoot: root, Now: time.Now}
+	roots, uncertain, complete := discoverRootsWithUncertainty(root, budget, defaultScanLimits, deps)
+	if !complete {
+		t.Fatalf("expected complete=true")
+	}
+	if len(roots["goodproj"]) != 1 {
+		t.Fatalf("expected goodproj discovered, got %+v", roots)
+	}
+	if _, ok := roots["badproj"]; ok {
+		t.Fatalf("uncertain badproj must not be in roots: %+v", roots)
+	}
+	if !uncertain["badproj"] {
+		t.Fatalf("expected uncertain[badproj]=true, got %+v", uncertain)
+	}
+
+	// Second call hits rootCache and must still return uncertain[badproj]=true.
+	roots2, uncertain2, complete2 := discoverRootsWithUncertainty(root, budget, defaultScanLimits, deps)
+	if !complete2 || len(roots2["goodproj"]) != 1 || !uncertain2["badproj"] {
+		t.Fatalf("cached result lost uncertainty: roots=%+v uncertain=%+v complete=%v", roots2, uncertain2, complete2)
 	}
 }
