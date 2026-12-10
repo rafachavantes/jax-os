@@ -15,6 +15,7 @@ const pages = vi.hoisted(() => {
     kanban: stub("route-kanban"),
     tmux: stub("route-tmux"),
     executions: stub("route-executions"),
+    executionsDiff: stub("route-executions-diff"),
     files: stub("route-files"),
     tokens: stub("route-tokens"),
     health: stub("route-health"),
@@ -27,6 +28,7 @@ vi.mock("@/app/page", pages.home);
 vi.mock("@/app/kanban/page", pages.kanban);
 vi.mock("@/app/tmux/page", pages.tmux);
 vi.mock("@/app/executions/page", pages.executions);
+vi.mock("@/features/diff/ExecutionDiffPage", pages.executionsDiff);
 vi.mock("@/app/files/page", pages.files);
 vi.mock("@/app/tokens/page", pages.tokens);
 vi.mock("@/app/health/page", pages.health);
@@ -227,6 +229,7 @@ describe("route wiring", () => {
     ["/kanban", "route-kanban"],
     ["/tmux", "route-tmux"],
     ["/executions", "route-executions"],
+    ["/executions/diff", "route-executions-diff"],
     ["/files", "route-files"],
     ["/tokens", "route-tokens"],
     ["/health", "route-health"],
