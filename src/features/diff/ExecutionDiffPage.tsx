@@ -3,7 +3,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronLeft, ChevronRight, GitBranch, Lock, RefreshCw } from "lucide-react";
-import { Link, useLocation, useSearchParams } from "react-router";
+import { Link, matchPath, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslations } from "use-intl";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { langOf } from "@/features/files/fileViewerMeta";
@@ -41,24 +41,37 @@ function unavailableMessageKey(reason: DiffUnavailableReason | undefined): strin
   return "unavailable.unknown";
 }
 
-function resolveBackHref(state: unknown): string {
+function resolveInAppOrigin(state: unknown): string | null {
   if (state && typeof state === "object" && "from" in state) {
     const from = (state as { from?: unknown }).from;
     if (typeof from === "string" && from.startsWith("/") && !from.startsWith("//")) {
       return from;
     }
   }
-  return "/executions";
+  return null;
+}
+
+function hasBrowserHistoryBack(): boolean {
+  if (typeof window === "undefined") return true;
+  const state = (window.history as { state?: unknown } | undefined)?.state;
+  if (state && typeof state === "object" && "idx" in state) {
+    const idx = (state as { idx?: unknown }).idx;
+    if (typeof idx === "number") return idx > 0;
+  }
+  return true;
 }
 
 export function ExecutionDiffPage() {
   const t = useTranslations("diff");
   const location = useLocation();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const backHref = resolveBackHref(location.state);
-  const onDiffRoute = location.pathname === "/executions/diff";
+  const inAppOrigin = resolveInAppOrigin(location.state);
+  const backHref = inAppOrigin ?? "/executions";
+  const shouldPopHistory = inAppOrigin !== null && hasBrowserHistoryBack();
+  const onDiffRoute = matchPath({ path: "/executions/diff", end: true }, location.pathname) !== null;
   const project = (searchParams.get("project") ?? "").trim();
   const run = (searchParams.get("run") ?? "").trim() || undefined;
   const branch = run ? undefined : ((searchParams.get("branch") ?? "").trim() || undefined);
@@ -75,10 +88,18 @@ export function ExecutionDiffPage() {
   const [retriedScopes, setRetriedScopes] = useState<Record<string, true>>({});
   const [exhaustedScopes, setExhaustedScopes] = useState<Record<string, true>>({});
   const [staleRecoveringScope, setStaleRecoveringScope] = useState<string | null>(null);
-  const [retryNonces, setRetryNonces] = useState<Record<string, number>>({});
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const staleInFlightRef = useRef<string | null>(null);
   const staleAttemptSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const fileParamRef = useRef(fileParam);
+  useLayoutEffect(() => {
+    fileParamRef.current = fileParam;
+  }, [fileParam]);
+
+  useEffect(() => {
+    setIsRefreshing(false);
+  }, [targetKey]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -115,7 +136,17 @@ export function ExecutionDiffPage() {
   const { refetch: refetchSummary } = summaryQuery;
   const summary = summaryQuery.data?.data ?? null;
   const files = useMemo(() => (summary?.available ? summary.files : []), [summary]);
-  const selectableFiles = useMemo(() => files.filter((f) => !f.unsupportedPath), [files]);
+  const indexedSelectableFiles = useMemo(
+    () =>
+      files
+        .map((file, origIndex) => ({ file, origIndex }))
+        .filter(({ file }) => !file.unsupportedPath),
+    [files],
+  );
+  const selectableFiles = useMemo(
+    () => indexedSelectableFiles.map(({ file }) => file),
+    [indexedSelectableFiles],
+  );
 
   const selectedEntry = useMemo(() => {
     if (selectableFiles.length === 0) return null;
@@ -138,7 +169,6 @@ export function ExecutionDiffPage() {
   const isRetriedScope = Boolean(retriedScopes[fileScopeKey]);
   const isExhaustedScope = Boolean(exhaustedScopes[fileScopeKey]);
   const isRecoveringStale = staleRecoveringScope === fileScopeKey;
-  const activeRetryNonce = retryNonces[fileScopeKey] ?? 0;
 
   useEffect(() => {
     if (!onDiffRoute) return;
@@ -176,22 +206,23 @@ export function ExecutionDiffPage() {
       && !selectedEntry.binary
       && !selectedEntry.sensitive
       && !isRecoveringStale
-      && !isExhaustedScope,
+      && !isExhaustedScope
+      && !isRefreshing,
+  );
+
+  const fileTargetKeyPrefix = useMemo(
+    () => ["executions-diff-file", project, run ?? "", branch ?? "", base ?? ""] as const,
+    [project, run, branch, base],
   );
 
   const fileQueryKey = useMemo(
     () => [
-      "executions-diff-file",
-      project,
-      run ?? "",
-      branch ?? "",
-      base ?? "",
+      ...fileTargetKeyPrefix,
       summary?.baseSha ?? "",
       summary?.headSha ?? "",
       selectedPath ?? "",
-      activeRetryNonce,
     ] as const,
-    [project, run, branch, base, summary?.baseSha, summary?.headSha, selectedPath, activeRetryNonce],
+    [fileTargetKeyPrefix, summary?.baseSha, summary?.headSha, selectedPath],
   );
 
   const fileQuery = useQuery({
@@ -218,6 +249,8 @@ export function ExecutionDiffPage() {
   const runSummaryRecovery = useCallback(
     (
       attemptScope: string | null,
+      attemptFileKey: readonly string[] | null,
+      attemptPath: string | null,
       prevBaseSha: string,
       prevHeadSha: string,
       consumeAutoRetry: boolean,
@@ -226,15 +259,27 @@ export function ExecutionDiffPage() {
       staleInFlightRef.current = attemptScope;
       setStaleRecoveringScope(attemptScope);
 
-      void refetchSummary()
-        .then((refetched) => {
-          if (staleInFlightRef.current === attemptScope && staleAttemptSeqRef.current === attemptId) {
-            staleInFlightRef.current = null;
-          }
-          if (!mountedRef.current || staleAttemptSeqRef.current !== attemptId) return;
+      const clearInFlight = () => {
+        if (staleInFlightRef.current === attemptScope && staleAttemptSeqRef.current === attemptId) {
+          staleInFlightRef.current = null;
+        }
+        if (mountedRef.current && staleAttemptSeqRef.current === attemptId) {
           setStaleRecoveringScope((cur) => (cur === attemptScope ? null : cur));
-          if (!attemptScope || fileScopeKeyRef.current !== attemptScope) return;
+        }
+      };
+
+      void refetchSummary()
+        .then(async (refetched) => {
+          if (!mountedRef.current || staleAttemptSeqRef.current !== attemptId) {
+            clearInFlight();
+            return;
+          }
+          if (!attemptScope || fileScopeKeyRef.current !== attemptScope) {
+            clearInFlight();
+            return;
+          }
           if (refetched.isError) {
+            clearInFlight();
             setExhaustedScopes((prev) => ({ ...prev, [attemptScope]: true }));
             return;
           }
@@ -243,32 +288,64 @@ export function ExecutionDiffPage() {
             nextSummary?.available
             && nextSummary.baseSha === prevBaseSha
             && nextSummary.headSha === prevHeadSha
+            && attemptFileKey
+            && attemptPath
           ) {
             if (consumeAutoRetry) {
               setRetriedScopes((prev) => ({ ...prev, [attemptScope]: true }));
             }
-            setRetryNonces((prev) => ({
-              ...prev,
-              [attemptScope]: (prev[attemptScope] ?? 0) + 1,
-            }));
+            queryClient.removeQueries({ queryKey: attemptFileKey, exact: true });
+            try {
+              const nextFile = await queryClient.fetchQuery({
+                queryKey: attemptFileKey,
+                queryFn: ({ signal }) =>
+                  fetchEnvelope<DiffFileContent>(
+                    diffApiFileUrl({
+                      ...target,
+                      path: attemptPath,
+                      baseSha: nextSummary.baseSha,
+                      headSha: nextSummary.headSha,
+                    }),
+                    signal,
+                  ),
+                staleTime: 0,
+                retry: false,
+              });
+              if (nextFile.data?.stale) {
+                queryClient.removeQueries({ queryKey: attemptFileKey, exact: true });
+                if (
+                  mountedRef.current
+                  && staleAttemptSeqRef.current === attemptId
+                  && fileScopeKeyRef.current === attemptScope
+                ) {
+                  setExhaustedScopes((prev) => ({ ...prev, [attemptScope]: true }));
+                }
+              }
+            } catch {
+              // Error state is recorded on the canonical query key so fileErrorMessage renders.
+            } finally {
+              clearInFlight();
+            }
+            return;
           }
+          if (attemptFileKey) {
+            queryClient.removeQueries({ queryKey: attemptFileKey, exact: true });
+          }
+          clearInFlight();
         })
         .catch(() => {
-          if (staleInFlightRef.current === attemptScope && staleAttemptSeqRef.current === attemptId) {
-            staleInFlightRef.current = null;
-          }
+          clearInFlight();
           if (!mountedRef.current || staleAttemptSeqRef.current !== attemptId) return;
-          setStaleRecoveringScope((cur) => (cur === attemptScope ? null : cur));
           if (!attemptScope || fileScopeKeyRef.current !== attemptScope) return;
           setExhaustedScopes((prev) => ({ ...prev, [attemptScope]: true }));
         });
     },
-    [refetchSummary],
+    [refetchSummary, queryClient, target],
   );
 
   useEffect(() => {
     if (!isStaleResponse || !summary?.available || !selectedPath) return;
-    if (isRecoveringStale || isExhaustedScope || staleInFlightRef.current === fileScopeKey) return;
+    if (isRecoveringStale || isExhaustedScope || isRefreshing || staleInFlightRef.current === fileScopeKey) return;
 
     if (isRetriedScope) {
       if (!isExhaustedScope) {
@@ -277,7 +354,7 @@ export function ExecutionDiffPage() {
       return;
     }
 
-    runSummaryRecovery(fileScopeKey, summary.baseSha, summary.headSha, true);
+    runSummaryRecovery(fileScopeKey, fileQueryKey, selectedPath, summary.baseSha, summary.headSha, true);
   }, [
     isStaleResponse,
     summary?.available,
@@ -285,9 +362,11 @@ export function ExecutionDiffPage() {
     summary?.headSha,
     selectedPath,
     fileScopeKey,
+    fileQueryKey,
     isRetriedScope,
     isExhaustedScope,
     isRecoveringStale,
+    isRefreshing,
     runSummaryRecovery,
   ]);
 
@@ -318,20 +397,67 @@ export function ExecutionDiffPage() {
         return next;
       });
     }
-    runSummaryRecovery(retryScope, summary?.baseSha ?? "", summary?.headSha ?? "", false);
+    runSummaryRecovery(
+      retryScope,
+      retryScope ? fileQueryKey : null,
+      retryScope ? selectedPath : null,
+      summary?.baseSha ?? "",
+      summary?.headSha ?? "",
+      false,
+    );
   }
 
-  function handleRefresh() {
-    staleAttemptSeqRef.current += 1;
+  async function handleRefresh() {
+    const attemptId = ++staleAttemptSeqRef.current;
     staleInFlightRef.current = null;
     setStaleRecoveringScope(null);
     setRetriedScopes({});
     setExhaustedScopes({});
-    setRetryNonces({});
-    queryClient.removeQueries({
-      queryKey: ["executions-diff-file", project, run ?? "", branch ?? "", base ?? ""],
+    setIsRefreshing(true);
+
+    void queryClient.invalidateQueries({
+      queryKey: fileTargetKeyPrefix,
+      refetchType: "none",
     });
-    void queryClient.invalidateQueries({ queryKey: summaryQueryKey });
+
+    try {
+      const refetched = await refetchSummary();
+      if (!mountedRef.current || staleAttemptSeqRef.current !== attemptId) return;
+      setIsRefreshing(false);
+
+      if (refetched.isError) return;
+      const nextSummary = refetched.data?.data ?? null;
+      if (!nextSummary?.available) return;
+
+      const nextSelectable = nextSummary.files.filter((f) => !f.unsupportedPath);
+      const currentFileParam = fileParamRef.current;
+      const nextEntry = nextSelectable.length === 0
+        ? null
+        : (currentFileParam ? nextSelectable.find((f) => f.path === currentFileParam) : undefined)
+          ?? nextSelectable[0];
+
+      if (
+        nextEntry
+        && !nextEntry.unsupportedPath
+        && !nextEntry.binary
+        && !nextEntry.sensitive
+      ) {
+        const nextFileKey = [
+          ...fileTargetKeyPrefix,
+          nextSummary.baseSha,
+          nextSummary.headSha,
+          nextEntry.path,
+        ] as const;
+        await queryClient.refetchQueries(
+          { queryKey: nextFileKey, exact: true },
+          { cancelRefetch: false },
+        );
+      }
+    } catch {
+      if (mountedRef.current && staleAttemptSeqRef.current === attemptId) {
+        setIsRefreshing(false);
+      }
+    }
   }
 
   const summaryErrorMessage = summaryQuery.isError
@@ -346,6 +472,20 @@ export function ExecutionDiffPage() {
       <header className="flex flex-none flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3.5 py-2.5">
         <Link
           to={backHref}
+          onClick={(event) => {
+            if (
+              shouldPopHistory
+              && !event.defaultPrevented
+              && event.button === 0
+              && !event.metaKey
+              && !event.altKey
+              && !event.ctrlKey
+              && !event.shiftKey
+            ) {
+              event.preventDefault();
+              void navigate(-1);
+            }
+          }}
           className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-body-ink transition-colors hover:bg-surface-2 hover:text-ink"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
@@ -358,9 +498,12 @@ export function ExecutionDiffPage() {
               {summary?.project ?? project}
             </span>
             {summary?.branch ? (
-              <span className="inline-flex items-center gap-1 rounded border border-line bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-body-ink">
+              <span
+                title={summary.branch}
+                className="inline-flex max-w-[200px] items-center gap-1 truncate rounded border border-line bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-body-ink sm:max-w-[280px]"
+              >
                 <GitBranch className="h-3 w-3 flex-none text-muted" aria-hidden />
-                {summary.branch}
+                <span className="min-w-0 truncate">{summary.branch}</span>
               </span>
             ) : null}
             {summary?.available && summary.baseSha && summary.headSha ? (
@@ -427,12 +570,12 @@ export function ExecutionDiffPage() {
 
           <button
             type="button"
-            disabled={!hasProject || summaryQuery.isFetching}
-            onClick={handleRefresh}
+            disabled={!hasProject || summaryQuery.isFetching || isRefreshing}
+            onClick={() => void handleRefresh()}
             className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1 text-[11.5px] font-medium text-body-ink transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${summaryQuery.isFetching ? "animate-spin" : ""}`} aria-hidden />
-            {summaryQuery.isFetching ? t("refreshing") : t("refresh")}
+            <RefreshCw className={`h-3.5 w-3.5 ${summaryQuery.isFetching || isRefreshing ? "animate-spin" : ""}`} aria-hidden />
+            {summaryQuery.isFetching || isRefreshing ? t("refreshing") : t("refresh")}
           </button>
         </div>
       </header>
@@ -506,8 +649,8 @@ export function ExecutionDiffPage() {
                 onChange={(e) => handleSelectFile(e.target.value)}
                 className="h-8 min-w-0 flex-1 rounded-md border border-line bg-surface-2 px-2 font-mono text-[12px] text-ink outline-none focus:border-line-strong"
               >
-                {selectableFiles.map((f) => (
-                  <option key={diffFileKey(f)} value={f.path}>
+                {indexedSelectableFiles.map(({ file: f, origIndex }) => (
+                  <option key={diffFileKey(f, origIndex)} value={f.path}>
                     {f.path}
                   </option>
                 ))}

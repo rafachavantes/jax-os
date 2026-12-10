@@ -11,8 +11,16 @@ export const DIFF_STATUS_CLASS: Record<DiffFileStatus, string> = {
   renamed: "text-info",
 };
 
-export function diffFileKey(file: Pick<DiffFileEntry, "status" | "oldPath" | "path">): string {
-  return JSON.stringify([file.status, file.oldPath ?? "", file.path]);
+export function diffFileKey(
+  file: Pick<DiffFileEntry, "status" | "oldPath" | "path" | "unsupportedPath">,
+  origIndex?: number,
+): string {
+  return JSON.stringify([
+    file.status,
+    file.oldPath ?? "",
+    file.path,
+    file.unsupportedPath ? (origIndex ?? -1) : -1,
+  ]);
 }
 
 function splitDisplayPath(rel: string): { name: string; dir: string } {
@@ -37,10 +45,11 @@ export function DiffFileList({
   const showFilter = files.length > 8;
 
   const visibleFiles = useMemo(() => {
+    const indexed = files.map((file, origIndex) => ({ file, origIndex }));
     const q = query.trim().toLowerCase();
-    if (!showFilter || q === "") return files;
-    return files.filter(
-      (f) => f.path.toLowerCase().includes(q) || (f.oldPath?.toLowerCase().includes(q) ?? false),
+    if (!showFilter || q === "") return indexed;
+    return indexed.filter(
+      ({ file: f }) => f.path.toLowerCase().includes(q) || (f.oldPath?.toLowerCase().includes(q) ?? false),
     );
   }, [files, query, showFilter]);
 
@@ -63,12 +72,12 @@ export function DiffFileList({
         {visibleFiles.length === 0 ? (
           <p className="px-3 py-4 text-[12px] text-muted">{t("noMatchingFiles")}</p>
         ) : (
-          visibleFiles.map((file) => {
+          visibleFiles.map(({ file, origIndex }) => {
             const isSelected = !file.unsupportedPath && selectedPath === file.path;
             const { name, dir } = splitDisplayPath(file.path);
             return (
               <button
-                key={diffFileKey(file)}
+                key={diffFileKey(file, origIndex)}
                 type="button"
                 disabled={Boolean(file.unsupportedPath)}
                 aria-current={isSelected ? "true" : undefined}

@@ -1,5 +1,5 @@
 import { act, createElement } from "react";
-import { MemoryRouter, useLocation } from "react-router";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { IntlProvider } from "use-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,7 +103,15 @@ const flush = async () => {
 
 function LocationProbe() {
   const loc = useLocation();
-  return <span data-testid="loc-probe">{`${loc.pathname}${loc.search}`}</span>;
+  const navigate = useNavigate();
+  return (
+    <>
+      <span data-testid="loc-probe">{`${loc.pathname}${loc.search}`}</span>
+      <button type="button" data-testid="browser-back-probe" onClick={() => void navigate(-1)}>
+        browser-back
+      </button>
+    </>
+  );
 }
 
 let dom: MountedHarness | null = null;
@@ -121,14 +129,21 @@ function installMatchMedia(env: MountedHarness, matchesDesktop: boolean) {
 
 type InitialRouterEntry = string | { pathname: string; search?: string; state?: unknown };
 
-async function mountDiffPage(initialEntry: InitialRouterEntry, options: { desktop?: boolean } = {}) {
-  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+async function mountDiffPage(
+  initialEntry: InitialRouterEntry | InitialRouterEntry[],
+  options: { desktop?: boolean; queryClient?: QueryClient; historyState?: unknown } = {},
+) {
+  qc = options.queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   dom = installTestDom();
+  if ("historyState" in options) {
+    (dom.window.history as { state?: unknown }).state = options.historyState;
+  }
   installMatchMedia(dom, options.desktop ?? true);
+  const entries = Array.isArray(initialEntry) ? initialEntry : [initialEntry];
   await dom.mountAsync(
     <QueryClientProvider client={qc}>
       <IntlProvider locale="en-US" messages={en}>
-        <MemoryRouter initialEntries={[initialEntry]}>
+        <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
           <LocationProbe />
           <ExecutionDiffPage />
         </MemoryRouter>
@@ -472,7 +487,7 @@ describe("ExecutionDiffPage", () => {
     expect(env.findByTestId("mock-monaco-diff")?.textContent).toBe("a1=>a2");
   });
 
-  it("scopes retry nonces per file so recovering file B does not trigger another request when reopening recovered file A", async () => {
+  it("caches recovered files under canonical keys so reopening file A or remounting reuses recovered content without stale recovery", async () => {
     let summaryCalls = 0;
     let fileACalls = 0;
     let fileBCalls = 0;
@@ -499,7 +514,10 @@ describe("ExecutionDiffPage", () => {
       throw new Error(`unexpected url: ${url}`);
     });
 
-    const { dom: env } = await mountDiffPage("/executions/diff?project=jax-os&branch=feat/diff-viewer");
+    const sharedQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { dom: env } = await mountDiffPage("/executions/diff?project=jax-os&branch=feat/diff-viewer", {
+      queryClient: sharedQc,
+    });
     await flush();
     await flush();
 
@@ -520,7 +538,7 @@ describe("ExecutionDiffPage", () => {
     expect(fileBCalls).toBe(2);
     expect(env.findByTestId("mock-monaco-diff")?.textContent).toBe("b1=>b2");
 
-    // Reopen file A: its query key was untouched by B's recovery, so NO additional file request is issued for A
+    // Reopen file A: its canonical cache entry holds the recovered content, so NO additional file request is issued for A
     const fileABtn = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("diff.go"))[0];
     expect(fileABtn).toBeDefined();
     env.click(fileABtn);
@@ -529,6 +547,21 @@ describe("ExecutionDiffPage", () => {
 
     expect(fileACalls).toBe(2);
     expect(env.findByTestId("mock-monaco-diff")?.textContent).toBe("a1=>a2");
+
+    // Unmount and remount with the same QueryClient: canonical key reuses recovered content immediately without re-triggering stale recovery
+    env.unmount();
+    dom = null;
+    await flush();
+
+    const { dom: remounted } = await mountDiffPage("/executions/diff?project=jax-os&branch=feat/diff-viewer", {
+      queryClient: sharedQc,
+    });
+    await flush();
+    await flush();
+
+    expect(summaryCalls).toBe(3);
+    expect(fileACalls).toBe(2);
+    expect(remounted.findByTestId("mock-monaco-diff")?.textContent).toBe("a1=>a2");
   });
 
   it("recovers in one click from summary Retry when automatic stale recovery fails and summary returns the same commit pair", async () => {
@@ -577,7 +610,7 @@ describe("ExecutionDiffPage", () => {
     expect(env.findByTestId("mock-monaco-diff")?.textContent).toBe("one-click-v1=>one-click-v2");
   });
 
-  it("navigates Back to /executions on direct URLs and preserves in-app state.from (including filtered /executions URLs) across ?file= changes", async () => {
+  it("pops history on Back for in-app origins without reopening diff on browser Back, and falls back to /executions for direct URLs", async () => {
     const summary = makeSummary();
     apiMock.fetchEnvelope.mockImplementation(async (url: string) => {
       if (url.startsWith("/api/executions/diff?")) return { ok: true, data: summary };
@@ -605,15 +638,18 @@ describe("ExecutionDiffPage", () => {
     const unsafeBack = unsafeEnv.findAll((el) => el.tagName === "A" && el.textContent.includes(en.diff.back))[0];
     expect(unsafeBack?.getAttribute("href")).toBe("/executions");
 
-    // Filtered/paginated /executions state.from survives auto-select and manual ?file= replacement
+    // Filtered/paginated /executions in-app origin survives ?file= replacement and pops history cleanly
     qc?.clear();
     dom?.unmount();
     const filteredExecutions = "/executions?project=jax-os&cursor=abc";
-    const { dom: filteredEnv } = await mountDiffPage({
-      pathname: "/executions/diff",
-      search: "?project=jax-os&run=0123456789ab",
-      state: { from: filteredExecutions },
-    });
+    const { dom: filteredEnv } = await mountDiffPage([
+      filteredExecutions,
+      {
+        pathname: "/executions/diff",
+        search: "?project=jax-os&run=0123456789ab",
+        state: { from: filteredExecutions },
+      },
+    ]);
     const filteredAppBtn = filteredEnv.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("App.tsx"))[0];
     filteredEnv.click(filteredAppBtn);
     await flush();
@@ -626,14 +662,22 @@ describe("ExecutionDiffPage", () => {
     await flush();
     expect(filteredEnv.findByTestId("loc-probe")?.textContent).toBe(filteredExecutions);
 
-    // In-app navigation from "/" survives auto-select and manual ?file= replacement
+    // Browser Back after popping stays at index 0 and does NOT reopen the diff
+    filteredEnv.click(filteredEnv.findByTestId("browser-back-probe")!);
+    await flush();
+    expect(filteredEnv.findByTestId("loc-probe")?.textContent).toBe(filteredExecutions);
+
+    // In-app navigation from "/" survives ?file= replacement and pops history cleanly
     qc?.clear();
     dom?.unmount();
-    const { dom: missionEnv } = await mountDiffPage({
-      pathname: "/executions/diff",
-      search: "?project=jax-os&run=0123456789ab",
-      state: { from: "/" },
-    });
+    const { dom: missionEnv } = await mountDiffPage([
+      "/",
+      {
+        pathname: "/executions/diff",
+        search: "?project=jax-os&run=0123456789ab",
+        state: { from: "/" },
+      },
+    ]);
     const appBtn = missionEnv.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("App.tsx"))[0];
     missionEnv.click(appBtn);
     await flush();
@@ -645,6 +689,27 @@ describe("ExecutionDiffPage", () => {
     missionEnv.click(missionBack);
     await flush();
     expect(missionEnv.findByTestId("loc-probe")?.textContent).toBe("/");
+
+    // Browser Back after popping stays at "/" and does NOT reopen the diff
+    missionEnv.click(missionEnv.findByTestId("browser-back-probe")!);
+    await flush();
+    expect(missionEnv.findByTestId("loc-probe")?.textContent).toBe("/");
+
+    // Fallback when history.state.idx === 0: Link navigates directly to backHref instead of no-op pop
+    qc?.clear();
+    dom?.unmount();
+    const { dom: idxZeroEnv } = await mountDiffPage(
+      {
+        pathname: "/executions/diff",
+        search: "?project=jax-os&run=0123456789ab",
+        state: { from: filteredExecutions },
+      },
+      { historyState: { idx: 0 } },
+    );
+    const idxZeroBack = idxZeroEnv.findAll((el) => el.tagName === "A" && el.textContent.includes(en.diff.back))[0];
+    idxZeroEnv.click(idxZeroBack);
+    await flush();
+    expect(idxZeroEnv.findByTestId("loc-probe")?.textContent).toBe(filteredExecutions);
   });
 
   it("renders renamed a -> b and literal a->b simultaneously with collision-free keys and independent selection", async () => {
@@ -761,13 +826,147 @@ describe("ExecutionDiffPage", () => {
     expect(prevBtnAfter?.hasAttribute("disabled")).toBe(false);
     expect(nextBtnAfter?.hasAttribute("disabled")).toBe(true);
 
-    // Refresh invalidates summary + file queries
+    // Refresh refetches summary FIRST, then refetches selected file on the resolved range
     const beforeRefresh = apiMock.fetchEnvelope.mock.calls.length;
     const refreshBtn = env.findButton(en.diff.refresh);
     expect(refreshBtn).not.toBeNull();
     env.click(refreshBtn!);
     await flush();
     await flush();
-    expect(apiMock.fetchEnvelope.mock.calls.length).toBeGreaterThan(beforeRefresh);
+    const afterRefreshUrls = apiMock.fetchEnvelope.mock.calls
+      .slice(beforeRefresh)
+      .map((call) => String(call[0]));
+    const summaryIdx = afterRefreshUrls.findIndex((u) => u.startsWith("/api/executions/diff?"));
+    const fileIdx = afterRefreshUrls.findIndex((u) => u.startsWith("/api/executions/diff/file?"));
+    expect(summaryIdx).toBeGreaterThanOrEqual(0);
+    expect(fileIdx).toBeGreaterThanOrEqual(0);
+    expect(summaryIdx).toBeLessThan(fileIdx);
+  });
+
+  it("defers file fetch on Refresh until summary resolves when branch head moves", async () => {
+    let summaryCalls = 0;
+    let resolveSecondSummary!: (value: unknown) => void;
+    apiMock.fetchEnvelope.mockImplementation((url: string) => {
+      if (url.startsWith("/api/executions/diff?")) {
+        summaryCalls += 1;
+        if (summaryCalls === 1) {
+          return Promise.resolve({ ok: true, data: makeSummary({ headSha: SHA_HEAD }) });
+        }
+        return new Promise((resolve) => {
+          resolveSecondSummary = resolve;
+        });
+      }
+      if (url.includes(`headSha=${SHA_HEAD}`)) {
+        return Promise.resolve({ ok: true, data: makeFileContent({ original: "v1", modified: "v2" }) });
+      }
+      if (url.includes(`headSha=${SHA_HEAD_NEXT}`)) {
+        return Promise.resolve({ ok: true, data: makeFileContent({ original: "v2", modified: "v3" }) });
+      }
+      return Promise.reject(new Error(`unexpected url: ${url}`));
+    });
+
+    const { dom: env } = await mountDiffPage("/executions/diff?project=jax-os&branch=feat/diff-viewer");
+    expect(env.findByTestId("mock-monaco-diff")?.textContent).toBe("v1=>v2");
+
+    const beforeRefresh = apiMock.fetchEnvelope.mock.calls.length;
+    const refreshBtn = env.findButton(en.diff.refresh);
+    expect(refreshBtn).not.toBeNull();
+    env.click(refreshBtn!);
+    await flush();
+    await flush();
+
+    // While summary is in flight, NO file request has been made on the obsolete range
+    const duringRefreshUrls = apiMock.fetchEnvelope.mock.calls
+      .slice(beforeRefresh)
+      .map((call) => String(call[0]));
+    expect(duringRefreshUrls).toEqual([expect.stringContaining("/api/executions/diff?")]);
+
+    resolveSecondSummary({ ok: true, data: makeSummary({ headSha: SHA_HEAD_NEXT }) });
+    await flush();
+    await flush();
+    await flush();
+
+    const afterRefreshUrls = apiMock.fetchEnvelope.mock.calls
+      .slice(beforeRefresh)
+      .map((call) => String(call[0]));
+    expect(afterRefreshUrls).toHaveLength(2);
+    expect(afterRefreshUrls[0]).toContain("/api/executions/diff?");
+    expect(afterRefreshUrls[1]).toContain("/api/executions/diff/file?");
+    expect(afterRefreshUrls[1]).toContain(`headSha=${SHA_HEAD_NEXT}`);
+    expect(env.findByTestId("mock-monaco-diff")?.textContent).toBe("v2=>v3");
+  });
+
+  it("disambiguates multiple unsupportedPath entries with identical sanitized display paths without duplicate React key warnings", async () => {
+    const u1: DiffFileEntry = {
+      path: "bad-\uFFFD.txt",
+      status: "added",
+      added: 0,
+      deleted: 0,
+      binary: false,
+      sensitive: false,
+      unsupportedPath: true,
+    };
+    const u2: DiffFileEntry = {
+      path: "bad-\uFFFD.txt",
+      status: "added",
+      added: 0,
+      deleted: 0,
+      binary: false,
+      sensitive: false,
+      unsupportedPath: true,
+    };
+    const valid: DiffFileEntry = {
+      path: "internal/executions/diff.go",
+      status: "modified",
+      added: 4,
+      deleted: 1,
+      binary: false,
+      sensitive: false,
+    };
+    expect(diffFileKey(u1, 0)).not.toBe(diffFileKey(u2, 1));
+
+    const summary = makeSummary({ files: [u1, u2, valid], totalFiles: 3 });
+    apiMock.fetchEnvelope.mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/executions/diff?")) return { ok: true, data: summary };
+      if (url.includes("diff.go")) return { ok: true, data: makeFileContent({ original: "a", modified: "b" }) };
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { dom: env } = await mountDiffPage("/executions/diff?project=jax-os&run=0123456789ab");
+      const keyWarnings = errorSpy.mock.calls.filter((args) =>
+        args.some((arg) => typeof arg === "string" && arg.toLowerCase().includes("same key")),
+      );
+      expect(keyWarnings).toHaveLength(0);
+
+      const unsupportedBtns = env.findAll(
+        (el) => el.tagName === "BUTTON" && el.textContent.includes("bad-\uFFFD.txt"),
+      );
+      expect(unsupportedBtns).toHaveLength(2);
+      expect(unsupportedBtns[0].hasAttribute("disabled")).toBe(true);
+      expect(unsupportedBtns[1].hasAttribute("disabled")).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("syncs ?file= cleanly on trailing-slash /executions/diff/ and bounds long branch chips with full title", async () => {
+    const longBranch = "feat/moa-552-very-long-unbroken-branch-name-that-would-otherwise-overflow-mobile-header";
+    const summary = makeSummary({ branch: longBranch });
+    apiMock.fetchEnvelope.mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/executions/diff?")) return { ok: true, data: summary };
+      if (url.includes("diff.go")) return { ok: true, data: makeFileContent({ original: "o", modified: "m" }) };
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const { dom: env } = await mountDiffPage("/executions/diff/?project=jax-os");
+    expect(env.findByTestId("loc-probe")?.textContent).toContain("file=internal%2Fexecutions%2Fdiff.go");
+    expect(env.findByTestId("mock-monaco-diff")?.textContent).toBe("o=>m");
+
+    const branchChip = env.findAll((el) => el.tagName === "SPAN" && el.getAttribute("title") === longBranch)[0];
+    expect(branchChip).toBeDefined();
+    expect(branchChip.className).toContain("max-w-[200px]");
+    expect(branchChip.className).toContain("truncate");
   });
 });
