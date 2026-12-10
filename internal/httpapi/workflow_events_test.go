@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/rafachavantes/jax-os/internal/db"
 )
@@ -202,4 +203,41 @@ func scanHTTP(t *testing.T, env *testEnv, query string, args ...any) any {
 		return tx.QueryRowContext(context.Background(), query, args...).Scan(&value)
 	})
 	return value
+}
+
+func TestDashboardMuxIsolatesAgyCallbackRoutes(t *testing.T) {
+	paths := []string{
+		"/agy-endpoint",
+		"/agy-callback",
+		"/agy-delivered",
+		"/api/workflow/agy-endpoint",
+		"/api/workflow/agy-callback",
+		"/api/workflow/agy-delivered",
+	}
+
+	env := newTestEnv(t, nil)
+	for _, p := range paths {
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			rec := env.do(t, method, p, `{}`, nil)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("no-SPA %s %s = %d, want 404 (body=%q)", method, p, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	spaEnv := newTestEnv(t, func(opts *Options) {
+		opts.WebFS = fstest.MapFS{
+			"index.html": {Data: []byte("<html></html>")},
+		}
+	})
+	for _, p := range paths {
+		rec := spaEnv.do(t, http.MethodPost, p, `{}`, nil)
+		if strings.HasPrefix(p, "/api/") {
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("SPA POST %s = %d, want 404", p, rec.Code)
+			}
+		} else if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("SPA POST %s = %d, want 405", p, rec.Code)
+		}
+	}
 }
