@@ -24,8 +24,8 @@ const (
 
 var (
 	sensitiveJSONKeyRe    = regexp.MustCompile(`(?i)^(?:api[_-]?key|token|password|passwd|secret|authorization|cookie|set[_-]?cookie|credentials?|private[_-]?key|access[_-]?key|client[_-]?secret|session(?:[_-]?id)?|sid|.+[_-](?:key|secret|token|password|passwd|credentials?)|[a-z0-9]+(?:apikey|token|password|passwd|secret|credential|credentials|privatekey|accesskey))$`)
-	omissionMarkerRe      = regexp.MustCompile(`\[jaxflow: \d+ bytes omitted\]`)
-	damagedOmissionRe     = regexp.MustCompile(`(?:\[REDACTED\]\s+\d+ bytes omitted\]|\b\d+ bytes omitted\])`)
+	omissionMarkerRe      = regexp.MustCompile(`\[jaxflow: \d{1,12} bytes omitted\]`)
+	damagedOmissionRe     = regexp.MustCompile(`(?:\[REDACTED\]\s+\d{1,12} bytes omitted\]|(?:^|\s)\d{1,12} bytes omitted\])`)
 	canonicalAssignTailRe = regexp.MustCompile(`(?i)(?:api[_-]?key|token|password|secret|authorization|cookie|session(?:id)?|sid|credential|[a-z][a-z0-9_-]*(?:api[_-]?key|token|password|secret|[_-](?:key|secret|credential)))\s*[:=]\s*(?:bearer\s*)?$`)
 )
 
@@ -261,14 +261,14 @@ func redactStatelessString(s string) string {
 	return redactInlinePEMAndSecrets(s)
 }
 
-// redactTextStateless runs Layer 2 JSON-in-string scrubbing (full string or per-line JSON)
-// followed by core.RedactSecrets, without mutating pemState.
-func redactTextStateless(s string) string {
+// scrubEmbeddedJSONOnly runs Layer 2 JSON-in-string normalization (full string or per-line
+// JSON objects/arrays) without stripping unclosed PEMs or mutating pemState.
+func scrubEmbeddedJSONOnly(s string) string {
 	if s == "" {
 		return ""
 	}
 	if scrubbed, ok := tryScrubJSONString(s); ok {
-		return core.RedactSecrets(scrubbed)
+		return scrubbed
 	}
 	if strings.ContainsAny(s, "{[") {
 		lines := strings.Split(s, "\n")
@@ -280,10 +280,19 @@ func redactTextStateless(s string) string {
 			}
 		}
 		if changed {
-			s = strings.Join(lines, "\n")
+			return strings.Join(lines, "\n")
 		}
 	}
-	return core.RedactSecrets(s)
+	return s
+}
+
+// redactTextStateless runs Layer 2 JSON-in-string scrubbing (full string or per-line JSON)
+// followed by core.RedactSecrets, without mutating pemState.
+func redactTextStateless(s string) string {
+	if s == "" {
+		return ""
+	}
+	return core.RedactSecrets(scrubEmbeddedJSONOnly(s))
 }
 
 // redactPEM applies the bounded-stack label-aware PEM and post-gap state machine
@@ -400,23 +409,39 @@ func findOmissionMarker(line string, running bool) (start, end int, matched stri
 	var damaged []int
 	if !running {
 		damaged = damagedOmissionRe.FindStringIndex(line)
+		if damaged != nil {
+			for damaged[0] < damaged[1] {
+				c := line[damaged[0]]
+				if c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\f' && c != '\v' {
+					break
+				}
+				damaged[0]++
+			}
+		}
 	}
 	var chosen []int
+	isDamaged := false
 	switch {
 	case intact != nil && damaged != nil:
 		if intact[0] < damaged[0] || (intact[0] == damaged[0] && intact[1] >= damaged[1]) {
 			chosen = intact
 		} else {
 			chosen = damaged
+			isDamaged = true
 		}
 	case intact != nil:
 		chosen = intact
 	case damaged != nil:
 		chosen = damaged
+		isDamaged = true
 	default:
 		return 0, 0, "", false
 	}
-	return chosen[0], chosen[1], line[chosen[0]:chosen[1]], true
+	matched = line[chosen[0]:chosen[1]]
+	if isDamaged && !strings.HasPrefix(matched, outputRedactedLiteral) && endsWithCanonicalAssign(line[:chosen[0]]) {
+		matched = outputRedactedLiteral + " bytes omitted]"
+	}
+	return chosen[0], chosen[1], matched, true
 }
 
 func endsWithCanonicalAssign(line string) bool {

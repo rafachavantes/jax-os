@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -1692,4 +1693,423 @@ func TestEnforceOutputWireCeiling(t *testing.T) {
 func coreRedactForTest(s string) string {
 	// Mirrors capture.finalize() applying core.RedactSecrets over the whole capture.
 	return core.RedactSecrets(s)
+}
+
+func TestRegressionF1PendingAssignCrossBucketMasking(t *testing.T) {
+	lines := make([]string, 42)
+	for i := 0; i < 39; i++ {
+		lines[i] = "filler-line"
+	}
+	lines[39] = "api_key="
+	lines[40] = "xY9token="
+	lines[41] = "second-secret"
+
+	p := newOutputStreamParser(true)
+	feedParser(p, lines...)
+	resp := RunOutputResponse{Events: p.events()}
+	encoded, err := json.Marshal(core.OkEnvelope(resp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(encoded)
+	if strings.Contains(js, "xY9token=") || strings.Contains(js, "second-secret") {
+		t.Fatalf("pending assignment continuation leaked across bucket boundary: %s", js)
+	}
+	if len(resp.Events) != 2 {
+		t.Fatalf("expected 2 raw buckets, got %d: %+v", len(resp.Events), resp.Events)
+	}
+	if resp.Events[1].Text != "[REDACTED]\n[REDACTED]" {
+		t.Fatalf("bucket 1 text = %q, want both lines masked", resp.Events[1].Text)
+	}
+}
+
+func TestRegressionF2EmbeddedJSONEscapedPEMAcrossEvents(t *testing.T) {
+	runID := "111111111111"
+	root, repo, _ := outputFixture(t)
+	writeOutputManifest(t, repo, runID, "demo", "")
+	ev1 := `{"type":"text","timestamp":1,"part":{"id":"p1","text":"{\"msg\":\"\\u002d\\u002d\\u002d\\u002d\\u002dBEGIN RSA PRIVATE KEY-----\\nbody1\"}"}}`
+	ev2 := `{"type":"text","timestamp":2,"part":{"id":"p2","text":"SUPERSECRETKEYBODYLINE"}}`
+	writeOutputChildLog(t, repo, runID, ev1+"\n"+ev2+"\n")
+
+	resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(core.OkEnvelope(resp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(encoded)
+	if strings.Contains(js, "SUPERSECRETKEYBODYLINE") || strings.Contains(js, "body1") {
+		t.Fatalf("PEM body leaked after escaped embedded JSON BEGIN: %s", js)
+	}
+}
+
+func TestRegressionF3DamagedOmissionMarkerAssignOverlapAndDigitCap(t *testing.T) {
+	runID := "111111111111"
+	root, repo, _ := outputFixture(t)
+	writeOutputManifest(t, repo, runID, "demo", "")
+	logContent := strings.Join([]string{
+		"password=9876543210 bytes omitted]",
+		"password= 9876543210 bytes omitted]",
+		"password=",
+		"9876543210 bytes omitted]",
+		"overcap 1234567890123 bytes omitted]",
+	}, "\n") + "\n"
+	writeOutputChildLog(t, repo, runID, logContent)
+
+	// Unconfirmed (running == false) non-terminal run with unredacted log.
+	deps := OutputDeps{
+		ReposRoot: root,
+		Now:       time.Now,
+		Tmux:      func(context.Context) (string, error) { return "", errors.New("tmux unavailable") },
+		Proc:      fakeProc{},
+		GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+			return []db.CurrentExecutionState{getRunState(runID, "demo", "open", false)}, nil
+		},
+	}
+	resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Running {
+		t.Fatal("expected unconfirmed running == false")
+	}
+	encoded, err := json.Marshal(core.OkEnvelope(resp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "9876543210") {
+		t.Fatalf("numeric credential leaked through damaged omission marker: %s", encoded)
+	}
+
+	// Clean-state multiline pending assignment followed by bare damaged omission marker.
+	pMulti := newOutputStreamParser(false)
+	feedParser(pMulti, "password=", "9876543210 bytes omitted]")
+	if js := parserEventsJSON(t, pMulti); strings.Contains(js, "9876543210") {
+		t.Fatalf("multiline numeric credential leaked: %s", js)
+	}
+
+	// Genuine finalized [REDACTED] 4096 bytes omitted] still triggers jaxflowOmitted.
+	p := newOutputStreamParser(false)
+	feedParser(p, "api_key=[REDACTED] 4096 bytes omitted]")
+	if !p.jaxflowOmitted {
+		t.Fatal("genuine finalized damaged marker must set jaxflowOmitted")
+	}
+
+	// >12 digits must not match intact or damaged omission regex.
+	if _, _, _, ok := findOmissionMarker("[jaxflow: 1234567890123 bytes omitted]", false); ok {
+		t.Fatal("over-12-digit intact omission marker should be rejected")
+	}
+	if _, _, _, ok := findOmissionMarker("[REDACTED] 1234567890123 bytes omitted]", false); ok {
+		t.Fatal("over-12-digit damaged omission marker should be rejected")
+	}
+}
+
+func TestRegressionF4FullyPreTailCodexPairNotEmitted(t *testing.T) {
+	// Build a log > 2 MiB so early lines are pre-tail (emit == false) and final lines are in-tail.
+	prePairStart := `{"type":"item.started","item":{"id":"pre-full","type":"command_execution","command":"echo pre","status":"in_progress"}}`
+	prePairEnd := `{"type":"item.completed","item":{"id":"pre-full","type":"command_execution","command":"echo pre","status":"completed","exit_code":0,"aggregated_output":"pre-done"}}`
+	crossStart := `{"type":"item.started","item":{"id":"cross-1","type":"command_execution","command":"echo cross","status":"in_progress"}}`
+	crossEnd := `{"type":"item.completed","item":{"id":"cross-1","type":"command_execution","command":"echo cross","status":"completed","exit_code":0,"aggregated_output":"cross-done"}}`
+
+	var sb strings.Builder
+	sb.WriteString(prePairStart + "\n")
+	sb.WriteString(prePairEnd + "\n")
+	crossStartOffset := int64(sb.Len())
+	sb.WriteString(crossStart + "\n")
+	fillerLine := `{"type":"turn.started","pad":"` + strings.Repeat("f", 64<<10) + `"}` + "\n"
+	for sb.Len() < int(outputReadMaxBytes)+2000 {
+		sb.WriteString(fillerLine)
+	}
+	sb.WriteString(crossEnd + "\n")
+
+	content := sb.String()
+	res, err := streamChildLog(strings.NewReader(content), int64(len(content)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preFullIDPrefix := "cx-" + sha256Hex16("pre-full") + "-"
+	crossWantID := "cx-" + sha256Hex16("cross-1") + "-o" + strconv.FormatInt(crossStartOffset, 10)
+	crossMatches := 0
+	for _, ev := range res.Events {
+		if strings.HasPrefix(ev.ID, preFullIDPrefix) || strings.Contains(ev.Output, "pre-done") {
+			t.Fatalf("fully pre-tail pair leaked into events: %+v", ev)
+		}
+		if ev.ID == crossWantID {
+			crossMatches++
+			if ev.Output != "cross-done" || ev.Status != "completed" {
+				t.Fatalf("cross-boundary event wrong: %+v", ev)
+			}
+		}
+	}
+	if crossMatches != 1 {
+		t.Fatalf("cross-boundary matches = %d, want 1", crossMatches)
+	}
+	if res.Summary.ToolCalls != 1 {
+		t.Fatalf("summary.ToolCalls = %d, want 1 (pre-tail pair must not inflate summary)", res.Summary.ToolCalls)
+	}
+
+	// Direct parser check for exact totalEventsParsed without filler noise.
+	p := newOutputStreamParser(true)
+	p.processLine(prePairStart, 0, 0, false)
+	p.processLine(prePairEnd, 100, 1, false)
+	p.processLine(crossStart, 200, 2, false)
+	p.processLine(crossEnd, 300, 3, true)
+	p.flushRaw()
+	if p.totalEventsParsed != 1 || p.summary.ToolCalls != 1 || len(p.events()) != 1 {
+		t.Fatalf("direct pre-tail check: parsed=%d summary=%+v events=%+v", p.totalEventsParsed, p.summary, p.events())
+	}
+	if p.events()[0].ID != "cx-"+sha256Hex16("cross-1")+"-o200" {
+		t.Fatalf("cross ID = %s", p.events()[0].ID)
+	}
+}
+
+func TestRegressionF5OpenCodexSharedIDCapO1LinkedList(t *testing.T) {
+	p := newOutputStreamParser(true)
+	const total = outputMaxOpenCodex + 1000
+	start := time.Now()
+	for i := 0; i < total; i++ {
+		line := `{"type":"item.started","item":{"id":"same-id","type":"command_execution","command":"cmd-` + strconv.Itoa(i) + `","status":"in_progress"}}`
+		p.processLine(line, int64(i*100), int64(i), false)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("shared-ID cap processing too slow: %s", elapsed)
+	}
+	if p.openCodexTotal != outputMaxOpenCodex {
+		t.Fatalf("openCodexTotal = %d, want %d", p.openCodexTotal, outputMaxOpenCodex)
+	}
+	// First remaining entry should be index 1000 (offset 1000*100 = 100000).
+	hash := sha256Hex16("same-id")
+	first := p.popOpenCodex(hash)
+	if first == nil || first.id != "cx-"+hash+"-o100000" {
+		t.Fatalf("oldest remaining entry = %+v, want offset 100000", first)
+	}
+	if first.fifoPrev != nil || first.fifoNext != nil || first.idPrev != nil || first.idNext != nil {
+		t.Fatalf("popped entry retained link pointers: %+v", first)
+	}
+	for i := 1; i < outputMaxOpenCodex; i++ {
+		if e := p.popOpenCodex(hash); e == nil {
+			t.Fatalf("short pop at %d", i)
+		}
+	}
+	if p.openCodexTotal != 0 || len(p.openCodex) != 0 || p.fifoHead != nil || p.fifoTail != nil {
+		t.Fatalf("openCodex not cleanly drained: total=%d map=%d head=%v tail=%v", p.openCodexTotal, len(p.openCodex), p.fifoHead, p.fifoTail)
+	}
+}
+
+func TestRegressionF6OpenCodeStrictEnvelopeFallsThroughToRaw(t *testing.T) {
+	p := newOutputStreamParser(true)
+	feedParser(p,
+		`{"type":"text","api_key":"secret123","note":"keepme"}`,
+		`{"type":"text","timestamp":1,"api_key":"secret456","note":"keepme2"}`,
+		`{"type":"text","part":{"text":"keepme3"},"api_key":"secret789"}`,
+	)
+	events := p.events()
+	if len(events) != 1 || events[0].Kind != "raw" {
+		t.Fatalf("non-envelope JSON must fall through to raw event: %+v", events)
+	}
+	js := parserEventsJSON(t, p)
+	for _, secret := range []string{"secret123", "secret456", "secret789"} {
+		if strings.Contains(js, secret) {
+			t.Fatalf("secret %s leaked: %s", secret, js)
+		}
+	}
+	for _, keep := range []string{"keepme", "keepme2", "keepme3"} {
+		if !strings.Contains(js, keep) {
+			t.Fatalf("non-secret %s dropped: %s", keep, js)
+		}
+	}
+	if p.sawStructured {
+		t.Fatal("non-envelope JSON must not mark stream structured")
+	}
+}
+
+func TestRegressionF7CodexFileChangeAllowlistProjection(t *testing.T) {
+	p := newOutputStreamParser(true)
+	feedParser(p, `{"type":"item.completed","item":{"id":"fc1","type":"file_change","status":"completed","changes":[{"path":"src/app.go","kind":"update","extra_unlisted":"LEAK_EXTRA_FIELD","content":"LEAK_CONTENT"}]}}`)
+	events := p.events()
+	if len(events) != 1 || events[0].Tool != "file_change" {
+		t.Fatalf("events = %+v", events)
+	}
+	js := parserEventsJSON(t, p)
+	if strings.Contains(js, "LEAK_EXTRA_FIELD") || strings.Contains(js, "LEAK_CONTENT") {
+		t.Fatalf("unlisted file_change field leaked: %s", js)
+	}
+	if events[0].Input != "update src/app.go" || events[0].Title != "update src/app.go" {
+		t.Fatalf("projected file_change = %+v", events[0])
+	}
+}
+
+func TestRegressionF8Int64AndDurationOverflowGuards(t *testing.T) {
+	if _, ok := jsonInt64(float64(math.MaxInt64)); ok {
+		t.Fatal("float64(math.MaxInt64) rounds to 2^63 and must be rejected")
+	}
+	if _, ok := jsonInt64(json.Number("9223372036854775808")); ok {
+		t.Fatal("2^63 json.Number must be rejected")
+	}
+	if _, ok := jsonInt64(json.Number("9223372036854775808.0")); ok {
+		t.Fatal("2^63 float json.Number must be rejected")
+	}
+	if v, ok := jsonInt64(json.Number("9223372036854775807")); !ok || v != math.MaxInt64 {
+		t.Fatalf("MaxInt64 integer json.Number = (%d, %v)", v, ok)
+	}
+	if v, ok := jsonInt64(float64(math.MinInt64)); !ok || v != math.MinInt64 {
+		t.Fatalf("MinInt64 float64 = (%d, %v)", v, ok)
+	}
+	if d := durationFromTimeMap(map[string]any{"start": int64(-10), "end": int64(math.MaxInt64)}); d != nil {
+		t.Fatalf("overflowing duration must be omitted, got %d", *d)
+	}
+	if d := durationFromTimeMap(map[string]any{"start": int64(math.MinInt64), "end": int64(0)}); d != nil {
+		t.Fatalf("MinInt64..0 duration must be omitted, got %d", *d)
+	}
+	if d := durationFromTimeMap(map[string]any{"start": int64(-10), "end": int64(math.MaxInt64 - 10)}); d == nil || *d != math.MaxInt64 {
+		t.Fatalf("max non-overflowing duration = %v, want %d", d, int64(math.MaxInt64))
+	}
+}
+
+func TestRegressionF9FirstDispatchedAtPriority(t *testing.T) {
+	runID := "111111111111"
+	dispatchStart := "2026-01-01T00:00:00Z"
+	firstDispatched := "2026-01-01T00:00:05Z"
+
+	t.Run("initial-row", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", `,"dispatch_start":"`+dispatchStart+`"`)
+		writeOutputChildLog(t, repo, runID, "ok\n")
+		state := getRunState(runID, "demo", "success", true)
+		state.Row.FirstDispatchedAt = &firstDispatched
+		deps := OutputDeps{
+			ReposRoot: root,
+			Now:       time.Now,
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return []db.CurrentExecutionState{state}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StartedAt != firstDispatched {
+			t.Fatalf("StartedAt = %q, want %q", resp.StartedAt, firstDispatched)
+		}
+	})
+
+	t.Run("rechecked-row", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", `,"dispatch_start":"`+dispatchStart+`"`)
+		writeOutputChildLog(t, repo, runID, "ok\n")
+		openState := getRunState(runID, "demo", "open", false)
+		terminalState := getRunState(runID, "demo", "success", true)
+		terminalState.Row.FirstDispatchedAt = &firstDispatched
+		calls := 0
+		deps := OutputDeps{
+			ReposRoot:    root,
+			Now:          time.Now,
+			Tmux:         func(context.Context) (string, error) { return "", nil },
+			Proc:         fakeProc{},
+			LauncherPath: writeOutputLauncher(t, root),
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				calls++
+				if calls == 1 {
+					return []db.CurrentExecutionState{openState}, nil
+				}
+				return []db.CurrentExecutionState{terminalState}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls != 2 || !resp.Terminal || resp.StartedAt != firstDispatched {
+			t.Fatalf("rechecked StartedAt = %q (calls=%d terminal=%v), want %q", resp.StartedAt, calls, resp.Terminal, firstDispatched)
+		}
+	})
+}
+
+func TestRegressionF10WireCeilingBinarySearchMinimalPrefix(t *testing.T) {
+	// Stage 1: 500 JSON-expanding events (\x00 expands 6x as \u0000).
+	const n = 500
+	origEvents := make([]OutputEvent, n)
+	for i := 0; i < n; i++ {
+		origEvents[i] = OutputEvent{
+			ID:   "evt-" + strconv.Itoa(i),
+			Kind: "raw",
+			Text: strings.Repeat("\x00", 500), // 3000 bytes encoded per event => ~1.5 MB total
+		}
+	}
+	resp := RunOutputResponse{Events: append([]OutputEvent(nil), origEvents...)}
+	start := time.Now()
+	if err := enforceOutputWireCeiling(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("stage 1 wire ceiling too slow: %s", elapsed)
+	}
+	size, err := encodedOutputSize(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size > outputMaxResponseJSONBytes {
+		t.Fatalf("stage 1 wire size = %d > %d", size, outputMaxResponseJSONBytes)
+	}
+	stripped := 0
+	for i, ev := range resp.Events {
+		if ev.DetailOmitted {
+			if i != stripped {
+				t.Fatalf("stripped events not an oldest-first prefix at index %d", i)
+			}
+			stripped++
+		}
+	}
+	if stripped == 0 || stripped >= n {
+		t.Fatalf("unexpected stripped count = %d", stripped)
+	}
+	// Verify minimal prefix: restoring the (stripped-1)-th event must exceed 1 MiB.
+	checkResp := resp
+	checkResp.Events = append([]OutputEvent(nil), resp.Events...)
+	checkResp.Events[stripped-1] = origEvents[stripped-1]
+	prevSize, err := encodedOutputSize(checkResp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prevSize <= outputMaxResponseJSONBytes {
+		t.Fatalf("stage 1 stripped too many events: k-1 size = %d <= %d", prevSize, outputMaxResponseJSONBytes)
+	}
+
+	// Stage 2: exact minimal event eviction.
+	const m = 3000
+	stage2Orig := make([]OutputEvent, m)
+	for i := 0; i < m; i++ {
+		stage2Orig[i] = OutputEvent{
+			ID:    strings.Repeat("a", outputEventIDMaxBytes),
+			Kind:  "step",
+			Title: strings.Repeat("t", outputEventTitleMaxBytes),
+		}
+	}
+	stage2 := RunOutputResponse{Events: append([]OutputEvent(nil), stage2Orig...)}
+	if err := enforceOutputWireCeiling(&stage2); err != nil {
+		t.Fatal(err)
+	}
+	s2Size, err := encodedOutputSize(stage2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2Size > outputMaxResponseJSONBytes {
+		t.Fatalf("stage 2 wire size = %d > %d", s2Size, outputMaxResponseJSONBytes)
+	}
+	evicted := m - len(stage2.Events)
+	if evicted <= 0 || evicted >= m {
+		t.Fatalf("unexpected evicted count = %d", evicted)
+	}
+	// Restoring one evicted event (k-1) must exceed 1 MiB.
+	checkStage2 := stage2
+	checkStage2.Events = stage2Orig[evicted-1:]
+	prevS2Size, err := encodedOutputSize(checkStage2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prevS2Size <= outputMaxResponseJSONBytes {
+		t.Fatalf("stage 2 evicted too many events: k-1 size = %d <= %d", prevS2Size, outputMaxResponseJSONBytes)
+	}
 }

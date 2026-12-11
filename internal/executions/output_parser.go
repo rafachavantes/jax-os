@@ -79,6 +79,11 @@ type RunOutputSummary struct {
 	TotalCostUSD float64      `json:"totalCostUsd,omitempty"`
 }
 
+var (
+	minInt64Float = math.Ldexp(-1, 63) // -2^63 (exact in float64)
+	maxInt64Float = math.Ldexp(1, 63)  // +2^63 (exact in float64; exclusive upper bound)
+)
+
 func jsonInt64(v any) (int64, bool) {
 	switch x := v.(type) {
 	case nil:
@@ -88,7 +93,7 @@ func jsonInt64(v any) (int64, bool) {
 			return i, true
 		}
 		f, err := x.Float64()
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < math.MinInt64 || f > math.MaxInt64 {
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < minInt64Float || f >= maxInt64Float {
 			return 0, false
 		}
 		return int64(f), true
@@ -97,7 +102,7 @@ func jsonInt64(v any) (int64, bool) {
 	case int:
 		return int64(x), true
 	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || x < math.MinInt64 || x > math.MaxInt64 {
+		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || x < minInt64Float || x >= maxInt64Float {
 			return 0, false
 		}
 		return int64(x), true
@@ -152,7 +157,7 @@ func durationFromTimeMap(v any) *int64 {
 	}
 	start, okStart := jsonInt64(m["start"])
 	end, okEnd := jsonInt64(m["end"])
-	if !okStart || !okEnd || end < start {
+	if !okStart || !okEnd || end < start || (start < 0 && end > math.MaxInt64+start) {
 		return nil
 	}
 	d := end - start
@@ -204,8 +209,15 @@ type openCodexEntry struct {
 	kind            string
 	countedError    bool
 	countedInWindow bool
-	prev            *openCodexEntry
-	next            *openCodexEntry
+	fifoPrev        *openCodexEntry
+	fifoNext        *openCodexEntry
+	idPrev          *openCodexEntry
+	idNext          *openCodexEntry
+}
+
+type openCodexBucket struct {
+	head *openCodexEntry
+	tail *openCodexEntry
 }
 
 type ringSlot struct {
@@ -230,7 +242,7 @@ type outputStreamParser struct {
 	totalEventsParsed int
 	summary           RunOutputSummary
 
-	openCodex      map[string][]*openCodexEntry
+	openCodex      map[string]*openCodexBucket
 	openCodexTotal int
 	fifoHead       *openCodexEntry
 	fifoTail       *openCodexEntry
@@ -248,7 +260,7 @@ func newOutputStreamParser(running bool) *outputStreamParser {
 		running:    running,
 		ring:       make([]ringSlot, outputMaxEvents),
 		ringIndex:  make(map[int64]int),
-		openCodex:  make(map[string][]*openCodexEntry),
+		openCodex:  make(map[string]*openCodexBucket),
 		seqToCodex: make(map[int64]*openCodexEntry),
 	}
 }
@@ -424,10 +436,15 @@ func (p *outputStreamParser) processPlainLine(line string, lineOffset int64, lin
 		if consumed > 0 && strings.TrimSpace(prefix) != "" {
 			_, _ = redactPEM(prefix, &p.pem)
 		}
+		wasSensitiveContext := p.pendingAssign || p.pem.inPrivateKey() || p.pem.inPrivateKeyUncertain
 		p.jaxflowOmitted = true
 		p.pem.inPrivateKeyUncertain = true
 		p.pendingAssign = false
 		if emit {
+			if wasSensitiveContext &&
+				!strings.HasPrefix(marker, "[jaxflow:") && !strings.HasPrefix(marker, outputRedactedLiteral) {
+				marker = outputRedactedLiteral + " bytes omitted]"
+			}
 			text := marker
 			if strings.TrimSpace(prefix) != "" {
 				text = "[REDACTED: partial line before capture omission] " + marker
@@ -474,12 +491,9 @@ func (p *outputStreamParser) processRawTextLine(text string, lineOffset int64, l
 	p.rawEmittedWithheld = false
 	if p.pendingAssign {
 		if strings.TrimSpace(out) != "" {
-			if endsWithCanonicalAssign(out) {
-				p.pendingAssign = true
-			} else {
-				out = outputRedactedLiteral
-				p.pendingAssign = false
-			}
+			reopens := endsWithCanonicalAssign(out)
+			out = outputRedactedLiteral
+			p.pendingAssign = reopens
 		}
 	} else if endsWithCanonicalAssign(out) {
 		p.pendingAssign = true
@@ -494,26 +508,25 @@ func detectRuntime(obj map[string]any) (string, bool) {
 	if typ == "" {
 		return "", false
 	}
+	_, hasTs := jsonFiniteFloat64(obj["timestamp"])
+	_, hasPart := obj["part"].(map[string]any)
+	_, hasErr := obj["error"].(map[string]any)
 	switch typ {
 	case "thread.started", "turn.started", "item.started", "item.completed", "turn.completed", "turn.failed":
 		return "codex", true
 	case "step_start", "reasoning", "tool_use", "text", "step_finish":
-		return "opencode", true
+		if hasTs && hasPart {
+			return "opencode", true
+		}
+		return "", false
 	case "error":
-		if _, isObj := obj["error"].(map[string]any); isObj {
-			if _, hasTs := jsonFiniteFloat64(obj["timestamp"]); hasTs {
-				return "opencode", true
-			}
+		if hasTs && hasErr {
+			return "opencode", true
 		}
 		return "codex", true
 	}
-	if _, hasTs := jsonFiniteFloat64(obj["timestamp"]); hasTs {
-		if _, ok := obj["part"].(map[string]any); ok {
-			return "opencode", true
-		}
-		if _, ok := obj["error"].(map[string]any); ok {
-			return "opencode", true
-		}
+	if hasTs && (hasPart || hasErr) {
+		return "opencode", true
 	}
 	return "", false
 }
@@ -541,9 +554,10 @@ func scrubFieldValue(p *outputStreamParser, s string, pemActive *bool) string {
 	if s == "" {
 		return ""
 	}
-	out, withheld := redactPEM(s, &p.pem)
+	out := scrubEmbeddedJSONOnly(s)
+	out, withheld := redactPEM(out, &p.pem)
 	if !withheld {
-		out = redactTextStateless(out)
+		out = core.RedactSecrets(out)
 	}
 	*pemActive = *pemActive || p.pem.inPrivateKey() || p.pem.inPrivateKeyUncertain
 	return out
@@ -949,7 +963,7 @@ func (p *outputStreamParser) codexItemFields(item map[string]any) (OutputEvent, 
 			ev.Status = "completed"
 		}
 		f := structuredFields{
-			input: statelessValueString(item["changes"]),
+			input: formatCodexFileChanges(item["changes"]),
 			tool:  "file_change",
 		}
 		return ev, f, func(sf structuredFields) string { return firstLineText(sf.input) }, true
@@ -1076,6 +1090,9 @@ func (p *outputStreamParser) processCodex(obj map[string]any, lineOffset int64, 
 	// item.completed
 	if itemID != "" {
 		if entry := p.popOpenCodex(itemHash); entry != nil {
+			if !emit {
+				return
+			}
 			ev.ID = entry.id
 			if entry.inRing {
 				p.updateEvent(entry.seq, func(slot *OutputEvent) {
@@ -1141,13 +1158,46 @@ func updateCodexCompletedEvent(slot *OutputEvent, completed OutputEvent) {
 	slot.Truncated = slot.Truncated || completed.Truncated
 }
 
+func formatCodexFileChanges(v any) string {
+	arr, ok := v.([]any)
+	if !ok || len(arr) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(arr))
+	for _, elem := range arr {
+		m, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		kind, _ := m["kind"].(string)
+		path, _ := m["path"].(string)
+		switch {
+		case kind != "" && path != "":
+			lines = append(lines, kind+" "+path)
+		case path != "":
+			lines = append(lines, path)
+		case kind != "":
+			lines = append(lines, kind)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (p *outputStreamParser) pushOpenCodex(entry *openCodexEntry) {
 	if entry.itemHash != "" {
-		p.openCodex[entry.itemHash] = append(p.openCodex[entry.itemHash], entry)
+		bucket := p.openCodex[entry.itemHash]
+		if bucket == nil {
+			bucket = &openCodexBucket{head: entry, tail: entry}
+			p.openCodex[entry.itemHash] = bucket
+		} else {
+			entry.idPrev = bucket.tail
+			bucket.tail.idNext = entry
+			bucket.tail = entry
+		}
 	}
-	entry.prev = p.fifoTail
+	entry.fifoPrev = p.fifoTail
 	if p.fifoTail != nil {
-		p.fifoTail.next = entry
+		p.fifoTail.fifoNext = entry
 	}
 	p.fifoTail = entry
 	if p.fifoHead == nil {
@@ -1164,8 +1214,8 @@ func (p *outputStreamParser) evictOldestOpenCodex() {
 	if entry == nil {
 		return
 	}
-	p.unlinkOpenCodex(entry)
-	p.removeFromOpenCodexMap(entry)
+	p.unlinkOpenCodexFIFO(entry)
+	p.unlinkOpenCodexID(entry)
 	if entry.inRing {
 		if slot, ok := p.seqToCodex[entry.seq]; ok && slot == entry {
 			delete(p.seqToCodex, entry.seq)
@@ -1175,17 +1225,13 @@ func (p *outputStreamParser) evictOldestOpenCodex() {
 }
 
 func (p *outputStreamParser) popOpenCodex(itemHash string) *openCodexEntry {
-	entries := p.openCodex[itemHash]
-	if len(entries) == 0 {
+	bucket := p.openCodex[itemHash]
+	if bucket == nil || bucket.head == nil {
 		return nil
 	}
-	entry := entries[0]
-	if len(entries) == 1 {
-		delete(p.openCodex, itemHash)
-	} else {
-		p.openCodex[itemHash] = entries[1:]
-	}
-	p.unlinkOpenCodex(entry)
+	entry := bucket.head
+	p.unlinkOpenCodexID(entry)
+	p.unlinkOpenCodexFIFO(entry)
 	if entry.inRing {
 		delete(p.seqToCodex, entry.seq)
 	}
@@ -1193,32 +1239,43 @@ func (p *outputStreamParser) popOpenCodex(itemHash string) *openCodexEntry {
 	return entry
 }
 
-func (p *outputStreamParser) unlinkOpenCodex(entry *openCodexEntry) {
-	if entry.prev != nil {
-		entry.prev.next = entry.next
+func (p *outputStreamParser) unlinkOpenCodexFIFO(entry *openCodexEntry) {
+	if entry.fifoPrev != nil {
+		entry.fifoPrev.fifoNext = entry.fifoNext
 	} else if p.fifoHead == entry {
-		p.fifoHead = entry.next
+		p.fifoHead = entry.fifoNext
 	}
-	if entry.next != nil {
-		entry.next.prev = entry.prev
+	if entry.fifoNext != nil {
+		entry.fifoNext.fifoPrev = entry.fifoPrev
 	} else if p.fifoTail == entry {
-		p.fifoTail = entry.prev
+		p.fifoTail = entry.fifoPrev
 	}
-	entry.prev = nil
-	entry.next = nil
+	entry.fifoPrev = nil
+	entry.fifoNext = nil
 }
 
-func (p *outputStreamParser) removeFromOpenCodexMap(entry *openCodexEntry) {
-	entries := p.openCodex[entry.itemHash]
-	for i, candidate := range entries {
-		if candidate == entry {
-			p.openCodex[entry.itemHash] = append(entries[:i], entries[i+1:]...)
-			break
+func (p *outputStreamParser) unlinkOpenCodexID(entry *openCodexEntry) {
+	if entry.itemHash == "" {
+		return
+	}
+	bucket := p.openCodex[entry.itemHash]
+	if bucket != nil {
+		if entry.idPrev != nil {
+			entry.idPrev.idNext = entry.idNext
+		} else if bucket.head == entry {
+			bucket.head = entry.idNext
+		}
+		if entry.idNext != nil {
+			entry.idNext.idPrev = entry.idPrev
+		} else if bucket.tail == entry {
+			bucket.tail = entry.idPrev
+		}
+		if bucket.head == nil {
+			delete(p.openCodex, entry.itemHash)
 		}
 	}
-	if len(p.openCodex[entry.itemHash]) == 0 {
-		delete(p.openCodex, entry.itemHash)
-	}
+	entry.idPrev = nil
+	entry.idNext = nil
 }
 
 func applyBodyBudget(events []OutputEvent, budget int) {

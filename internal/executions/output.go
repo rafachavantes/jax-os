@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"time"
 
@@ -486,7 +487,7 @@ func GetRunOutput(ctx context.Context, q OutputQuery, deps OutputDeps) (RunOutpu
 		row := state.Row
 		outcome = row.Outcome
 		terminal = row.Terminal
-		startedAt = firstNonEmpty(derefString(row.AttemptStartedAt), derefString(parsedManifest.DispatchStart))
+		startedAt = firstNonEmpty(derefString(row.AttemptStartedAt), derefString(row.FirstDispatchedAt), derefString(parsedManifest.DispatchStart))
 		if row.FinishedAt != nil {
 			finishedAt = *row.FinishedAt
 		}
@@ -528,6 +529,7 @@ func GetRunOutput(ctx context.Context, q OutputQuery, deps OutputDeps) (RunOutpu
 					row := state.Row
 					outcome = row.Outcome
 					terminal = true
+					startedAt = firstNonEmpty(derefString(row.AttemptStartedAt), derefString(row.FirstDispatchedAt), derefString(parsedManifest.DispatchStart))
 					finishedAt = derefString(row.FinishedAt)
 					durationMs = row.DurationMs
 					runtimeName = firstNonEmpty(derefString(row.Runtime), derefString(parsedManifest.Runtime))
@@ -598,42 +600,129 @@ func GetRunOutput(ctx context.Context, q OutputQuery, deps OutputDeps) (RunOutpu
 	return resp, nil
 }
 
-func enforceOutputWireCeiling(resp *RunOutputResponse) error {
-	encoded, err := json.Marshal(core.OkEnvelope(*resp))
+func encodedOutputSize(resp RunOutputResponse) (int, error) {
+	encoded, err := json.Marshal(core.OkEnvelope(resp))
 	if err != nil {
-		return errors.New("output-read-failed")
+		return 0, errors.New("output-read-failed")
 	}
-	if len(encoded) <= outputMaxResponseJSONBytes {
+	return len(encoded), nil
+}
+
+func stripEventDetail(ev *OutputEvent) {
+	ev.Input = ""
+	ev.Output = ""
+	ev.Text = ""
+	ev.Truncated = false
+	ev.DetailOmitted = true
+}
+
+func enforceOutputWireCeiling(resp *RunOutputResponse) error {
+	size, err := encodedOutputSize(*resp)
+	if err != nil {
+		return err
+	}
+	if size <= outputMaxResponseJSONBytes {
 		return nil
 	}
+
+	// Stage 1: strip oldest-first body detail in O(log N) marshals.
+	strippable := make([]int, 0, len(resp.Events))
 	for i := range resp.Events {
-		ev := &resp.Events[i]
-		if ev.Input == "" && ev.Output == "" && ev.Text == "" {
-			continue
-		}
-		ev.Input = ""
-		ev.Output = ""
-		ev.Text = ""
-		ev.Truncated = false
-		ev.DetailOmitted = true
-		encoded, err = json.Marshal(core.OkEnvelope(*resp))
-		if err != nil {
-			return errors.New("output-read-failed")
-		}
-		if len(encoded) <= outputMaxResponseJSONBytes {
-			return nil
+		ev := resp.Events[i]
+		if ev.Input != "" || ev.Output != "" || ev.Text != "" {
+			strippable = append(strippable, i)
 		}
 	}
-	for len(resp.Events) > 0 {
-		resp.Events = resp.Events[1:]
-		resp.EventsTruncated = true
-		encoded, err = json.Marshal(core.OkEnvelope(*resp))
+	if len(strippable) > 0 {
+		stage1Probe := func(count int) (int, error) {
+			probe := *resp
+			probe.Events = append([]OutputEvent(nil), resp.Events...)
+			for j := 0; j < count; j++ {
+				stripEventDetail(&probe.Events[strippable[j]])
+			}
+			return encodedOutputSize(probe)
+		}
+		allStrippedSize, err := stage1Probe(len(strippable))
 		if err != nil {
-			return errors.New("output-read-failed")
+			return err
 		}
-		if len(encoded) <= outputMaxResponseJSONBytes {
-			return nil
+		if allStrippedSize <= outputMaxResponseJSONBytes {
+			var probeErr error
+			idx := sort.Search(len(strippable), func(m int) bool {
+				if probeErr != nil {
+					return true
+				}
+				n, err := stage1Probe(m + 1)
+				if err != nil {
+					probeErr = err
+					return true
+				}
+				return n <= outputMaxResponseJSONBytes
+			})
+			if probeErr != nil {
+				return probeErr
+			}
+			count := idx + 1
+			if count > len(strippable) {
+				count = len(strippable)
+			}
+			for j := 0; j < count; j++ {
+				stripEventDetail(&resp.Events[strippable[j]])
+			}
+			size, err = encodedOutputSize(*resp)
+			if err != nil {
+				return err
+			}
+			for j := count; size > outputMaxResponseJSONBytes && j < len(strippable); j++ {
+				stripEventDetail(&resp.Events[strippable[j]])
+				size, err = encodedOutputSize(*resp)
+				if err != nil {
+					return err
+				}
+			}
+			if size <= outputMaxResponseJSONBytes {
+				return nil
+			}
+		} else {
+			for _, idx := range strippable {
+				stripEventDetail(&resp.Events[idx])
+			}
 		}
+	}
+
+	// Stage 2: evict oldest events in O(log N) marshals.
+	if len(resp.Events) == 0 {
+		return nil
+	}
+	origEvents := resp.Events
+	var probeErr error
+	evictCount := sort.Search(len(origEvents)+1, func(k int) bool {
+		if k == 0 {
+			return false
+		}
+		if probeErr != nil {
+			return true
+		}
+		probe := *resp
+		probe.Events = origEvents[k:]
+		probe.EventsTruncated = true
+		n, err := encodedOutputSize(probe)
+		if err != nil {
+			probeErr = err
+			return true
+		}
+		return n <= outputMaxResponseJSONBytes
+	})
+	if probeErr != nil {
+		return probeErr
+	}
+	if evictCount > len(origEvents) {
+		evictCount = len(origEvents)
+	}
+	resp.Events = origEvents[evictCount:]
+	resp.EventsTruncated = true
+	if _, err := encodedOutputSize(*resp); err != nil {
+		return err
 	}
 	return nil
 }
