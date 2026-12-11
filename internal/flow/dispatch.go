@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -241,12 +242,44 @@ func openValidatedCallbackSessionDir(e *Env, callerSession string) (int, string,
 	return dirFD, sessionDir, nil
 }
 
+const (
+	callbackDirLockTimeout = 1 * time.Second
+	callbackDirLockPoll    = 10 * time.Millisecond
+)
+
+// callbackDirLockWait bounds exclusive flock acquisition on the callback session
+// directory; overridden only in tests.
+var callbackDirLockWait = callbackDirLockTimeout
+
 func flockDirExclusive(dirFD int) error {
+	wait := callbackDirLockWait
+	if wait <= 0 {
+		wait = callbackDirLockTimeout
+	}
+	deadline := time.Now().Add(wait)
 	for {
-		err := unix.Flock(dirFD, unix.LOCK_EX)
-		if !errors.Is(err, unix.EINTR) {
+		err := unix.Flock(dirFD, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, unix.EINTR) {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("callback directory lock timed out: %w", context.DeadlineExceeded)
+			}
+			continue
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
 			return err
 		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("callback directory lock timed out: %w", context.DeadlineExceeded)
+		}
+		sleep := callbackDirLockPoll
+		if remaining < sleep {
+			sleep = remaining
+		}
+		time.Sleep(sleep)
 	}
 }
 

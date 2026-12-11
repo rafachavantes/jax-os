@@ -272,4 +272,48 @@ func TestWorkflowPollCallbackRejectsAncestorSymlinkAndPostValidationSwap(t *test
 			t.Fatalf("pinned dir content = %q, %v", raw, err)
 		}
 	})
+
+	t.Run("bounds directory lock wait and cleans up temp file on timeout", func(t *testing.T) {
+		origWait := callbackDirLockWait
+		callbackDirLockWait = 50 * time.Millisecond
+		defer func() { callbackDirLockWait = origWait }()
+
+		home := t.TempDir()
+		dirFD, err := ensureCallbackDir(home, testCallbackSession)
+		if err != nil {
+			t.Fatalf("ensureCallbackDir: %v", err)
+		}
+		defer func() { _ = unix.Close(dirFD) }()
+
+		sessionDir := filepath.Join(home, "callbacks", testCallbackSession)
+		lockFD, err := unix.Open(sessionDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("open sessionDir: %v", err)
+		}
+		if err := unix.Flock(lockFD, unix.LOCK_EX); err != nil {
+			_ = unix.Close(lockFD)
+			t.Fatalf("flock sessionDir: %v", err)
+		}
+		defer func() {
+			_ = unix.Flock(lockFD, unix.LOCK_UN)
+			_ = unix.Close(lockFD)
+		}()
+
+		start := time.Now()
+		writeErr := writeAtomicNoFollowAt(dirFD, "aaaaaaaaaaaa.line", []byte("[JAXFLOW] locked\n"))
+		elapsed := time.Since(start)
+		if !errors.Is(writeErr, context.DeadlineExceeded) {
+			t.Fatalf("writeAtomicNoFollowAt err = %v, want DeadlineExceeded", writeErr)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("writeAtomicNoFollowAt stalled for %v under held lock, want < 500ms", elapsed)
+		}
+		entries, err := os.ReadDir(sessionDir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected temp file cleaned up on lock timeout, found %d entries", len(entries))
+		}
+	})
 }

@@ -485,6 +485,63 @@ func TestAgyEndpointRegistryPreResolutionRegistrationOrdering(t *testing.T) {
 	}
 }
 
+func TestAgyEndpointRegistryStaleRegisterDoesNotReinsertAfterNewerEviction(t *testing.T) {
+	oldEntered := make(chan struct{})
+	releaseOld := make(chan struct{})
+
+	resolver := &fakeBindingResolver{
+		resolveFn: func(address string) (AgyLSBinding, error) {
+			if address == "127.0.0.1:41001" {
+				close(oldEntered)
+				<-releaseOld
+				return AgyLSBinding{Address: address, PID: 1001, StartTicks: 11, SocketInode: 101}, nil
+			}
+			return AgyLSBinding{Address: address, PID: 2002, StartTicks: 22, SocketInode: 202}, nil
+		},
+	}
+	runner := &fakeAgyRunner{
+		runFn: func(ctx context.Context, cmd host.Command) (host.CommandResult, error) {
+			return host.CommandResult{ExitCode: 1}, errors.New("delivery failed")
+		},
+	}
+	reg := newTestAgyRegistry(runner, resolver)
+
+	oldDone := make(chan error, 1)
+	go func() {
+		oldDone <- reg.Register(testConvA, "127.0.0.1:41001", "old-token")
+	}()
+	<-oldEntered
+
+	// Newer registration commits while older registration is paused in Resolve.
+	if err := reg.Register(testConvA, "127.0.0.1:41002", "new-token"); err != nil {
+		close(releaseOld)
+		t.Fatalf("newer Register failed: %v", err)
+	}
+
+	// Delivery against the newer endpoint fails and evicts it.
+	if reason, err := reg.Deliver(context.Background(), testConvA, testRunA, "[JAXFLOW] fail"); reason != "send-failed" || err == nil {
+		close(releaseOld)
+		t.Fatalf("Deliver = (%q, %v), want send-failed", reason, err)
+	}
+
+	// Release older registration: it must return nil WITHOUT re-inserting the stale endpoint.
+	close(releaseOld)
+	if err := <-oldDone; err != nil {
+		t.Fatalf("older Register failed: %v", err)
+	}
+
+	if reason, err := reg.Deliver(context.Background(), testConvA, testRunB, "[JAXFLOW] after-evict"); reason != "no-endpoint" || err == nil {
+		t.Fatalf("Deliver after stale Register resumed = (%q, %v), want no-endpoint", reason, err)
+	}
+	reg.mu.RLock()
+	pendingLen := len(reg.pendingRegs)
+	maxGenLen := len(reg.maxCommittedGen)
+	reg.mu.RUnlock()
+	if pendingLen != 0 || maxGenLen != 0 {
+		t.Fatalf("expected generation tracking maps cleaned up, got pendingRegs=%d maxCommittedGen=%d", pendingLen, maxGenLen)
+	}
+}
+
 func TestAgyEndpointRegistrySingleflightCancelShutdownAndCapacity(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

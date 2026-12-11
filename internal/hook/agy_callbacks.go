@@ -67,6 +67,12 @@ func drainAgyCallbacks(payload map[string]any, o *options) {
 	dirFile := os.NewFile(uintptr(dupFD), convID)
 	defer func() { _ = dirFile.Close() }()
 
+	lockWait := agyCleanupLockWait
+	if lockWait <= 0 {
+		lockWait = agyCleanupLockTimeout
+	}
+	lockDeadline := time.Now().Add(lockWait)
+
 	// Per-invocation scan is intentionally capped at maxAgyDirScan (256) entries so
 	// agy PreInvocation never stalls on a polluted directory (spec §3.5/§4): this
 	// guarantees monotonic drain whenever <= 255 ignored entries precede valid .line
@@ -96,7 +102,7 @@ func drainAgyCallbacks(payload map[string]any, o *options) {
 			if !runIDRe().MatchString(runID) {
 				continue
 			}
-			cand, valid := readAgyLineCandidate(dirFD, name, runID)
+			cand, valid := readAgyLineCandidate(dirFD, name, runID, lockDeadline)
 			if !valid {
 				continue
 			}
@@ -132,7 +138,7 @@ func drainAgyCallbacks(payload map[string]any, o *options) {
 	for _, c := range candidates {
 		if status.Delivered[c.runID] {
 			// Confirmed already delivered: safe to clean up pre-stdout if inode still matches.
-			unlinkMatchingInodeLocked(dirFD, c.name, c.dev, c.ino)
+			unlinkMatchingInodeLocked(dirFD, c.name, c.dev, c.ino, lockDeadline)
 			continue
 		}
 		if status.InFlight[c.runID] {
@@ -197,7 +203,7 @@ func drainAgyCallbacks(payload map[string]any, o *options) {
 		agyBeforeCleanupHook()
 	}
 	for _, item := range selected {
-		unlinkMatchingInodeLocked(dirFD, item.name, item.dev, item.ino)
+		unlinkMatchingInodeLocked(dirFD, item.name, item.dev, item.ino, lockDeadline)
 	}
 }
 
@@ -265,7 +271,7 @@ func (r fdReader) Read(p []byte) (int, error) {
 	}
 }
 
-func readAgyLineCandidate(dirFD int, name, runID string) (agyCandidate, bool) {
+func readAgyLineCandidate(dirFD int, name, runID string, lockDeadline time.Time) (agyCandidate, bool) {
 	fileFD, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return agyCandidate{fd: -1}, false
@@ -297,7 +303,7 @@ func readAgyLineCandidate(dirFD int, name, runID string) (agyCandidate, bool) {
 	if strings.TrimSpace(first) == "" {
 		// Blank first line / empty file: corrupt .line, clean up while fileFD stays open
 		// so the kernel cannot recycle (st.Dev, st.Ino) before unlinkMatchingInodeLocked runs.
-		unlinkMatchingInodeLocked(dirFD, name, st.Dev, st.Ino)
+		unlinkMatchingInodeLocked(dirFD, name, st.Dev, st.Ino, lockDeadline)
 		return agyCandidate{fd: -1}, false
 	}
 	keepFD = true
@@ -312,18 +318,16 @@ func readAgyLineCandidate(dirFD int, name, runID string) (agyCandidate, bool) {
 	}, true
 }
 
-func unlinkMatchingInodeLocked(dirFD int, name string, dev, ino uint64) {
-	wait := agyCleanupLockWait
-	if wait <= 0 {
-		wait = agyCleanupLockTimeout
-	}
-	deadline := time.Now().Add(wait)
+func unlinkMatchingInodeLocked(dirFD int, name string, dev, ino uint64, deadline time.Time) {
 	for {
 		err := unix.Flock(dirFD, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			break
 		}
 		if errors.Is(err, unix.EINTR) {
+			if time.Now().After(deadline) {
+				return
+			}
 			continue
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {

@@ -63,6 +63,8 @@ type AgyEndpointRegistryOptions struct {
 type AgyEndpointRegistry struct {
 	mu              sync.RWMutex
 	entries         map[string]AgyEndpoint
+	pendingRegs     map[string]int
+	maxCommittedGen map[string]uint64
 	nextGen         uint64
 	delivered       map[string]time.Time
 	inFlight        map[string]*inFlightDelivery
@@ -102,6 +104,8 @@ func NewAgyEndpointRegistry(opts AgyEndpointRegistryOptions) *AgyEndpointRegistr
 	}
 	return &AgyEndpointRegistry{
 		entries:         make(map[string]AgyEndpoint),
+		pendingRegs:     make(map[string]int),
+		maxCommittedGen: make(map[string]uint64),
 		delivered:       make(map[string]time.Time),
 		inFlight:        make(map[string]*inFlightDelivery),
 		runner:          runner,
@@ -151,7 +155,20 @@ func (r *AgyEndpointRegistry) Register(conversationID, address, token string) er
 	r.mu.Lock()
 	r.nextGen++
 	gen := r.nextGen
+	r.pendingRegs[conversationID]++
 	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if r.pendingRegs[conversationID] <= 1 {
+			delete(r.pendingRegs, conversationID)
+			if _, exists := r.entries[conversationID]; !exists {
+				delete(r.maxCommittedGen, conversationID)
+			}
+		} else {
+			r.pendingRegs[conversationID]--
+		}
+		r.mu.Unlock()
+	}()
 
 	binding, err := r.bindingResolver.Resolve(address)
 	if err != nil {
@@ -160,6 +177,9 @@ func (r *AgyEndpointRegistry) Register(conversationID, address, token string) er
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.maxCommittedGen[conversationID] > gen {
+		return nil
+	}
 	if cur, exists := r.entries[conversationID]; exists && cur.Generation > gen {
 		return nil
 	}
@@ -172,6 +192,7 @@ func (r *AgyEndpointRegistry) Register(conversationID, address, token string) er
 		Generation:   gen,
 		RegisteredAt: r.now(),
 	}
+	r.maxCommittedGen[conversationID] = gen
 	return nil
 }
 
@@ -526,6 +547,9 @@ func (r *AgyEndpointRegistry) evictIfMatching(conversationID string, expectedGen
 	r.mu.Lock()
 	if cur, ok := r.entries[conversationID]; ok && cur.Generation == expectedGen {
 		delete(r.entries, conversationID)
+		if r.pendingRegs[conversationID] == 0 {
+			delete(r.maxCommittedGen, conversationID)
+		}
 	}
 	r.mu.Unlock()
 }
@@ -543,6 +567,9 @@ func (r *AgyEndpointRegistry) evictOldestEndpointLocked() {
 	}
 	if !first {
 		delete(r.entries, oldestKey)
+		if r.pendingRegs[oldestKey] == 0 {
+			delete(r.maxCommittedGen, oldestKey)
+		}
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/workflow"
 )
@@ -225,6 +227,50 @@ func TestOpenValidatedCallbackSessionDirAncestorSymlinkAndFreshHome(t *testing.T
 		raw, err := os.ReadFile(filepath.Join(e.CallbacksRoot, convID, runID+".line"))
 		if err != nil || string(raw) != "[JAXFLOW] ok\n" {
 			t.Fatalf("written file = %q, %v", raw, err)
+		}
+	})
+
+	t.Run("bounds directory lock wait and cleans up temp file on timeout", func(t *testing.T) {
+		origWait := callbackDirLockWait
+		callbackDirLockWait = 50 * time.Millisecond
+		defer func() { callbackDirLockWait = origWait }()
+
+		e, _, errb := testEnv(t)
+		sessionDir := filepath.Join(e.CallbacksRoot, convID)
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lockFD, err := unix.Open(sessionDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("open sessionDir: %v", err)
+		}
+		if err := unix.Flock(lockFD, unix.LOCK_EX); err != nil {
+			_ = unix.Close(lockFD)
+			t.Fatalf("flock sessionDir: %v", err)
+		}
+		defer func() {
+			_ = unix.Flock(lockFD, unix.LOCK_UN)
+			_ = unix.Close(lockFD)
+		}()
+
+		start := time.Now()
+		ok := writeCallbackFile(e, convID, runID, ".line", "[JAXFLOW] locked\n", "callback delivery")
+		elapsed := time.Since(start)
+		if ok {
+			t.Fatal("expected writeCallbackFile to fail under held directory lock")
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("writeCallbackFile stalled for %v under held lock, want < 500ms", elapsed)
+		}
+		if !strings.Contains(errb.String(), "write-error") {
+			t.Fatalf("stderr = %q, want write-error", errb.String())
+		}
+		entries, err := os.ReadDir(sessionDir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected temp file cleaned up on lock timeout, found %d entries", len(entries))
 		}
 	})
 }

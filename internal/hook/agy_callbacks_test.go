@@ -552,6 +552,48 @@ func TestAgyUserpromptSymlinkSafetyAndFirstPhysicalLineNormalization(t *testing.
 			t.Fatalf(".line file must remain untouched on disk when cleanup lock times out: %q, %v", raw, err)
 		}
 	})
+
+	t.Run("shares one lock-wait budget across many blank .line files and still emits valid callbacks", func(t *testing.T) {
+		origWait := agyCleanupLockWait
+		agyCleanupLockWait = 30 * time.Millisecond
+		defer func() { agyCleanupLockWait = origWait }()
+
+		opts := baseOptions(t, envMap{})
+		baseTime := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		for i := 0; i < 20; i++ {
+			name := fmt.Sprintf("b%011x.line", i)
+			writeAgyLine(t, opts.Home, testUUID, name, "\n", baseTime.Add(time.Duration(i)*time.Second))
+		}
+		validPath := writeAgyLine(t, opts.Home, testUUID, "ffffffffffff.line", "[JAXFLOW] valid-under-contention\n", baseTime.Add(time.Hour))
+
+		sessionDir := filepath.Dir(validPath)
+		lockFD, err := unix.Open(sessionDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("open sessionDir: %v", err)
+		}
+		if err := unix.Flock(lockFD, unix.LOCK_EX); err != nil {
+			_ = unix.Close(lockFD)
+			t.Fatalf("flock sessionDir: %v", err)
+		}
+		defer func() {
+			_ = unix.Flock(lockFD, unix.LOCK_UN)
+			_ = unix.Close(lockFD)
+		}()
+
+		start := time.Now()
+		code, stdout, _ := runHook(t, opts, `{"conversationId":"`+testUUID+`"}`, "agy-userprompt")
+		elapsed := time.Since(start)
+		if code != 0 {
+			t.Fatalf("shared-budget hook code = %d", code)
+		}
+		if elapsed >= 250*time.Millisecond {
+			t.Fatalf("shared-budget hook spent %v across 20 blank .line files, want < 250ms", elapsed)
+		}
+		msg, ok := decodeInjectedMessage(t, stdout.String())
+		if !ok || msg != "[JAXFLOW] valid-under-contention" {
+			t.Fatalf("shared-budget hook stdout = %q, want valid-under-contention", stdout.String())
+		}
+	})
 }
 
 func TestAgyUserpromptInFlightDeferralInterleavingLostAckAndBacklog(t *testing.T) {
