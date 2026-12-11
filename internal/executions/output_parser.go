@@ -554,7 +554,7 @@ func scrubToolValue(raw string, pemActive bool) string {
 		return ""
 	}
 	v := collapseWhitespace(redactStatelessString(raw))
-	if v != "" && (pemBeginRe.MatchString(v) || pemEndRe.MatchString(v)) {
+	if v != "" && containsPEMDelimiter(v) {
 		v = outputRedactedLiteral
 	}
 	if pemActive && v != "" {
@@ -571,7 +571,7 @@ func scrubReasonValue(raw string, pemActive bool) string {
 		return ""
 	}
 	v := collapseWhitespace(redactStatelessString(raw))
-	if v != "" && (pemBeginRe.MatchString(v) || pemEndRe.MatchString(v)) {
+	if v != "" && containsPEMDelimiter(v) {
 		v = outputRedactedLiteral
 	}
 	if pemActive && v != "" {

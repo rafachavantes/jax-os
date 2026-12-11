@@ -16,12 +16,14 @@ const (
 	outputWithheldAfterGapText = "[REDACTED: withheld after capture gap]"
 	outputOverflowOverlapBytes = 128
 	pemMaxNestingDepth         = 16
+	pemBeginPrefix             = "-----BEGIN "
+	pemEndPrefix               = "-----END "
+	pemSuffix                  = "PRIVATE KEY-----"
+	pemMaxLabelLen             = 60
 )
 
 var (
 	sensitiveJSONKeyRe    = regexp.MustCompile(`(?i)^(?:api[_-]?key|token|password|passwd|secret|authorization|cookie|set[_-]?cookie|credentials?|private[_-]?key|access[_-]?key|client[_-]?secret|session(?:[_-]?id)?|sid|.+[_-](?:key|secret|token|password|passwd|credentials?)|[a-z0-9]+(?:apikey|token|password|passwd|secret|credential|credentials|privatekey|accesskey))$`)
-	pemBeginRe            = regexp.MustCompile(`-----BEGIN ([A-Z ]{0,60})PRIVATE KEY-----`)
-	pemEndRe              = regexp.MustCompile(`-----END ([A-Z ]{0,60})PRIVATE KEY-----`)
 	omissionMarkerRe      = regexp.MustCompile(`\[jaxflow: \d+ bytes omitted\]`)
 	damagedOmissionRe     = regexp.MustCompile(`(?:\[REDACTED\]\s+\d+ bytes omitted\]|\b\d+ bytes omitted\])`)
 	canonicalAssignTailRe = regexp.MustCompile(`(?i)(?:api[_-]?key|token|password|secret|authorization|cookie|session(?:id)?|sid|credential|[a-z][a-z0-9_-]*(?:api[_-]?key|token|password|secret|[_-](?:key|secret|credential)))\s*[:=]\s*(?:bearer\s*)?$`)
@@ -44,35 +46,67 @@ type pemToken struct {
 	label string
 }
 
-// scanPEMTokens runs pemBeginRe and pemEndRe once each and merges their sorted matches
-// in O(N) time with zero backtracking.
-func scanPEMTokens(s string) []pemToken {
-	begins := pemBeginRe.FindAllStringSubmatchIndex(s, -1)
-	ends := pemEndRe.FindAllStringSubmatchIndex(s, -1)
-	if len(begins) == 0 && len(ends) == 0 {
-		return nil
+func matchPEMAt(s string, start int) (pemToken, bool) {
+	rest := s[start:]
+	var isEnd bool
+	var prefixLen int
+	switch {
+	case strings.HasPrefix(rest, pemBeginPrefix):
+		prefixLen = len(pemBeginPrefix)
+	case strings.HasPrefix(rest, pemEndPrefix):
+		isEnd = true
+		prefixLen = len(pemEndPrefix)
+	default:
+		return pemToken{}, false
 	}
-	tokens := make([]pemToken, 0, len(begins)+len(ends))
-	bi, ei := 0, 0
-	for bi < len(begins) && ei < len(ends) {
-		bLoc, eLoc := begins[bi], ends[ei]
-		if bLoc[0] <= eLoc[0] {
-			tokens = append(tokens, pemToken{start: bLoc[0], end: bLoc[1], isEnd: false, label: s[bLoc[2]:bLoc[3]]})
-			bi++
-		} else {
-			tokens = append(tokens, pemToken{start: eLoc[0], end: eLoc[1], isEnd: true, label: s[eLoc[2]:eLoc[3]]})
-			ei++
+	afterPrefix := rest[prefixLen:]
+	limit := len(afterPrefix)
+	if limit > pemMaxLabelLen+len(pemSuffix) {
+		limit = pemMaxLabelLen + len(pemSuffix)
+	}
+	for i := 0; i <= pemMaxLabelLen && i+len(pemSuffix) <= limit; i++ {
+		if strings.HasPrefix(afterPrefix[i:], pemSuffix) {
+			return pemToken{
+				start: start,
+				end:   start + prefixLen + i + len(pemSuffix),
+				isEnd: isEnd,
+				label: afterPrefix[:i],
+			}, true
+		}
+		c := afterPrefix[i]
+		if (c < 'A' || c > 'Z') && c != ' ' {
+			return pemToken{}, false
 		}
 	}
-	for ; bi < len(begins); bi++ {
-		bLoc := begins[bi]
-		tokens = append(tokens, pemToken{start: bLoc[0], end: bLoc[1], isEnd: false, label: s[bLoc[2]:bLoc[3]]})
+	return pemToken{}, false
+}
+
+// scanPEMTokens scans s in a single O(N) forward pass for bounded
+// -----BEGIN ([A-Z ]{0,60})PRIVATE KEY----- and -----END ([A-Z ]{0,60})PRIVATE KEY-----
+// delimiters with zero regex NFA overhead or backtracking.
+func scanPEMTokens(s string) []pemToken {
+	if !strings.Contains(s, pemSuffix) {
+		return nil
 	}
-	for ; ei < len(ends); ei++ {
-		eLoc := ends[ei]
-		tokens = append(tokens, pemToken{start: eLoc[0], end: eLoc[1], isEnd: true, label: s[eLoc[2]:eLoc[3]]})
+	var tokens []pemToken
+	for pos := 0; pos < len(s); {
+		idx := strings.Index(s[pos:], "-----")
+		if idx < 0 {
+			break
+		}
+		at := pos + idx
+		if tok, ok := matchPEMAt(s, at); ok {
+			tokens = append(tokens, tok)
+			pos = tok.end
+			continue
+		}
+		pos = at + 1
 	}
 	return tokens
+}
+
+func containsPEMDelimiter(s string) bool {
+	return len(scanPEMTokens(s)) > 0
 }
 
 // applyPEMToken applies the unified bounded-stack PEM transitions shared by redactPEM,
