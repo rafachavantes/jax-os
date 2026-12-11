@@ -1,0 +1,394 @@
+package executions
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"regexp"
+	"strings"
+
+	"github.com/rafachavantes/jax-os/internal/core"
+)
+
+const (
+	outputRedactedLiteral      = "[REDACTED]"
+	outputWithheldAfterGapText = "[REDACTED: withheld after capture gap]"
+	outputOverflowOverlapBytes = 128
+	pemMaxNestingDepth         = 16
+)
+
+var (
+	sensitiveJSONKeyRe    = regexp.MustCompile(`(?i)^(?:api[_-]?key|token|password|passwd|secret|authorization|cookie|set[_-]?cookie|credentials?|private[_-]?key|access[_-]?key|client[_-]?secret|session(?:[_-]?id)?|sid|.+[_-](?:key|secret|token|password|passwd|credentials?)|[a-z0-9]+(?:apikey|token|password|passwd|secret|credential|credentials|privatekey|accesskey))$`)
+	pemBeginRe            = regexp.MustCompile(`-----BEGIN ([A-Z ]{0,60})PRIVATE KEY-----`)
+	pemEndRe              = regexp.MustCompile(`-----END ([A-Z ]{0,60})PRIVATE KEY-----`)
+	omissionMarkerRe      = regexp.MustCompile(`\[jaxflow: \d+ bytes omitted\]`)
+	damagedOmissionRe     = regexp.MustCompile(`(?:\[REDACTED\]\s+\d+ bytes omitted\]|\b\d+ bytes omitted\])`)
+	canonicalAssignTailRe = regexp.MustCompile(`(?i)(?:api[_-]?key|token|password|secret|authorization|cookie|session(?:id)?|sid|credential|[a-z][a-z0-9_-]*(?:api[_-]?key|token|password|secret|[_-](?:key|secret|credential)))\s*[:=]\s*(?:bearer\s*)?$`)
+)
+
+type pemState struct {
+	activeLabels          []string // bounded stack of open PEM labels (len > 0 == inside private key)
+	inPrivateKeyUncertain bool     // post-gap, overlapping/mismatched PEM, or stack depth overflow
+	depthOverflowed       bool     // true if activeLabels ever exceeded pemMaxNestingDepth (fail-closed until EOF)
+}
+
+func (s *pemState) inPrivateKey() bool {
+	return s.depthOverflowed || len(s.activeLabels) > 0
+}
+
+type pemToken struct {
+	start int
+	end   int
+	isEnd bool
+	label string
+}
+
+// scanPEMTokens runs pemBeginRe and pemEndRe once each and merges their sorted matches
+// in O(N) time with zero backtracking.
+func scanPEMTokens(s string) []pemToken {
+	begins := pemBeginRe.FindAllStringSubmatchIndex(s, -1)
+	ends := pemEndRe.FindAllStringSubmatchIndex(s, -1)
+	if len(begins) == 0 && len(ends) == 0 {
+		return nil
+	}
+	tokens := make([]pemToken, 0, len(begins)+len(ends))
+	bi, ei := 0, 0
+	for bi < len(begins) && ei < len(ends) {
+		bLoc, eLoc := begins[bi], ends[ei]
+		if bLoc[0] <= eLoc[0] {
+			tokens = append(tokens, pemToken{start: bLoc[0], end: bLoc[1], isEnd: false, label: s[bLoc[2]:bLoc[3]]})
+			bi++
+		} else {
+			tokens = append(tokens, pemToken{start: eLoc[0], end: eLoc[1], isEnd: true, label: s[eLoc[2]:eLoc[3]]})
+			ei++
+		}
+	}
+	for ; bi < len(begins); bi++ {
+		bLoc := begins[bi]
+		tokens = append(tokens, pemToken{start: bLoc[0], end: bLoc[1], isEnd: false, label: s[bLoc[2]:bLoc[3]]})
+	}
+	for ; ei < len(ends); ei++ {
+		eLoc := ends[ei]
+		tokens = append(tokens, pemToken{start: eLoc[0], end: eLoc[1], isEnd: true, label: s[eLoc[2]:eLoc[3]]})
+	}
+	return tokens
+}
+
+// applyPEMToken applies the unified bounded-stack PEM transitions shared by redactPEM,
+// redactInlinePEMInternal, and advancePEMOverflowChunk.
+func applyPEMToken(st *pemState, tok pemToken, allowClearUncertain bool) {
+	if st.depthOverflowed {
+		return
+	}
+	if !tok.isEnd {
+		if len(st.activeLabels) >= pemMaxNestingDepth {
+			st.depthOverflowed = true
+			st.inPrivateKeyUncertain = true
+			return
+		}
+		if len(st.activeLabels) > 0 {
+			st.inPrivateKeyUncertain = true
+		}
+		st.activeLabels = append(st.activeLabels, tok.label)
+		return
+	}
+	if len(st.activeLabels) > 0 {
+		if st.activeLabels[len(st.activeLabels)-1] == tok.label {
+			st.activeLabels = st.activeLabels[:len(st.activeLabels)-1]
+		} else {
+			st.inPrivateKeyUncertain = true
+		}
+		return
+	}
+	if allowClearUncertain && st.inPrivateKeyUncertain {
+		st.inPrivateKeyUncertain = false
+	}
+}
+
+func sha256Hex16(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
+
+// decodeJSONStrict decodes a single complete JSON object or array using json.Number so
+// oversized numbers (e.g. 1e400) never fail JSON decoding and bypass key-aware scrubbing.
+func decodeJSONStrict(raw string) (any, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return nil, false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var val any
+	if err := dec.Decode(&val); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	switch val.(type) {
+	case map[string]any, []any:
+		return val, true
+	default:
+		return nil, false
+	}
+}
+
+// redactJSONValue is strictly pure and stateless; it never reads or mutates pemState.
+func redactJSONValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if sensitiveJSONKeyRe.MatchString(k) {
+				out[k] = outputRedactedLiteral
+				continue
+			}
+			out[k] = redactJSONValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = redactJSONValue(item)
+		}
+		return out
+	case string:
+		return redactStatelessString(x)
+	default:
+		return v
+	}
+}
+
+func tryScrubJSONString(raw string) (string, bool) {
+	parsed, ok := decodeJSONStrict(raw)
+	if !ok {
+		return "", false
+	}
+	scrubbed := redactJSONValue(parsed)
+	b, err := json.Marshal(scrubbed)
+	if err != nil {
+		return outputRedactedLiteral, true
+	}
+	return string(b), true
+}
+
+// redactInlinePEMAndSecrets replaces complete inline PEM spans in a single O(N) pass using
+// the unified bounded label stack so nested/interleaved BEGIN/END spans never leak the
+// outer body, while leaving any unclosed, mismatched, or depth-overflowed trailing BEGIN
+// verbatim for stateful Layer 3 redactPEM without letting core.RedactSecrets strip BEGIN.
+func redactInlinePEMAndSecrets(s string) string {
+	tokens := scanPEMTokens(s)
+	if len(tokens) == 0 {
+		return core.RedactSecrets(s)
+	}
+	var b strings.Builder
+	var st pemState
+	pos := 0
+	spanStart := -1
+	for _, tok := range tokens {
+		if !st.inPrivateKey() {
+			if tok.isEnd {
+				continue
+			}
+			if tok.start > pos {
+				b.WriteString(core.RedactSecrets(s[pos:tok.start]))
+			}
+			spanStart = tok.start
+			applyPEMToken(&st, tok, false)
+			continue
+		}
+		applyPEMToken(&st, tok, false)
+		if !st.inPrivateKey() {
+			b.WriteString(outputRedactedLiteral)
+			pos = tok.end
+			spanStart = -1
+		}
+	}
+	if st.inPrivateKey() {
+		// Unclosed, mismatched, or depth-overflowed BEGIN: leave verbatim for Layer 3
+		// stateful redactPEM without letting core.RedactSecrets strip the BEGIN.
+		b.WriteString(s[spanStart:])
+	} else if pos < len(s) {
+		b.WriteString(core.RedactSecrets(s[pos:]))
+	}
+	return b.String()
+}
+
+func redactStatelessString(s string) string {
+	if s == "" {
+		return ""
+	}
+	if scrubbed, ok := tryScrubJSONString(s); ok {
+		s = scrubbed
+	}
+	return redactInlinePEMAndSecrets(s)
+}
+
+// redactTextStateless runs Layer 2 JSON-in-string scrubbing (full string or per-line JSON)
+// followed by core.RedactSecrets, without mutating pemState.
+func redactTextStateless(s string) string {
+	if s == "" {
+		return ""
+	}
+	if scrubbed, ok := tryScrubJSONString(s); ok {
+		return core.RedactSecrets(scrubbed)
+	}
+	if strings.ContainsAny(s, "{[") {
+		lines := strings.Split(s, "\n")
+		changed := false
+		for i, line := range lines {
+			if scrubbed, ok := tryScrubJSONString(line); ok {
+				lines[i] = scrubbed
+				changed = true
+			}
+		}
+		if changed {
+			s = strings.Join(lines, "\n")
+		}
+	}
+	return core.RedactSecrets(s)
+}
+
+// redactPEM applies the bounded-stack label-aware PEM and post-gap state machine
+// (Spec §3.4 Layer 3) in a single O(N) forward pass with zero backtracking.
+func redactPEM(s string, st *pemState) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	tokens := scanPEMTokens(s)
+	var out strings.Builder
+	hasCleanPrefix := false
+	pos := 0
+	idx := 0
+
+	for {
+		// Rule 2: inside an unclosed PEM private-key block (or depth-overflowed).
+		if st.inPrivateKey() {
+			for idx < len(tokens) && st.inPrivateKey() {
+				applyPEMToken(st, tokens[idx], false)
+				pos = tokens[idx].end
+				idx++
+			}
+			if st.inPrivateKey() {
+				out.WriteString(outputRedactedLiteral)
+				return out.String(), false
+			}
+			if strings.TrimSpace(s[pos:]) == "" {
+				out.WriteString(outputRedactedLiteral)
+				return out.String(), false
+			}
+			if !st.inPrivateKeyUncertain {
+				out.WriteString(outputRedactedLiteral)
+				continue
+			}
+			// Closed with inPrivateKeyUncertain == true and non-empty remainder: enter Rule 3.
+		}
+
+		// Rule 3: post-gap / ambiguous uncertainty (!st.inPrivateKey() && st.inPrivateKeyUncertain).
+		if st.inPrivateKeyUncertain {
+			if idx < len(tokens) && tokens[idx].isEnd {
+				// Very first remaining token is an unmatched leading END: clears uncertainty.
+				applyPEMToken(st, tokens[idx], true)
+				pos = tokens[idx].end
+				idx++
+				out.WriteString(outputRedactedLiteral)
+				if strings.TrimSpace(s[pos:]) == "" {
+					return out.String(), false
+				}
+				continue
+			}
+			// No unmatched leading END: withhold remainder, preserve uncertainty, and advance
+			// st through all remaining tokens with the unified bounded stack transitions.
+			for ; idx < len(tokens); idx++ {
+				applyPEMToken(st, tokens[idx], false)
+			}
+			if !hasCleanPrefix {
+				return outputWithheldAfterGapText, true
+			}
+			out.WriteString(outputWithheldAfterGapText)
+			return out.String(), false
+		}
+
+		// Rule 4: clean state (!st.inPrivateKey() && !st.inPrivateKeyUncertain).
+		for idx < len(tokens) && tokens[idx].isEnd {
+			idx++
+		}
+		if idx >= len(tokens) {
+			if pos < len(s) {
+				out.WriteString(s[pos:])
+			}
+			return out.String(), false
+		}
+		if tokens[idx].start > pos {
+			out.WriteString(s[pos:tokens[idx].start])
+			hasCleanPrefix = true
+		}
+		applyPEMToken(st, tokens[idx], false)
+		pos = tokens[idx].end
+		idx++
+	}
+}
+
+// advancePEMOverflowChunk scans buf in O(N) for PEM delimiters whose end > prevChunkEnd
+// so markers split across 64 KiB chunks are processed exactly once. It never clears
+// inPrivateKeyUncertain inside an overflow line (every >2 MiB line stays conservatively uncertain).
+func advancePEMOverflowChunk(buf string, prevChunkEnd int, st *pemState) {
+	for _, tok := range scanPEMTokens(buf) {
+		if tok.end <= prevChunkEnd {
+			continue
+		}
+		applyPEMToken(st, tok, false)
+	}
+}
+
+// endsWithOmissionMarker reports whether the trailing <= 128-byte tail of an overflow line
+// ends immediately (ignoring optional trailing '\r') with a jaxflow omission marker.
+func endsWithOmissionMarker(tail string, running bool) bool {
+	trimmed := strings.TrimRight(tail, "\r")
+	if locs := omissionMarkerRe.FindAllStringIndex(trimmed, -1); len(locs) > 0 && locs[len(locs)-1][1] == len(trimmed) {
+		return true
+	}
+	if !running {
+		if locs := damagedOmissionRe.FindAllStringIndex(trimmed, -1); len(locs) > 0 && locs[len(locs)-1][1] == len(trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
+// findOmissionMarker returns the earliest omission marker on line (when !running, earliest
+// of intact vs damaged, tie-breaking on the longer/intact match).
+func findOmissionMarker(line string, running bool) (start, end int, matched string, ok bool) {
+	intact := omissionMarkerRe.FindStringIndex(line)
+	var damaged []int
+	if !running {
+		damaged = damagedOmissionRe.FindStringIndex(line)
+	}
+	var chosen []int
+	switch {
+	case intact != nil && damaged != nil:
+		if intact[0] < damaged[0] || (intact[0] == damaged[0] && intact[1] >= damaged[1]) {
+			chosen = intact
+		} else {
+			chosen = damaged
+		}
+	case intact != nil:
+		chosen = intact
+	case damaged != nil:
+		chosen = damaged
+	default:
+		return 0, 0, "", false
+	}
+	return chosen[0], chosen[1], line[chosen[0]:chosen[1]], true
+}
+
+func endsWithCanonicalAssign(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	return canonicalAssignTailRe.MatchString(trimmed)
+}
