@@ -625,104 +625,102 @@ func enforceOutputWireCeiling(resp *RunOutputResponse) error {
 		return nil
 	}
 
-	// Stage 1: strip oldest-first body detail in O(log N) marshals.
+	// Stage 1: strip oldest-first body detail using exact O(N) per-event encoded deltas.
+	// Stripping a tiny body can increase encoded size (adding "detailOmitted":true),
+	// so the prefix size curve is not strictly monotonic; scanning all prefixes in O(N)
+	// finds the exact smallest oldest-first prefix that fits within the ceiling.
 	strippable := make([]int, 0, len(resp.Events))
+	deltas := make([]int, 0, len(resp.Events))
 	for i := range resp.Events {
 		ev := resp.Events[i]
-		if ev.Input != "" || ev.Output != "" || ev.Text != "" {
-			strippable = append(strippable, i)
+		if ev.Input == "" && ev.Output == "" && ev.Text == "" {
+			continue
 		}
+		origBytes, err := json.Marshal(ev)
+		if err != nil {
+			return errors.New("output-read-failed")
+		}
+		stripped := ev
+		stripEventDetail(&stripped)
+		strippedBytes, err := json.Marshal(stripped)
+		if err != nil {
+			return errors.New("output-read-failed")
+		}
+		strippable = append(strippable, i)
+		deltas = append(deltas, len(strippedBytes)-len(origBytes))
 	}
 	if len(strippable) > 0 {
-		stage1Probe := func(count int) (int, error) {
-			probe := *resp
-			probe.Events = append([]OutputEvent(nil), resp.Events...)
-			for j := 0; j < count; j++ {
-				stripEventDetail(&probe.Events[strippable[j]])
+		runningSize := size
+		bestPrefix := -1
+		for j, d := range deltas {
+			runningSize += d
+			if runningSize <= outputMaxResponseJSONBytes {
+				bestPrefix = j + 1
+				break
 			}
-			return encodedOutputSize(probe)
 		}
-		allStrippedSize, err := stage1Probe(len(strippable))
-		if err != nil {
-			return err
-		}
-		if allStrippedSize <= outputMaxResponseJSONBytes {
-			var probeErr error
-			idx := sort.Search(len(strippable), func(m int) bool {
-				if probeErr != nil {
-					return true
-				}
-				n, err := stage1Probe(m + 1)
-				if err != nil {
-					probeErr = err
-					return true
-				}
-				return n <= outputMaxResponseJSONBytes
-			})
-			if probeErr != nil {
-				return probeErr
-			}
-			count := idx + 1
-			if count > len(strippable) {
-				count = len(strippable)
-			}
-			for j := 0; j < count; j++ {
+		if bestPrefix > 0 {
+			for j := 0; j < bestPrefix; j++ {
 				stripEventDetail(&resp.Events[strippable[j]])
 			}
 			size, err = encodedOutputSize(*resp)
 			if err != nil {
 				return err
 			}
-			for j := count; size > outputMaxResponseJSONBytes && j < len(strippable); j++ {
-				stripEventDetail(&resp.Events[strippable[j]])
-				size, err = encodedOutputSize(*resp)
-				if err != nil {
-					return err
-				}
-			}
 			if size <= outputMaxResponseJSONBytes {
 				return nil
 			}
-		} else {
-			for _, idx := range strippable {
+		}
+		// No oldest-first prefix fit: strip every event whose detail reduces encoded size
+		// before falling through to Stage 2 eviction.
+		for j, idx := range strippable {
+			if deltas[j] < 0 {
 				stripEventDetail(&resp.Events[idx])
 			}
 		}
+		size, err = encodedOutputSize(*resp)
+		if err != nil {
+			return err
+		}
+		if size <= outputMaxResponseJSONBytes {
+			return nil
+		}
 	}
 
-	// Stage 2: evict oldest events in O(log N) marshals.
-	if len(resp.Events) == 0 {
-		return nil
-	}
-	origEvents := resp.Events
-	var probeErr error
-	evictCount := sort.Search(len(origEvents)+1, func(k int) bool {
-		if k == 0 {
-			return false
-		}
+	// Stage 2: evict oldest events in O(log N) marshals (strictly monotonic).
+	if len(resp.Events) > 0 {
+		origEvents := resp.Events
+		var probeErr error
+		evictCount := sort.Search(len(origEvents)+1, func(k int) bool {
+			if k == 0 {
+				return false
+			}
+			if probeErr != nil {
+				return true
+			}
+			probe := *resp
+			probe.Events = origEvents[k:]
+			probe.EventsTruncated = true
+			n, err := encodedOutputSize(probe)
+			if err != nil {
+				probeErr = err
+				return true
+			}
+			return n <= outputMaxResponseJSONBytes
+		})
 		if probeErr != nil {
-			return true
+			return probeErr
 		}
-		probe := *resp
-		probe.Events = origEvents[k:]
-		probe.EventsTruncated = true
-		n, err := encodedOutputSize(probe)
-		if err != nil {
-			probeErr = err
-			return true
+		if evictCount > len(origEvents) {
+			evictCount = len(origEvents)
 		}
-		return n <= outputMaxResponseJSONBytes
-	})
-	if probeErr != nil {
-		return probeErr
+		resp.Events = origEvents[evictCount:]
+		resp.EventsTruncated = true
 	}
-	if evictCount > len(origEvents) {
-		evictCount = len(origEvents)
-	}
-	resp.Events = origEvents[evictCount:]
-	resp.EventsTruncated = true
-	if _, err := encodedOutputSize(*resp); err != nil {
-		return err
+
+	finalSize, err := encodedOutputSize(*resp)
+	if err != nil || finalSize > outputMaxResponseJSONBytes {
+		return errors.New("output-read-failed")
 	}
 	return nil
 }

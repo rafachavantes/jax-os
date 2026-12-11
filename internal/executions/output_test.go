@@ -2113,3 +2113,224 @@ func TestRegressionF10WireCeilingBinarySearchMinimalPrefix(t *testing.T) {
 		t.Fatalf("stage 2 evicted too many events: k-1 size = %d <= %d", prevS2Size, outputMaxResponseJSONBytes)
 	}
 }
+
+func TestRegressionIncF1SensitiveJSONPreservesUnclosedPEMTransition(t *testing.T) {
+	t.Run("whole-response-structured-events", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		runID := "f1f1f1f1f1f1"
+		writeOutputManifest(t, repo, runID, "demo", "")
+		logContent := strings.Join([]string{
+			`{"type":"text","timestamp":1733840000000,"part":{"id":"p1","text":"{\"private_key\":\"-----BEGIN RSA PRIVATE KEY-----\\nbody1\"}"}}`,
+			`{"type":"text","timestamp":1733840000001,"part":{"id":"p2","text":"NEXT_EVENT_SECRET_BODY"}}`,
+		}, "\n") + "\n"
+		writeOutputChildLog(t, repo, runID, logContent)
+
+		deps := OutputDeps{
+			ReposRoot: root,
+			Now:       time.Now,
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return []db.CurrentExecutionState{getRunState(runID, "demo", "success", true)}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(core.OkEnvelope(resp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := string(b)
+		for _, forbidden := range []string{"body1", "NEXT_EVENT_SECRET_BODY", "BEGIN RSA"} {
+			if strings.Contains(wire, forbidden) {
+				t.Fatalf("forbidden substring %q leaked in serialized response: %s", forbidden, wire)
+			}
+		}
+		if len(resp.Events) != 2 {
+			t.Fatalf("events len = %d, want 2", len(resp.Events))
+		}
+		if resp.Events[1].Text != outputRedactedLiteral {
+			t.Fatalf("second event text = %q, want %q", resp.Events[1].Text, outputRedactedLiteral)
+		}
+	})
+
+	t.Run("non-runtime-json-and-normal-sensitive-value", func(t *testing.T) {
+		// Normal sensitive value without PEM opener stays plain "[REDACTED]".
+		plain, ok := tryScrubJSONStringWithMode(`{"private_key":"not-a-pem"}`, true)
+		if !ok || plain != `{"private_key":"[REDACTED]"}` {
+			t.Fatalf("plain sensitive value = (%q, %v)", plain, ok)
+		}
+
+		// Non-runtime JSON line with unclosed PEM inside sensitive key must keep PEM active on next line.
+		p := newOutputStreamParser(true)
+		feedParser(p,
+			`{"private_key":"-----BEGIN EC PRIVATE KEY-----\nraw-body-1"}`,
+			`RAW_NEXT_LINE_SECRET`,
+		)
+		js := parserEventsJSON(t, p)
+		for _, forbidden := range []string{"raw-body-1", "RAW_NEXT_LINE_SECRET", "BEGIN EC"} {
+			if strings.Contains(js, forbidden) {
+				t.Fatalf("non-runtime JSON PEM leak %q: %s", forbidden, js)
+			}
+		}
+	})
+}
+
+func TestRegressionIncF2DamagedOmissionRedactsCountUnderSensitiveState(t *testing.T) {
+	t.Run("multiline-pending-assign", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		runID := "f2f2f2f2f2f2"
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "api_key=\n[REDACTED] 9988776655 bytes omitted]\n")
+
+		deps := OutputDeps{
+			ReposRoot:    root,
+			Now:          time.Now,
+			Tmux:         func(context.Context) (string, error) { return "", nil },
+			Proc:         fakeProc{},
+			LauncherPath: writeOutputLauncher(t, root),
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return []db.CurrentExecutionState{getRunState(runID, "demo", "open", false)}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(core.OkEnvelope(resp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := string(b)
+		if strings.Contains(wire, "9988776655") {
+			t.Fatalf("damaged omission count leaked under sensitive state: %s", wire)
+		}
+		if !resp.JaxflowOmitted {
+			t.Fatal("JaxflowOmitted = false, want true")
+		}
+	})
+
+	t.Run("same-line-assign-damaged-redacted-prefix", func(t *testing.T) {
+		p := newOutputStreamParser(false)
+		feedParser(p, "api_key=[REDACTED] 9988776655 bytes omitted]")
+		js := parserEventsJSON(t, p)
+		if strings.Contains(js, "9988776655") {
+			t.Fatalf("same-line damaged omission count leaked: %s", js)
+		}
+		if !p.jaxflowOmitted {
+			t.Fatal("jaxflowOmitted = false, want true")
+		}
+	})
+}
+
+func TestRegressionIncF3CodexFileChangeScrubsJSONPathIndividually(t *testing.T) {
+	p := newOutputStreamParser(true)
+	feedParser(p, `{"type":"item.completed","item":{"id":"fc-json","type":"file_change","status":"completed","changes":[{"kind":"update","path":"{\"api_key\":\"secret-in-path\"}"}]}}`)
+	events := p.events()
+	if len(events) != 1 || events[0].Tool != "file_change" {
+		t.Fatalf("events = %+v", events)
+	}
+	js := parserEventsJSON(t, p)
+	for _, field := range []string{events[0].Input, events[0].Title, js} {
+		if strings.Contains(field, "secret-in-path") {
+			t.Fatalf("secret-in-path leaked: input=%q title=%q json=%s", events[0].Input, events[0].Title, js)
+		}
+	}
+	if !strings.HasPrefix(events[0].Input, "update ") || !strings.Contains(events[0].Input, outputRedactedLiteral) {
+		t.Fatalf("unexpected scrubbed file_change input = %q", events[0].Input)
+	}
+}
+
+func TestRegressionIncF4JsonInt64RejectsOverflowingIntegerForm(t *testing.T) {
+	if v, ok := jsonInt64(json.Number("-9223372036854775809")); ok {
+		t.Fatalf("overflowing integer json.Number -2^63-1 must be rejected, got %d", v)
+	}
+	if v, ok := jsonInt64(json.Number("-9223372036854775808")); !ok || v != math.MinInt64 {
+		t.Fatalf("MinInt64 json.Number = (%d, %v), want (%d, true)", v, ok, int64(math.MinInt64))
+	}
+	if v, ok := jsonInt64(json.Number("1733840000000.0")); !ok || v != 1733840000000 {
+		t.Fatalf("float-form integer json.Number = (%d, %v), want (1733840000000, true)", v, ok)
+	}
+}
+
+func TestRegressionIncF5WireCeilingStage1NonMonotonicTinyBody(t *testing.T) {
+	// Event 0 has a 1-byte Text whose stripping INCREASES encoded size (+detailOmitted:true).
+	// Followed by large events, plus trailing 1-byte events whose stripping would push
+	// all-stripped size back over 1 MiB if the whole slice were stripped.
+	origEvents := make([]OutputEvent, 0, 500)
+	origEvents = append(origEvents, OutputEvent{
+		ID:   "tiny-0",
+		Kind: "raw",
+		Text: "a",
+	})
+	for i := 1; i <= 400; i++ {
+		origEvents = append(origEvents, OutputEvent{
+			ID:   "big-" + strconv.Itoa(i),
+			Kind: "raw",
+			Text: strings.Repeat("\x00", 500), // ~3000 bytes encoded
+		})
+	}
+	resp := RunOutputResponse{Events: append([]OutputEvent(nil), origEvents...)}
+	if err := enforceOutputWireCeiling(&resp); err != nil {
+		t.Fatal(err)
+	}
+	size, err := encodedOutputSize(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size > outputMaxResponseJSONBytes {
+		t.Fatalf("wire size = %d > %d", size, outputMaxResponseJSONBytes)
+	}
+	if resp.EventsTruncated || len(resp.Events) != len(origEvents) {
+		t.Fatalf("stage 1 should not evict events: truncated=%v len=%d", resp.EventsTruncated, len(resp.Events))
+	}
+	stripped := 0
+	for i, ev := range resp.Events {
+		if ev.DetailOmitted {
+			if i != stripped {
+				t.Fatalf("stripped events not a contiguous oldest-first prefix at index %d", i)
+			}
+			stripped++
+		}
+	}
+	if stripped <= 1 || stripped >= len(origEvents) {
+		t.Fatalf("unexpected stripped prefix len = %d", stripped)
+	}
+	// Verify minimal prefix: restoring event stripped-1 must push size back over 1 MiB.
+	checkResp := resp
+	checkResp.Events = append([]OutputEvent(nil), resp.Events...)
+	checkResp.Events[stripped-1] = origEvents[stripped-1]
+	prevSize, err := encodedOutputSize(checkResp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prevSize <= outputMaxResponseJSONBytes {
+		t.Fatalf("over-stripped newer event: prefix k-1 size = %d <= %d", prevSize, outputMaxResponseJSONBytes)
+	}
+}
+
+func TestRegressionIncF6WireCeilingMetadataOverflowFailsClosed(t *testing.T) {
+	t.Run("empty-events-oversized-metadata", func(t *testing.T) {
+		resp := RunOutputResponse{
+			Warnings: []string{strings.Repeat("w", outputMaxResponseJSONBytes+1024)},
+			Events:   []OutputEvent{},
+		}
+		err := enforceOutputWireCeiling(&resp)
+		if err == nil || err.Error() != "output-read-failed" {
+			t.Fatalf("err = %v, want output-read-failed", err)
+		}
+	})
+
+	t.Run("all-events-evicted-still-oversized", func(t *testing.T) {
+		resp := RunOutputResponse{
+			Warnings: []string{strings.Repeat("w", outputMaxResponseJSONBytes+1024)},
+			Events: []OutputEvent{
+				{ID: "e1", Kind: "raw", Text: "short"},
+			},
+		}
+		err := enforceOutputWireCeiling(&resp)
+		if err == nil || err.Error() != "output-read-failed" {
+			t.Fatalf("err = %v, want output-read-failed", err)
+		}
+	})
+}

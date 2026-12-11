@@ -89,8 +89,12 @@ func jsonInt64(v any) (int64, bool) {
 	case nil:
 		return 0, false
 	case json.Number:
-		if i, err := x.Int64(); err == nil {
+		numStr := x.String()
+		if i, err := strconv.ParseInt(numStr, 10, 64); err == nil {
 			return i, true
+		}
+		if !strings.ContainsAny(numStr, ".eE") {
+			return 0, false
 		}
 		f, err := x.Float64()
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < minInt64Float || f >= maxInt64Float {
@@ -413,7 +417,7 @@ func (p *outputStreamParser) processLine(line string, lineOffset int64, lineInde
 }
 
 func (p *outputStreamParser) processNonRuntimeJSON(decoded any, lineOffset int64, lineIndex int64, emit bool) {
-	scrubbed := redactJSONValue(decoded)
+	scrubbed := redactJSONValueWithMode(decoded, true)
 	b, err := json.Marshal(scrubbed)
 	if err != nil {
 		b = []byte(outputRedactedLiteral)
@@ -436,13 +440,12 @@ func (p *outputStreamParser) processPlainLine(line string, lineOffset int64, lin
 		if consumed > 0 && strings.TrimSpace(prefix) != "" {
 			_, _ = redactPEM(prefix, &p.pem)
 		}
-		wasSensitiveContext := p.pendingAssign || p.pem.inPrivateKey() || p.pem.inPrivateKeyUncertain
+		wasSensitiveContext := p.pendingAssign || p.pem.inPrivateKey() || p.pem.inPrivateKeyUncertain || endsWithCanonicalAssign(prefix)
 		p.jaxflowOmitted = true
 		p.pem.inPrivateKeyUncertain = true
 		p.pendingAssign = false
 		if emit {
-			if wasSensitiveContext &&
-				!strings.HasPrefix(marker, "[jaxflow:") && !strings.HasPrefix(marker, outputRedactedLiteral) {
+			if wasSensitiveContext && !strings.HasPrefix(marker, "[jaxflow:") {
 				marker = outputRedactedLiteral + " bytes omitted]"
 			}
 			text := marker
@@ -554,7 +557,7 @@ func scrubFieldValue(p *outputStreamParser, s string, pemActive *bool) string {
 	if s == "" {
 		return ""
 	}
-	out := scrubEmbeddedJSONOnly(s)
+	out := scrubEmbeddedJSONOnlyWithMode(s, true)
 	out, withheld := redactPEM(out, &p.pem)
 	if !withheld {
 		out = core.RedactSecrets(out)
@@ -636,7 +639,7 @@ func statelessValueString(v any) string {
 		}
 		return "false"
 	default:
-		b, err := json.Marshal(redactJSONValue(x))
+		b, err := json.Marshal(redactJSONValueWithMode(x, true))
 		if err != nil {
 			return outputRedactedLiteral
 		}
@@ -648,7 +651,7 @@ func formatToolInput(tool string, input any) string {
 	if input == nil {
 		return ""
 	}
-	scrubbed := redactJSONValue(input)
+	scrubbed := redactJSONValueWithMode(input, true)
 	m, isMap := scrubbed.(map[string]any)
 	if !isMap {
 		b, err := json.Marshal(scrubbed)
@@ -1171,6 +1174,8 @@ func formatCodexFileChanges(v any) string {
 		}
 		kind, _ := m["kind"].(string)
 		path, _ := m["path"].(string)
+		kind = redactStatelessStringWithMode(kind, true)
+		path = redactStatelessStringWithMode(path, true)
 		switch {
 		case kind != "" && path != "":
 			lines = append(lines, kind+" "+path)

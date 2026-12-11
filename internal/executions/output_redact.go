@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/core"
@@ -172,36 +173,141 @@ func decodeJSONStrict(raw string) (any, bool) {
 
 // redactJSONValue is strictly pure and stateless; it never reads or mutates pemState.
 func redactJSONValue(v any) any {
+	return redactJSONValueWithMode(v, false)
+}
+
+func redactJSONValueWithMode(v any, preserveUnclosedPEM bool) any {
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
 			if sensitiveJSONKeyRe.MatchString(k) {
-				out[k] = outputRedactedLiteral
+				if preserveUnclosedPEM {
+					out[k] = redactedSensitiveValueWithPEM(val)
+				} else {
+					out[k] = outputRedactedLiteral
+				}
 				continue
 			}
-			out[k] = redactJSONValue(val)
+			out[k] = redactJSONValueWithMode(val, preserveUnclosedPEM)
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = redactJSONValue(item)
+			out[i] = redactJSONValueWithMode(item, preserveUnclosedPEM)
 		}
 		return out
 	case string:
-		return redactStatelessString(x)
+		return redactStatelessStringWithMode(x, preserveUnclosedPEM)
 	default:
 		return v
 	}
 }
 
-func tryScrubJSONString(raw string) (string, bool) {
+func redactedSensitiveValueWithPEM(val any) string {
+	var st pemState
+	collectPEMStateFromValue(val, &st)
+	if !st.inPrivateKey() && !st.inPrivateKeyUncertain {
+		return outputRedactedLiteral
+	}
+	return outputRedactedLiteral + syntheticPEMMarkers(st)
+}
+
+func collectPEMStateFromValue(v any, st *pemState) {
+	if st.depthOverflowed {
+		return
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			collectPEMStateFromValue(x[k], st)
+			if st.depthOverflowed {
+				return
+			}
+		}
+	case []any:
+		for _, item := range x {
+			collectPEMStateFromValue(item, st)
+			if st.depthOverflowed {
+				return
+			}
+		}
+	case string:
+		if decoded, ok := decodeJSONStrict(x); ok {
+			collectPEMStateFromValue(decoded, st)
+			return
+		}
+		if strings.Contains(x, "\n") && strings.ContainsAny(x, "{[") {
+			for _, line := range strings.Split(x, "\n") {
+				if decoded, ok := decodeJSONStrict(line); ok {
+					collectPEMStateFromValue(decoded, st)
+				} else {
+					for _, tok := range scanPEMTokens(line) {
+						applyPEMToken(st, tok, false)
+					}
+				}
+				if st.depthOverflowed {
+					return
+				}
+			}
+			return
+		}
+		for _, tok := range scanPEMTokens(x) {
+			applyPEMToken(st, tok, false)
+		}
+	}
+}
+
+func syntheticPEMMarkers(st pemState) string {
+	var b strings.Builder
+	if st.depthOverflowed {
+		for i := 0; i <= pemMaxNestingDepth; i++ {
+			b.WriteString(pemBeginPrefix)
+			b.WriteString(pemSuffix)
+		}
+		return b.String()
+	}
+	if len(st.activeLabels) > 0 {
+		for _, label := range st.activeLabels {
+			b.WriteString(pemBeginPrefix)
+			b.WriteString(label)
+			b.WriteString(pemSuffix)
+		}
+		if st.inPrivateKeyUncertain && len(st.activeLabels) == 1 {
+			mismatch := "X "
+			if st.activeLabels[0] == mismatch {
+				mismatch = "Y "
+			}
+			b.WriteString(pemEndPrefix)
+			b.WriteString(mismatch)
+			b.WriteString(pemSuffix)
+		}
+		return b.String()
+	}
+	if st.inPrivateKeyUncertain {
+		b.WriteString(pemBeginPrefix)
+		b.WriteString(pemSuffix)
+		b.WriteString(pemEndPrefix)
+		b.WriteString("X ")
+		b.WriteString(pemSuffix)
+		b.WriteString(pemEndPrefix)
+		b.WriteString(pemSuffix)
+	}
+	return b.String()
+}
+
+func tryScrubJSONStringWithMode(raw string, preserveUnclosedPEM bool) (string, bool) {
 	parsed, ok := decodeJSONStrict(raw)
 	if !ok {
 		return "", false
 	}
-	scrubbed := redactJSONValue(parsed)
+	scrubbed := redactJSONValueWithMode(parsed, preserveUnclosedPEM)
 	b, err := json.Marshal(scrubbed)
 	if err != nil {
 		return outputRedactedLiteral, true
@@ -252,10 +358,14 @@ func redactInlinePEMAndSecrets(s string) string {
 }
 
 func redactStatelessString(s string) string {
+	return redactStatelessStringWithMode(s, false)
+}
+
+func redactStatelessStringWithMode(s string, preserveUnclosedPEM bool) string {
 	if s == "" {
 		return ""
 	}
-	if scrubbed, ok := tryScrubJSONString(s); ok {
+	if scrubbed, ok := tryScrubJSONStringWithMode(s, preserveUnclosedPEM); ok {
 		s = scrubbed
 	}
 	return redactInlinePEMAndSecrets(s)
@@ -264,17 +374,21 @@ func redactStatelessString(s string) string {
 // scrubEmbeddedJSONOnly runs Layer 2 JSON-in-string normalization (full string or per-line
 // JSON objects/arrays) without stripping unclosed PEMs or mutating pemState.
 func scrubEmbeddedJSONOnly(s string) string {
+	return scrubEmbeddedJSONOnlyWithMode(s, false)
+}
+
+func scrubEmbeddedJSONOnlyWithMode(s string, preserveUnclosedPEM bool) string {
 	if s == "" {
 		return ""
 	}
-	if scrubbed, ok := tryScrubJSONString(s); ok {
+	if scrubbed, ok := tryScrubJSONStringWithMode(s, preserveUnclosedPEM); ok {
 		return scrubbed
 	}
 	if strings.ContainsAny(s, "{[") {
 		lines := strings.Split(s, "\n")
 		changed := false
 		for i, line := range lines {
-			if scrubbed, ok := tryScrubJSONString(line); ok {
+			if scrubbed, ok := tryScrubJSONStringWithMode(line, preserveUnclosedPEM); ok {
 				lines[i] = scrubbed
 				changed = true
 			}
@@ -438,7 +552,7 @@ func findOmissionMarker(line string, running bool) (start, end int, matched stri
 		return 0, 0, "", false
 	}
 	matched = line[chosen[0]:chosen[1]]
-	if isDamaged && !strings.HasPrefix(matched, outputRedactedLiteral) && endsWithCanonicalAssign(line[:chosen[0]]) {
+	if isDamaged && endsWithCanonicalAssign(line[:chosen[0]]) {
 		matched = outputRedactedLiteral + " bytes omitted]"
 	}
 	return chosen[0], chosen[1], matched, true
