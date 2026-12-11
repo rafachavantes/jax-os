@@ -525,7 +525,6 @@ func GetRunOutput(ctx context.Context, q OutputQuery, deps OutputDeps) (RunOutpu
 				rechecked, recheckErr := getRunStates(ctx, selectors)
 				if recheckErr == nil && len(rechecked) == 1 && rechecked[0].Row != nil && rechecked[0].Row.Terminal {
 					state = rechecked[0]
-					hasRow = true
 					row := state.Row
 					outcome = row.Outcome
 					terminal = true
