@@ -278,8 +278,8 @@ func (p *outputStreamParser) events() []OutputEvent {
 func (p *outputStreamParser) appendEvent(ev OutputEvent) int64 {
 	p.nextSeq++
 	seq := p.nextSeq
-	cap := len(p.ring)
-	if p.ringCount == cap {
+	capacity := len(p.ring)
+	if p.ringCount == capacity {
 		old := p.ring[p.ringHead]
 		if old.seq != 0 {
 			p.eventsTruncated = true
@@ -291,10 +291,10 @@ func (p *outputStreamParser) appendEvent(ev OutputEvent) int64 {
 		}
 		p.ring[p.ringHead] = ringSlot{seq: seq, ev: ev}
 		p.ringIndex[seq] = p.ringHead
-		p.ringHead = (p.ringHead + 1) % cap
+		p.ringHead = (p.ringHead + 1) % capacity
 		return seq
 	}
-	idx := (p.ringHead + p.ringCount) % cap
+	idx := (p.ringHead + p.ringCount) % capacity
 	p.ring[idx] = ringSlot{seq: seq, ev: ev}
 	p.ringIndex[seq] = idx
 	p.ringCount++
