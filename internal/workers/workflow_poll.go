@@ -40,6 +40,7 @@ type WorkflowPollOptions struct {
 	Logger        *slog.Logger
 	JevURL        string
 	ClassifierURL string
+	AgyEndpoints  *workflow.AgyEndpointRegistry
 }
 
 type workflowPoll struct {

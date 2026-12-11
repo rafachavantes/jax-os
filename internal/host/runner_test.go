@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -93,4 +94,92 @@ func TestExecRunnerDefaultEnvAndLocaleCOnly(t *testing.T) {
 	if gotC["JAXOS_INHERIT_ONLY"] != "present" {
 		t.Fatalf("LocaleC only dropped inherited var: %q", gotC["JAXOS_INHERIT_ONLY"])
 	}
+}
+
+func TestExecRunnerReplaceEnvExcludesParentVars(t *testing.T) {
+	envBin, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatalf("LookPath(env): %v", err)
+	}
+	for _, kv := range [][2]string{
+		{"HTTP_PROXY", "http://198.51.100.1:8080"},
+		{"HTTPS_PROXY", "http://198.51.100.1:8080"},
+		{"ALL_PROXY", "socks5://198.51.100.1:1080"},
+		{"NO_PROXY", "example.com"},
+		{"http_proxy", "http://198.51.100.1:8080"},
+		{"https_proxy", "http://198.51.100.1:8080"},
+		{"all_proxy", "socks5://198.51.100.1:1080"},
+		{"no_proxy", "example.com"},
+		{"ANTIGRAVITY_CSRF_TOKEN", "leaked-parent-token"},
+		{"ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999"},
+		{"ANTIGRAVITY_AGENT", "1"},
+		{"JAXOS_PARENT_ONLY", "must-not-leak"},
+	} {
+		t.Setenv(kv[0], kv[1])
+	}
+
+	runner := ExecRunner{}
+
+	t.Run("explicit minimal env", func(t *testing.T) {
+		res, err := runner.Run(context.Background(), Command{
+			Name:       envBin,
+			Timeout:    5 * time.Second,
+			MaxBytes:   64 << 10,
+			ReplaceEnv: true,
+			Env:        []string{"ONLY_THIS=1", "HOME=/tmp/h"},
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v (stderr=%q)", err, res.Stderr)
+		}
+		got := parseEnvOutput(t, res.Stdout)
+		if got["ONLY_THIS"] != "1" || got["HOME"] != "/tmp/h" {
+			t.Fatalf("unexpected explicit env: %v", got)
+		}
+		for _, forbidden := range []string{
+			"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+			"http_proxy", "https_proxy", "all_proxy", "no_proxy",
+			"ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_AGENT",
+			"JAXOS_PARENT_ONLY", "LC_ALL", "LANG",
+		} {
+			if _, found := got[forbidden]; found {
+				t.Fatalf("forbidden parent var %s leaked into child env: %v", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("nil Env and LocaleC false yields zero parent vars", func(t *testing.T) {
+		res, err := runner.Run(context.Background(), Command{
+			Name:       envBin,
+			Timeout:    5 * time.Second,
+			MaxBytes:   64 << 10,
+			ReplaceEnv: true,
+			LocaleC:    false,
+			Env:        nil,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v (stderr=%q)", err, res.Stderr)
+		}
+		got := parseEnvOutput(t, res.Stdout)
+		if len(got) != 0 {
+			t.Fatalf("expected empty child env when ReplaceEnv=true and Env=nil, got %v", got)
+		}
+	})
+
+	t.Run("LocaleC true adds only LC_ALL and LANG", func(t *testing.T) {
+		res, err := runner.Run(context.Background(), Command{
+			Name:       envBin,
+			Timeout:    5 * time.Second,
+			MaxBytes:   64 << 10,
+			ReplaceEnv: true,
+			LocaleC:    true,
+			Env:        nil,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v (stderr=%q)", err, res.Stderr)
+		}
+		got := parseEnvOutput(t, res.Stdout)
+		if len(got) != 2 || got["LC_ALL"] != "C" || got["LANG"] != "C" {
+			t.Fatalf("got = %v, want only LC_ALL=C and LANG=C", got)
+		}
+	})
 }

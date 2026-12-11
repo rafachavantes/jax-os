@@ -8,10 +8,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/rafachavantes/jax-os/internal/db"
+	"github.com/rafachavantes/jax-os/internal/workers"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 func fakeLookup(values map[string]string) func(string) (string, bool) {
@@ -418,5 +424,333 @@ func TestServeWithWebDirServesSPAAndAPI(t *testing.T) {
 
 	if body := getEnvelope(t, base+"/api/health"); body["ok"] != true {
 		t.Fatalf("health = %v", body)
+	}
+}
+
+func shortServeHome(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "jx-srv-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestServeGracefulDegradationOnSocketBindFailure(t *testing.T) {
+	t.Run("regular file at socket path", func(t *testing.T) {
+		root := t.TempDir()
+		isolateCliEnv(t, root)
+		home := shortServeHome(t)
+		if err := os.WriteFile(filepath.Join(home, workflow.AgySocketName), []byte("not-a-socket"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		addr, cancel, errCh := startServeWithArgs(t, home, filepath.Join(root, "home"), "--workers", "--workers-immediate")
+		defer stopServe(t, cancel, errCh)
+		if body := getEnvelope(t, "http://"+addr.String()+"/api/health"); body["ok"] != true {
+			t.Fatalf("health = %v", body)
+		}
+	})
+
+	t.Run("sun_path >= 108 bytes", func(t *testing.T) {
+		root := t.TempDir()
+		isolateCliEnv(t, root)
+		longHome := filepath.Join(root, strings.Repeat("a", 95), "jaxos")
+		addr, cancel, errCh := startServeWithArgs(t, longHome, filepath.Join(root, "home"))
+		defer stopServe(t, cancel, errCh)
+		if body := getEnvelope(t, "http://"+addr.String()+"/api/health"); body["ok"] != true {
+			t.Fatalf("health = %v", body)
+		}
+	})
+}
+
+func TestServeLiveListenerConflictAndStartupLockContention(t *testing.T) {
+	t.Run("two instances sharing home keep first owner active while second degrades", func(t *testing.T) {
+		root := t.TempDir()
+		isolateCliEnv(t, root)
+		userHome := filepath.Join(root, "home")
+		home := shortServeHome(t)
+
+		addr1, cancel1, errCh1 := startServe(t, home, userHome)
+		defer stopServe(t, cancel1, errCh1)
+
+		addr2, cancel2, errCh2 := startServe(t, home, userHome)
+		defer stopServe(t, cancel2, errCh2)
+
+		if body := getEnvelope(t, "http://"+addr1.String()+"/api/health"); body["ok"] != true {
+			t.Fatalf("instance 1 health = %v", body)
+		}
+		if body := getEnvelope(t, "http://"+addr2.String()+"/api/health"); body["ok"] != true {
+			t.Fatalf("instance 2 health = %v", body)
+		}
+		// Existing live socket owner (instance 1) still responds to detached worker dials.
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		if err := workflow.RegisterAgyEndpoint(context.Background(), filepath.Join(home, workflow.AgySocketName), "11111111-1111-4111-8111-111111111111", ln.Addr().String(), "tok-live"); err != nil {
+			t.Fatalf("first live socket owner failed after second instance booted: %v", err)
+		}
+	})
+
+	t.Run("startup lock contention with live listener degrades second instance without blocking detached workers", func(t *testing.T) {
+		root := t.TempDir()
+		isolateCliEnv(t, root)
+		userHome := filepath.Join(root, "home")
+		home := shortServeHome(t)
+
+		reg := workflow.NewAgyEndpointRegistry(workflow.AgyEndpointRegistryOptions{})
+		liveSock, err := workflow.StartAgySocketServer(home, reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = liveSock.Close(context.Background()) }()
+
+		lockFD, err := unix.Open(filepath.Join(home, workflow.AgyLockName), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			_ = unix.Close(lockFD)
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = unix.Flock(lockFD, unix.LOCK_UN)
+			_ = unix.Close(lockFD)
+		}()
+
+		addr, cancel, errCh := startServe(t, home, userHome)
+		defer stopServe(t, cancel, errCh)
+		if body := getEnvelope(t, "http://"+addr.String()+"/api/health"); body["ok"] != true {
+			t.Fatalf("degraded instance health = %v", body)
+		}
+
+		// Detached worker dialing the existing live listener still succeeds despite lock contention.
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		if err := workflow.RegisterAgyEndpoint(context.Background(), liveSock.SockPath(), "11111111-1111-4111-8111-111111111111", ln.Addr().String(), "tok-contended"); err != nil {
+			t.Fatalf("live listener rejected worker under lock contention: %v", err)
+		}
+	})
+
+	t.Run("startup lock contention with no live listener degrades gracefully and falls back to .line", func(t *testing.T) {
+		const convID = "11111111-1111-4111-8111-111111111111"
+		const runID = "eeeeeeeeeeee"
+
+		root := t.TempDir()
+		isolateCliEnv(t, root)
+		userHome := filepath.Join(root, "home")
+		home := shortServeHome(t)
+		reposRoot := filepath.Join(root, "repos")
+		repo := filepath.Join(reposRoot, "demo")
+		if err := os.MkdirAll(repo, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		settingsRaw, err := json.Marshal(map[string]any{"reposRoot": reposRoot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "settings.json"), settingsRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Pre-seed one stale agy run-started event so workflow_poll reaps it on startup.
+		handle, err := db.OpenHome(context.Background(), home, userHome, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		payloadRaw, err := json.Marshal(map[string]any{
+			"repo":           repo,
+			"phase":          "p1",
+			"kind":           "spec",
+			"caller":         "agy",
+			"caller_session": convID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		staleTS := time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339Nano)
+		if err := handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
+			_, err := tx.ExecContext(context.Background(),
+				`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery)
+				 VALUES (?, ?, 'demo', 'reviewer', 'run-started', 'deterministic', 'wrapper', ?, 'local')`,
+				staleTS, runID, string(payloadRaw))
+			return err
+		}); err != nil {
+			_ = handle.Close()
+			t.Fatal(err)
+		}
+		if err := handle.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold agy-callback.lock externally with NO live Unix socket listener present.
+		lockFD, err := unix.Open(filepath.Join(home, workflow.AgyLockName), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			_ = unix.Close(lockFD)
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = unix.Flock(lockFD, unix.LOCK_UN)
+			_ = unix.Close(lockFD)
+		}()
+
+		bootStart := time.Now()
+		addr, cancel, errCh := startServeWithArgs(t, home, userHome, "--workers", "--workers-immediate")
+		defer stopServe(t, cancel, errCh)
+		if elapsed := time.Since(bootStart); elapsed > workflow.AgySocketStartupLockTimeout+5*time.Second {
+			t.Fatalf("degraded startup took %v, expected bounded exit near %v", elapsed, workflow.AgySocketStartupLockTimeout)
+		}
+
+		resp, err := http.Get("http://" + addr.String() + "/api/health")
+		if err != nil {
+			t.Fatalf("GET /api/health: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("/api/health status = %d, want 200", resp.StatusCode)
+		}
+		if body := getEnvelope(t, "http://"+addr.String()+"/api/health"); body["ok"] != true {
+			t.Fatalf("degraded instance health = %v", body)
+		}
+		if _, err := os.Lstat(filepath.Join(home, workflow.AgySocketName)); !os.IsNotExist(err) {
+			t.Fatalf("socket must not exist when startup lock held with no live listener: %v", err)
+		}
+		if delivered, err := workflow.DeliverAgyCallback(context.Background(), filepath.Join(home, workflow.AgySocketName), convID, runID, "[JAXFLOW] test"); err == nil || delivered {
+			t.Fatalf("expected direct socket delivery to fail with no listener, got delivered=%v err=%v", delivered, err)
+		}
+
+		// Reaper falls back to writing the .line callback file for the stale agy run.
+		linePath := filepath.Join(home, "callbacks", convID, runID+".line")
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if raw, err := os.ReadFile(linePath); err == nil && strings.Contains(string(raw), "[JAXFLOW] spec "+runID+" finished") {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		raw, err := os.ReadFile(linePath)
+		t.Fatalf("expected fallback .line at %s, got content=%q err=%v", linePath, raw, err)
+	})
+}
+
+func TestServeConcurrentShutdownDrainsDashboardHTTPRequestUnderContention(t *testing.T) {
+	root := t.TempDir()
+	isolateCliEnv(t, root)
+	userHome := filepath.Join(root, "home")
+	home := shortServeHome(t)
+
+	reqEntered := make(chan struct{})
+	releaseReq := make(chan struct{})
+	releaseWorker := make(chan struct{})
+	defer close(releaseWorker)
+
+	var workerStarted atomic.Bool
+	hooks := serveHooks{
+		shutdownTimeout: 600 * time.Millisecond,
+		wrapHandler: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/health" && r.URL.Query().Get("hold") == "1" {
+					close(reqEntered)
+					<-releaseReq
+				}
+				next.ServeHTTP(w, r)
+			})
+		},
+		extraWorkers: []workers.WorkerSpec{
+			{
+				Name: "stalled-test-worker", Interval: time.Hour, InitialDelay: 0,
+				Run: func(ctx context.Context) error {
+					workerStarted.Store(true)
+					<-releaseWorker
+					return nil
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	addrs := make(chan net.Addr, 1)
+	errCh := make(chan error, 1)
+	// Omit --workers so only extraWorkers runs (avoids racing real DB workers against defer handle.Close at shutdownTimeout).
+	cfg, err := parseServeConfig([]string{"--home", home, "--port", "0", "--workers-immediate"}, fakeLookup(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		errCh <- runServeWithHooks(ctx, cfg, fakeLookup(map[string]string{"PATH": ""}), userHome, func(addr net.Addr) { addrs <- addr }, hooks)
+	}()
+
+	var addr net.Addr
+	select {
+	case addr = <-addrs:
+	case err := <-errCh:
+		t.Fatalf("serve failed before ready: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for serve ready")
+	}
+
+	// Hold agy-callback.lock externally so agySock.Close contends for the full shutdownTimeout.
+	lockFD, err := unix.Open(filepath.Join(home, workflow.AgyLockName), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = unix.Close(lockFD)
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = unix.Flock(lockFD, unix.LOCK_UN)
+		_ = unix.Close(lockFD)
+	}()
+
+	// Wait briefly for stalled worker to enter Run.
+	deadline := time.Now().Add(2 * time.Second)
+	for !workerStarted.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Launch in-flight dashboard HTTP request.
+	reqDone := make(chan int, 1)
+	go func() {
+		resp, err := http.Get("http://" + addr.String() + "/api/health?hold=1")
+		if err != nil {
+			reqDone <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		reqDone <- resp.StatusCode
+	}()
+	<-reqEntered
+
+	// Cancel serve context while both lock contention AND stalled worker are active.
+	stopStart := time.Now()
+	cancel()
+	time.Sleep(100 * time.Millisecond)
+	close(releaseReq)
+
+	// Dashboard HTTP request must drain cleanly (200 OK) because server.Shutdown ran concurrently.
+	if status := <-reqDone; status != http.StatusOK {
+		t.Fatalf("in-flight dashboard request status = %d, want 200", status)
+	}
+
+	// runServe must exit within shutdownTimeout + small slack (defer must NOT re-block).
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("runServe err = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runServe hung during shutdown under lock/worker contention")
+	}
+	if elapsed := time.Since(stopStart); elapsed > 2*time.Second {
+		t.Fatalf("shutdown took %v, expected bounded exit", elapsed)
 	}
 }

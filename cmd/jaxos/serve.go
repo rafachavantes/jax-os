@@ -15,15 +15,18 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/httpapi"
+	"github.com/rafachavantes/jax-os/internal/setup"
 	usagepkg "github.com/rafachavantes/jax-os/internal/usage"
 	"github.com/rafachavantes/jax-os/internal/webassets"
 	"github.com/rafachavantes/jax-os/internal/workers"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 const defaultPort = 3101
@@ -128,8 +131,22 @@ func resolveWebFS(webDir string) (fs.FS, func(), error) {
 	return root.FS(), func() { _ = root.Close() }, nil
 }
 
+type serveHooks struct {
+	wrapHandler     func(http.Handler) http.Handler
+	extraWorkers    []workers.WorkerSpec
+	shutdownTimeout time.Duration
+}
+
 func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (string, bool), userHome string, ready func(net.Addr)) error {
+	return runServeWithHooks(ctx, cfg, lookupEnv, userHome, ready, serveHooks{})
+}
+
+func runServeWithHooks(ctx context.Context, cfg serveConfig, lookupEnv func(string) (string, bool), userHome string, ready func(net.Addr), hooks serveHooks) error {
 	start := time.Now()
+	shutdownTimeout := hooks.shutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = 10 * time.Second
+	}
 	jaxosHome := core.JaxosHome(cfg.Home, envValue(lookupEnv, "JAXOS_HOME"), userHome)
 	envSnap := core.PreloadEnv(jaxosHome, lookupEnv)
 	handle, err := db.OpenHome(ctx, jaxosHome, userHome, cfg.TemplatesDir)
@@ -138,8 +155,9 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	}
 	defer func() { _ = handle.Close() }()
 
+	pathEnv := envValue(lookupEnv, "PATH")
 	cliProbe := func(name string) bool {
-		return core.IsCliPresent(name, envValue(lookupEnv, "PATH"), userHome)
+		return core.IsCliPresent(name, pathEnv, userHome)
 	}
 	if _, err := db.SeedAgentsIfFirstRun(ctx, handle.Writer(), jaxosHome, userHome, cliProbe, time.Now()); err != nil {
 		// Never crash boot on a seeding failure; never log secret values.
@@ -158,6 +176,26 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	if err != nil {
 		return err
 	}
+
+	agyRegistry := workflow.NewAgyEndpointRegistry(workflow.AgyEndpointRegistryOptions{
+		Runner: host.ExecRunner{},
+		ResolveAgy: func() string {
+			return setup.ResolveTool("agy", pathEnv, userHome)
+		},
+		UserHome: userHome,
+		PathEnv:  pathEnv,
+		Now:      time.Now,
+		Logger:   slog.Default(),
+	})
+	var agyEndpoints *workflow.AgyEndpointRegistry
+	agySock, sockErr := workflow.StartAgySocketServer(jaxosHome, agyRegistry)
+	if sockErr != nil {
+		slog.Warn("agy direct callback socket unavailable, .line fallback active", "error", sockErr)
+		agySock = nil
+	} else {
+		agyEndpoints = agyRegistry
+	}
+
 	collector := usagepkg.NewCollector(usagepkg.CollectorOptions{
 		DB:          handle,
 		JaxosHome:   jaxosHome,
@@ -165,55 +203,89 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 		XDGDataHome: envValue(lookupEnv, "XDG_DATA_HOME"),
 		Now:         time.Now,
 	})
+	handler := httpapi.New(httpapi.Options{
+		DB:              handle,
+		JaxosHome:       jaxosHome,
+		UserHome:        userHome,
+		Env:             envSnap,
+		LookupEnv:       lookupEnv,
+		Now:             time.Now,
+		Cores:           runtime.NumCPU,
+		Hostname:        os.Hostname,
+		ClaudeConfigDir: envValue(lookupEnv, "CLAUDE_CONFIG_DIR"),
+		CodexHome:       envValue(lookupEnv, "CODEX_HOME"),
+		UsageCollector:  collector,
+		WebFS:           webFS,
+		Version:         version,
+	}).Handler()
+	if hooks.wrapHandler != nil {
+		handler = hooks.wrapHandler(handler)
+	}
 	server := &http.Server{
-		Handler: httpapi.New(httpapi.Options{
-			DB:              handle,
-			JaxosHome:       jaxosHome,
-			UserHome:        userHome,
-			Env:             envSnap,
-			LookupEnv:       lookupEnv,
-			Now:             time.Now,
-			Cores:           runtime.NumCPU,
-			Hostname:        os.Hostname,
-			ClaudeConfigDir: envValue(lookupEnv, "CLAUDE_CONFIG_DIR"),
-			CodexHome:       envValue(lookupEnv, "CODEX_HOME"),
-			UsageCollector:  collector,
-			WebFS:           webFS,
-			Version:         version,
-		}).Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	var supervisor *workers.Supervisor
-	if cfg.Workers {
-		supervisor = workers.NewSupervisor(slog.Default(), cfg.WorkersImmediate,
-			workers.MetricsWorker(workers.MetricsWorkerOptions{
-				DB:        handle,
-				DBPath:    filepath.Join(jaxosHome, "jaxos.db"),
-				JaxosHome: jaxosHome,
-				UserHome:  userHome,
-				Probes:    workers.DefaultMetricsProbes(host.ExecRunner{}),
-				Now:       time.Now,
-			}),
-			workers.WorkflowPollWorker(workers.WorkflowPollOptions{
-				DB:        handle,
-				JaxosHome: jaxosHome,
-				UserHome:  userHome,
-				CodexHome: envValue(lookupEnv, "CODEX_HOME"),
-				Runner:    host.ExecRunner{},
-				Now:       time.Now,
-				LookupEnv: lookupEnv,
-			}),
-			workers.UsageWorker(collector),
-		)
+	if cfg.Workers || len(hooks.extraWorkers) > 0 {
+		specs := make([]workers.WorkerSpec, 0, 3+len(hooks.extraWorkers))
+		if cfg.Workers {
+			specs = append(specs,
+				workers.MetricsWorker(workers.MetricsWorkerOptions{
+					DB:        handle,
+					DBPath:    filepath.Join(jaxosHome, "jaxos.db"),
+					JaxosHome: jaxosHome,
+					UserHome:  userHome,
+					Probes:    workers.DefaultMetricsProbes(host.ExecRunner{}),
+					Now:       time.Now,
+				}),
+				workers.WorkflowPollWorker(workers.WorkflowPollOptions{
+					DB:           handle,
+					JaxosHome:    jaxosHome,
+					UserHome:     userHome,
+					CodexHome:    envValue(lookupEnv, "CODEX_HOME"),
+					Runner:       host.ExecRunner{},
+					Now:          time.Now,
+					LookupEnv:    lookupEnv,
+					AgyEndpoints: agyEndpoints,
+				}),
+				workers.UsageWorker(collector),
+			)
+		}
+		specs = append(specs, hooks.extraWorkers...)
+		supervisor = workers.NewSupervisor(slog.Default(), cfg.WorkersImmediate, specs...)
 		supervisor.Start(workerCtx)
 	}
+
+	var bgOnce sync.Once
+	stopBackground := func(sCtx context.Context) {
+		bgOnce.Do(func() {
+			cancelWorkers()
+			if agySock != nil {
+				_ = agySock.Close(sCtx)
+			}
+			if supervisor != nil {
+				waitDone := make(chan struct{})
+				go func() {
+					supervisor.Wait()
+					close(waitDone)
+				}()
+				select {
+				case <-waitDone:
+				case <-sCtx.Done():
+				}
+			}
+			if agyEndpoints != nil {
+				_ = agyEndpoints.Shutdown(sCtx)
+			}
+		})
+	}
 	defer func() {
-		cancelWorkers()
-		if supervisor != nil {
-			supervisor.Wait()
-		}
+		sCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		stopBackground(sCtx)
 	}()
+
 	slog.Info("jaxos serve ready",
 		"addr", ln.Addr().String(),
 		"home", jaxosHome,
@@ -228,18 +300,26 @@ func runServe(ctx context.Context, cfg serveConfig, lookupEnv func(string) (stri
 	go func() { serveErr <- server.Serve(ln) }()
 	select {
 	case <-ctx.Done():
-		cancelWorkers()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			return err
+		bgDone := make(chan struct{})
+		go func() {
+			defer close(bgDone)
+			stopBackground(shutdownCtx)
+		}()
+		shutdownErr := server.Shutdown(shutdownCtx)
+		<-bgDone
+		if shutdownErr != nil {
+			return shutdownErr
 		}
 		if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 		return nil
 	case err := <-serveErr:
-		cancelWorkers()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		stopBackground(shutdownCtx)
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 var startedToCap = map[string]string{"caller_session": "callerSession", "caller_pane": "callerPane"}
@@ -61,11 +64,46 @@ type dispatchParams struct {
 	BeforeLaunch   func() error
 }
 
-func workerCommand(exe, manifestPath string) string {
-	if filepath.Base(exe) == "jaxflow" {
-		return "env JAXFLOW_ONESHOT=1 " + shellQuote(exe) + " --run-worker " + shellQuote(manifestPath)
+func workerCommand(exe, manifestPath, jaxosHome string) string {
+	prefix := "env -u ANTIGRAVITY_CSRF_TOKEN -u ANTIGRAVITY_LS_ADDRESS JAXFLOW_ONESHOT=1 "
+	if jaxosHome != "" {
+		prefix += "JAXOS_HOME=" + shellQuote(jaxosHome) + " "
 	}
-	return "env JAXFLOW_ONESHOT=1 " + shellQuote(exe) + " flow --run-worker " + shellQuote(manifestPath)
+	if filepath.Base(exe) == "jaxflow" {
+		return prefix + shellQuote(exe) + " --run-worker " + shellQuote(manifestPath)
+	}
+	return prefix + shellQuote(exe) + " flow --run-worker " + shellQuote(manifestPath)
+}
+
+// registerAgyEndpoint publishes the caller's live Antigravity LS credentials to
+// jaxos.service RAM over the private Unix socket. Best-effort: any failure
+// leaves the .line fallback active and never blocks the dispatch.
+func registerAgyEndpoint(e *Env, manifest map[string]any) {
+	if strValue(manifest, "caller") != "agy" {
+		return
+	}
+	if noCallbackFlag, _ := manifest["no_callback"].(bool); noCallbackFlag {
+		return
+	}
+	address := strings.TrimSpace(e.get("ANTIGRAVITY_LS_ADDRESS"))
+	token := strings.TrimSpace(e.get("ANTIGRAVITY_CSRF_TOKEN"))
+	convID := strValue(manifest, "caller_session")
+	if address == "" || token == "" || !core.UUIDRe.MatchString(convID) {
+		return
+	}
+	if err := workflow.RegisterAgyEndpoint(context.Background(), e.agySocketPath(), convID, address, token); err != nil {
+		reason := sanitizeAgyRegistrationReason(err)
+		e.printErr("agy callback registration skipped: %s; .line fallback active\n", reason)
+	}
+}
+
+func sanitizeAgyRegistrationReason(err error) string {
+	switch err.Error() {
+	case "invalid-conversation-id", "invalid-address", "invalid-token", "invalid-payload", "method-not-allowed":
+		return err.Error()
+	default:
+		return "socket-unavailable"
+	}
 }
 
 // dispatchRun writes the manifest, POSTs run-started, releases any pre-launch hold,
@@ -104,6 +142,8 @@ func dispatchRun(e *Env, params dispatchParams) (string, error) {
 		return "", e.hubRefusal(err)
 	}
 
+	registerAgyEndpoint(e, params.Manifest)
+
 	if params.BeforeLaunch != nil {
 		if err := params.BeforeLaunch(); err != nil {
 			_ = os.RemoveAll(params.ManifestDir)
@@ -114,8 +154,16 @@ func dispatchRun(e *Env, params dispatchParams) (string, error) {
 		}
 	}
 
-	command := workerCommand(exe, manifestPath)
-	result := e.run([]string{"tmux", "new-session", "-d", "-s", params.Session, "-c", params.Repo, command}, "")
+	command := workerCommand(exe, manifestPath, e.JaxosHome)
+	tmuxArgs := []string{
+		"tmux", "new-session", "-d", "-s", params.Session, "-c", params.Repo,
+		"-e", "ANTIGRAVITY_CSRF_TOKEN=", "-e", "ANTIGRAVITY_LS_ADDRESS=",
+	}
+	if e.JaxosHome != "" {
+		tmuxArgs = append(tmuxArgs, "-e", "JAXOS_HOME="+e.JaxosHome)
+	}
+	tmuxArgs = append(tmuxArgs, command)
+	result := e.run(tmuxArgs, "")
 	if result.Code != 0 {
 		cancelled := map[string]any{
 			"phase": params.Phase, "exit_code": nil, "contract_status": "cancelled",
@@ -149,64 +197,23 @@ func noCallback(argsNoCallback bool, caller string) bool {
 
 var errCallbackPathUnsafe = errors.New("path-unsafe")
 
-func ensureNonSymlinkDir(path string) error {
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		if mkErr := os.Mkdir(path, 0o700); mkErr != nil && !os.IsExist(mkErr) {
-			return mkErr
-		}
-		info, err = os.Lstat(path)
-	}
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return errCallbackPathUnsafe
-	}
-	return nil
-}
-
 func openValidatedCallbackSessionDir(e *Env, callerSession string) (int, string, error) {
-	if e.CallbacksRoot == "" {
+	if e.CallbacksRoot == "" || !filepath.IsAbs(e.CallbacksRoot) {
 		return -1, "", errCallbackPathUnsafe
 	}
+	callbacksRoot := filepath.Clean(e.CallbacksRoot)
 	if e.JaxosHome != "" {
-		if err := os.MkdirAll(filepath.Dir(e.JaxosHome), 0o700); err != nil {
-			return -1, "", err
-		}
-		if err := ensureNonSymlinkDir(e.JaxosHome); err != nil {
-			return -1, "", err
-		}
-	}
-	if parent := filepath.Dir(e.CallbacksRoot); parent != e.JaxosHome {
-		if err := os.MkdirAll(parent, 0o700); err != nil {
-			return -1, "", err
-		}
-	}
-	if err := ensureNonSymlinkDir(e.CallbacksRoot); err != nil {
-		return -1, "", err
-	}
-	canonCallbacks, err := filepath.EvalSymlinks(e.CallbacksRoot)
-	if err != nil {
-		return -1, "", errCallbackPathUnsafe
-	}
-	canonCallbacks, err = filepath.Abs(canonCallbacks)
-	if err != nil {
-		return -1, "", errCallbackPathUnsafe
-	}
-	if e.JaxosHome != "" {
-		canonHome, homeErr := filepath.EvalSymlinks(e.JaxosHome)
-		if homeErr != nil {
+		if !filepath.IsAbs(e.JaxosHome) {
 			return -1, "", errCallbackPathUnsafe
 		}
-		canonHome, homeErr = filepath.Abs(canonHome)
-		if homeErr != nil || !isWithinCanonical(canonCallbacks, canonHome) {
+		if !isWithinCanonical(callbacksRoot, filepath.Clean(e.JaxosHome)) {
 			return -1, "", errCallbackPathUnsafe
 		}
 	}
-	rootFD, err := unix.Open(e.CallbacksRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+
+	rootFD, err := workflow.EnsureDirNoFollow(callbacksRoot, 0o700)
 	if err != nil {
-		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+		if errors.Is(err, workflow.ErrUnsafePath) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
 			return -1, "", errCallbackPathUnsafe
 		}
 		return -1, "", err
@@ -224,7 +231,7 @@ func openValidatedCallbackSessionDir(e *Env, callerSession string) (int, string,
 		return -1, "", errCallbackPathUnsafe
 	}
 
-	sessionDir := filepath.Join(e.CallbacksRoot, callerSession)
+	sessionDir := filepath.Join(callbacksRoot, callerSession)
 	dirFD, err := unix.Openat(rootFD, callerSession, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
@@ -232,12 +239,48 @@ func openValidatedCallbackSessionDir(e *Env, callerSession string) (int, string,
 		}
 		return -1, "", err
 	}
-	canonSession, ok := canonicalWithin(sessionDir, canonCallbacks)
-	if !ok || canonSession == canonCallbacks {
-		_ = unix.Close(dirFD)
-		return -1, "", errCallbackPathUnsafe
-	}
 	return dirFD, sessionDir, nil
+}
+
+const (
+	callbackDirLockTimeout = 1 * time.Second
+	callbackDirLockPoll    = 10 * time.Millisecond
+)
+
+// callbackDirLockWait bounds exclusive flock acquisition on the callback session
+// directory; overridden only in tests.
+var callbackDirLockWait = callbackDirLockTimeout
+
+func flockDirExclusive(dirFD int) error {
+	wait := callbackDirLockWait
+	if wait <= 0 {
+		wait = callbackDirLockTimeout
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err := unix.Flock(dirFD, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, unix.EINTR) {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("callback directory lock timed out: %w", context.DeadlineExceeded)
+			}
+			continue
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("callback directory lock timed out: %w", context.DeadlineExceeded)
+		}
+		sleep := callbackDirLockPoll
+		if remaining < sleep {
+			sleep = remaining
+		}
+		time.Sleep(sleep)
+	}
 }
 
 func writeCallbackFile(e *Env, callerSession, runID, suffix, content, context string) bool {
@@ -302,6 +345,12 @@ func writeCallbackFile(e *Env, callerSession, runID, suffix, content, context st
 		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
 		return false
 	}
+	if flockErr := flockDirExclusive(dirFD); flockErr != nil {
+		_ = unix.Unlinkat(dirFD, tmpName, 0)
+		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)
+		return false
+	}
+	defer func() { _ = unix.Flock(dirFD, unix.LOCK_UN) }()
 	if renameErr := unix.Renameat(dirFD, tmpName, dirFD, targetName); renameErr != nil {
 		_ = unix.Unlinkat(dirFD, tmpName, 0)
 		e.printErr("%s failed: %s write-error; use jaxflow status/result\n", context, runID)

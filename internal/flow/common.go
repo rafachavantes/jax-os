@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 const (
@@ -89,6 +90,7 @@ type Env struct {
 	APIBaseURL    string
 	EventsURL     string
 	CallbacksRoot string
+	AgySocketPath string
 	RepoRoot      string
 	ReadSettings  func() (core.GeneralSettings, error)
 	Which         func(string) string
@@ -182,6 +184,14 @@ func detectRepoRoot(e *Env) string {
 	return dir
 }
 
+// agySocketPath resolves the private agy callback socket for this environment.
+func (e *Env) agySocketPath() string {
+	if e.AgySocketPath != "" {
+		return e.AgySocketPath
+	}
+	return filepath.Join(e.JaxosHome, workflow.AgySocketName)
+}
+
 func (e *Env) get(key string) string {
 	if e.LookupEnv == nil {
 		return ""
@@ -217,6 +227,21 @@ func (e *Env) printErr(format string, args ...any) {
 	_, _ = fmt.Fprintf(e.Stderr, format, args...)
 }
 
+func filterEnvPrefix(environ []string, prefix string) []string {
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		key := entry
+		if idx := strings.IndexByte(entry, '='); idx >= 0 {
+			key = entry[:idx]
+		}
+		if strings.HasPrefix(key, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func defaultRun(argv []string, cwd string) RunResult {
 	if len(argv) == 0 {
 		return RunResult{Code: -1}
@@ -225,6 +250,7 @@ func defaultRun(argv []string, cwd string) RunResult {
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
+	cmd.Env = filterEnvPrefix(os.Environ(), "ANTIGRAVITY_")
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
