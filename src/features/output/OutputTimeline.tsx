@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useMemo } from "react";
 import { useTranslations } from "use-intl";
 import type { OutputEvent } from "@/types/output";
 import { OutputEventCard } from "./OutputEventCard";
@@ -32,7 +33,7 @@ export function isEventExpanded(
   return true;
 }
 
-export function OutputTimeline({
+export const OutputTimeline = memo(function OutputTimeline({
   events,
   filter,
   expandedOverrides,
@@ -48,7 +49,10 @@ export function OutputTimeline({
   onResetFilter: () => void;
 }) {
   const t = useTranslations("output");
-  const filtered = events.filter((ev) => matchesOutputFilter(ev, filter));
+  const filtered = useMemo(
+    () => events.filter((ev) => matchesOutputFilter(ev, filter)),
+    [events, filter],
+  );
 
   if (filtered.length === 0 && events.length > 0) {
     return (
@@ -77,6 +81,6 @@ export function OutputTimeline({
       ))}
     </div>
   );
-}
+});
 
 export default OutputTimeline;

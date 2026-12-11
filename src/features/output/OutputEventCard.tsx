@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -14,6 +14,7 @@ import {
   Search,
   Terminal,
   Wrench,
+  type LucideIcon,
 } from "lucide-react";
 import { useTranslations } from "use-intl";
 import type { OutputEvent } from "@/types/output";
@@ -39,33 +40,100 @@ function compactNumber(value: number): string {
   return `${(value / 1000).toFixed(1)}k`;
 }
 
-const TOOL_ICONS: Record<string, typeof Terminal> = {
-  bash: Terminal,
-  read: FileText,
-  edit: FilePenLine,
-  write: FilePenLine,
-  file_change: FilePenLine,
-  grep: Search,
-  glob: Search,
-  todowrite: ListChecks,
-};
+function formatTimestamp(timestampMs?: number): string | null {
+  if (timestampMs === undefined || !Number.isFinite(timestampMs)) return null;
+  const d = new Date(timestampMs);
+  if (!Number.isFinite(d.getTime())) return null;
+  return d.toISOString().slice(11, 19);
+}
+
+const TOOL_ICONS = new Map<string, LucideIcon>([
+  ["bash", Terminal],
+  ["read", FileText],
+  ["edit", FilePenLine],
+  ["write", FilePenLine],
+  ["file_change", FilePenLine],
+  ["grep", Search],
+  ["glob", Search],
+  ["todowrite", ListChecks],
+]);
 
 export function CopyButton({ text }: { text: string }) {
   const t = useTranslations("output");
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const textRef = useRef(text);
+  textRef.current = text;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setStatus("idle");
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, [text]);
+
+  async function handleCopy() {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const targetText = text;
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setStatus("failed");
+      timerRef.current = setTimeout(() => {
+        if (mountedRef.current) setStatus("idle");
+      }, 2500);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(targetText);
+      if (!mountedRef.current || textRef.current !== targetText) return;
+      setStatus("copied");
+      timerRef.current = setTimeout(() => {
+        if (mountedRef.current) setStatus("idle");
+      }, 2500);
+    } catch {
+      if (!mountedRef.current || textRef.current !== targetText) return;
+      setStatus("failed");
+      timerRef.current = setTimeout(() => {
+        if (mountedRef.current) setStatus("idle");
+      }, 2500);
+    }
+  }
+
   return (
     <button
       type="button"
       onClick={() => {
-        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(text).catch(() => {});
-        }
-        setCopied(true);
+        void handleCopy();
       }}
-      className="inline-flex min-h-8 items-center gap-1 rounded-md border border-line px-2 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-ink"
+      className={`inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-surface-2 ${
+        status === "failed"
+          ? "border-danger/40 text-danger"
+          : "border-line text-muted hover:text-ink"
+      }`}
     >
-      {copied ? <Check className="h-3 w-3" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
-      {copied ? t("copied") : t("copy")}
+      {status === "copied" ? (
+        <Check className="h-3 w-3" aria-hidden />
+      ) : status === "failed" ? (
+        <AlertTriangle className="h-3 w-3" aria-hidden />
+      ) : (
+        <Copy className="h-3 w-3" aria-hidden />
+      )}
+      {status === "copied" ? t("copied") : status === "failed" ? t("copyFailed") : t("copy")}
     </button>
   );
 }
@@ -82,7 +150,7 @@ function railDot(kind: OutputEvent["kind"], status?: string) {
   return "bg-line-strong";
 }
 
-export function OutputEventCard({
+export const OutputEventCard = memo(function OutputEventCard({
   event,
   expanded,
   onToggle,
@@ -121,7 +189,13 @@ export function OutputEventCard({
       code: ({ children }) => (
         <code className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[12px]">{children}</code>
       ),
+      table: ({ children }) => (
+        <div className="my-2 w-full overflow-x-auto">
+          <table className="w-full border-collapse text-[12px]">{children}</table>
+        </div>
+      ),
     };
+    const timestamp = formatTimestamp(event.timestampMs);
 
     return (
       <div className="relative">
@@ -129,13 +203,13 @@ export function OutputEventCard({
         <div className="rounded-lg border border-l-[3px] border-brand/30 border-l-brand bg-surface px-4 py-3">
           <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[.08em] text-brand">
             {t("card.assistant")}
-            {event.timestampMs !== undefined ? (
+            {timestamp ? (
               <span className="font-mono text-[10px] font-normal normal-case text-muted">
-                {new Date(event.timestampMs).toISOString().slice(11, 19)}
+                {timestamp}
               </span>
             ) : null}
           </div>
-          <div className="text-[13.5px] leading-relaxed text-body-ink">
+          <div className="min-w-0 text-[13.5px] leading-relaxed text-body-ink [overflow-wrap:anywhere]">
             <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
               {event.text ?? ""}
             </ReactMarkdown>
@@ -146,12 +220,12 @@ export function OutputEventCard({
   }
 
   if (event.kind === "tool") {
-    const Icon = TOOL_ICONS[event.tool ?? ""] ?? Wrench;
+    const Icon = TOOL_ICONS.get(event.tool ?? "") ?? Wrench;
     const duration = formatDuration(event.durationMs);
     const statusLabel = event.status === "running"
       ? t("card.running")
       : event.status === "error"
-        ? t("card.error")
+        ? (event.exitCode !== undefined ? t("card.exitCode", { code: event.exitCode }) : t("card.error"))
         : event.exitCode !== undefined
           ? t("card.exitCode", { code: event.exitCode })
           : t("card.done");
@@ -168,14 +242,14 @@ export function OutputEventCard({
           >
             <Icon className="h-3.5 w-3.5 flex-none text-muted" aria-hidden />
             <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-muted">
-              {event.tool ?? "tool"}
+              {event.tool || t("card.toolFallback")}
             </span>
             <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">{event.title ?? ""}</span>
             {duration ? <span className="font-mono text-[10.5px] text-muted">{duration}</span> : null}
             <span
               className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
                 event.status === "error"
-                  ? "border-danger/40 text-danger"
+                  ? "border-danger/40 bg-danger-soft text-danger"
                   : event.status === "running"
                     ? "border-info/40 text-info"
                     : "border-line-strong text-muted"
@@ -300,6 +374,6 @@ export function OutputEventCard({
       </pre>
     </div>
   );
-}
+});
 
 export default OutputEventCard;

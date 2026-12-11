@@ -1,8 +1,24 @@
 "use client";
 
+import { memo, useMemo, useState } from "react";
 import { useTranslations } from "use-intl";
 import type { OutputEvent } from "@/types/output";
 import { CopyButton } from "./OutputEventCard";
+
+export const RAW_PAGE_SIZE = 1_000;
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB"];
+  let value = bytes;
+  let unit = -1;
+  do {
+    value /= 1024;
+    unit += 1;
+  } while (value >= 1024 && unit < units.length - 1);
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
+}
 
 function toolStatus(ev: OutputEvent): string {
   if (ev.status === "running") return "running";
@@ -53,24 +69,51 @@ export function formatEventsAsPlainText(
   return blocks.join("\n");
 }
 
-export function OutputRawView({
+export const OutputRawView = memo(function OutputRawView({
   events,
+  fileBytes,
+  readBytes,
+  totalEventsParsed,
   tailTruncated,
   eventsTruncated,
   jaxflowOmitted,
 }: {
   events: OutputEvent[];
+  fileBytes: number;
+  readBytes: number;
+  totalEventsParsed: number;
   tailTruncated: boolean;
   eventsTruncated: boolean;
   jaxflowOmitted: boolean;
 }) {
   const t = useTranslations("output");
-  const transcript = formatEventsAsPlainText(events, {
-    detailOmittedMarker: t("raw.detailOmittedMarker"),
-    truncatedMarker: t("raw.truncatedMarker"),
-  });
-  const lines = transcript === "" ? [] : transcript.split("\n");
-  const truncated = tailTruncated || eventsTruncated || jaxflowOmitted;
+  const detailOmittedMarker = t("raw.detailOmittedMarker");
+  const truncatedMarker = t("raw.truncatedMarker");
+  const transcript = useMemo(
+    () => formatEventsAsPlainText(events, { detailOmittedMarker, truncatedMarker }),
+    [events, detailOmittedMarker, truncatedMarker],
+  );
+  const lines = useMemo(
+    () => (transcript === "" ? [] : transcript.split("\n")),
+    [transcript],
+  );
+  const [visibleCount, setVisibleCount] = useState(RAW_PAGE_SIZE);
+  const startIndex = Math.max(0, lines.length - visibleCount);
+  const visibleLines = startIndex === 0 ? lines : lines.slice(startIndex);
+  const remainingLines = startIndex;
+
+  const notices = [
+    tailTruncated
+      ? t("banners.truncatedWindow", { read: formatBytes(readBytes), total: formatBytes(fileBytes) })
+      : null,
+    eventsTruncated
+      ? t("banners.truncatedEvents", {
+          shown: events.length,
+          total: Math.max(totalEventsParsed, events.length),
+        })
+      : null,
+    jaxflowOmitted ? t("banners.jaxflowOmitted") : null,
+  ].filter((line): line is string => Boolean(line));
 
   return (
     <div className="flex flex-col gap-2">
@@ -78,26 +121,40 @@ export function OutputRawView({
         <span className="text-[11px] font-semibold uppercase tracking-[.08em] text-muted">{t("raw.title")}</span>
         <CopyButton text={transcript} />
       </div>
-      {truncated ? (
-        <div className="rounded-md border border-line bg-surface-2 px-3 py-1.5 text-[11.5px] text-muted">
-          {t("raw.truncatedNotice")}
-          {jaxflowOmitted ? ` ${t("banners.jaxflowOmitted")}` : ""}
+      {notices.length > 0 ? (
+        <div
+          data-testid="output-raw-notices"
+          className="rounded-md border border-line bg-surface-2 px-3 py-1.5 text-[11.5px] text-muted"
+        >
+          {notices.join(" ")}
         </div>
       ) : null}
       <div className="overflow-x-auto rounded-lg border border-line bg-base p-3" data-testid="output-raw">
+        {remainingLines > 0 ? (
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + RAW_PAGE_SIZE)}
+            className="mb-2 inline-flex min-h-8 items-center rounded-md border border-line bg-surface px-2.5 py-1 text-[11.5px] font-medium text-body-ink transition-colors hover:bg-surface-2"
+          >
+            {t("raw.showEarlierLines", { remaining: remainingLines })}
+          </button>
+        ) : null}
         <ol className="font-mono text-[12px] leading-relaxed text-body-ink">
-          {lines.map((line, index) => (
-            <li key={index} className="flex gap-3">
-              <span className="w-10 flex-none select-none text-right text-muted" aria-hidden>
-                {index + 1}
-              </span>
-              <span className="min-w-0 whitespace-pre-wrap break-words">{line === "" ? " " : line}</span>
-            </li>
-          ))}
+          {visibleLines.map((line, index) => {
+            const lineNumber = startIndex + index + 1;
+            return (
+              <li key={lineNumber} className="flex gap-3">
+                <span className="w-10 flex-none select-none text-right text-muted" aria-hidden>
+                  {lineNumber}
+                </span>
+                <span className="min-w-0 whitespace-pre-wrap break-words">{line === "" ? " " : line}</span>
+              </li>
+            );
+          })}
         </ol>
       </div>
     </div>
   );
-}
+});
 
 export default OutputRawView;

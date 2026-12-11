@@ -320,28 +320,42 @@ describe("ExecutionOutputPage — polling", () => {
     expect(apiMock.fetchEnvelope).toHaveBeenCalledTimes(3);
   });
 
-  it("stops after exactly three grace fetches with structural sharing when the run stays open", async () => {
+  it("stops after exactly three grace fetches with structural sharing when the run stays open and switches the worker banner once grace stops", async () => {
     const running = baseOutput();
-    const open = baseOutput({ running: false, terminal: false, outcome: "open", workerObservation: "no-worker-observed" });
+    const open = baseOutput({
+      running: false,
+      terminal: false,
+      outcome: "open",
+      workerObservation: "no-worker-observed",
+      warnings: ["worker-not-observed"],
+    });
     apiMock.fetchEnvelope
       .mockResolvedValueOnce({ ok: true, data: running })
       .mockResolvedValue({ ok: true, data: open });
 
-    await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
     expect(apiMock.fetchEnvelope).toHaveBeenCalledTimes(1);
     await advance(3_000);
     await flush();
     expect(apiMock.fetchEnvelope).toHaveBeenCalledTimes(2);
+    expect(env.container.textContent).toContain(en.output.banners.workerCheckingCompletionTitle);
+    expect(env.container.textContent).toContain(en.output.banners.workerCheckingCompletionBody);
+    expect(env.container.textContent).not.toContain(en.output.banners.workerNotObservedBody);
 
     await advance(2_000);
     await flush();
     expect(apiMock.fetchEnvelope).toHaveBeenCalledTimes(3);
+    expect(env.container.textContent).toContain(en.output.banners.workerCheckingCompletionTitle);
     await advance(2_000);
     await flush();
     expect(apiMock.fetchEnvelope).toHaveBeenCalledTimes(4);
+    expect(env.container.textContent).toContain(en.output.banners.workerCheckingCompletionTitle);
     await advance(2_000);
     await flush();
     expect(apiMock.fetchEnvelope).toHaveBeenCalledTimes(5);
+    expect(env.container.textContent).toContain(en.output.banners.workerNotObservedTitle);
+    expect(env.container.textContent).toContain(en.output.banners.workerNotObservedBody);
+    expect(env.container.textContent).not.toContain(en.output.banners.workerCheckingCompletionTitle);
 
     await advance(10_000);
     await flush();
@@ -434,6 +448,39 @@ describe("ExecutionOutputPage — auto-follow", () => {
     expect(scroll.scrollTop).toBe(scroll.scrollHeight);
     expect(env.findButton(en.output.jumpToLatest)).toBeNull();
   });
+
+  it("never re-enables auto-follow on scroll-to-bottom after the user explicitly toggled it off", async () => {
+    resolveOnce(baseOutput({ events: [{ id: "m1", kind: "message", text: "FIRST" }] }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    const scroll = env.findByTestId("output-scroll") as unknown as FakeElement & {
+      scrollTop: number;
+      scrollHeight: number;
+      clientHeight: number;
+    };
+    const toggle = env.findButton(en.output.autoFollow)!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    env.click(toggle);
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+    Object.assign(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 580 });
+    await act(async () => {
+      scroll.dispatchEvent(new dom!.window.Event("scroll", { bubbles: true }));
+    });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+    env.click(env.findButton(en.output.jumpToLatest)!);
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    env.click(toggle);
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    env.click(toggle);
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  });
 });
 
 describe("ExecutionOutputPage — timeline and safe Markdown", () => {
@@ -449,18 +496,85 @@ describe("ExecutionOutputPage — timeline and safe Markdown", () => {
     expect(env.container.textContent).toContain(en.output.card.output);
   });
 
-  it("auto-expands running and error tool cards", async () => {
+  it("auto-expands running and error tool cards and shows exit code with danger styling on failed tools", async () => {
     resolveOnce(baseOutput({
       events: [
         toolEvent({ id: "running", status: "running", output: "RUNNING-OUTPUT", exitCode: undefined }),
-        toolEvent({ id: "failed", status: "error", title: "FAILED-TITLE", output: "FAILED-OUTPUT" }),
+        toolEvent({ id: "failed-no-code", status: "error", title: "FAILED-NO-CODE", output: "FAILED-OUTPUT", exitCode: undefined }),
+        toolEvent({ id: "failed-exit", status: "error", title: "FAILED-EXIT", output: "EXIT-2-OUTPUT", exitCode: 2 }),
       ],
     }));
     const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
     expect(env.container.textContent).toContain("RUNNING-OUTPUT");
     expect(env.container.textContent).toContain("FAILED-OUTPUT");
+    expect(env.container.textContent).toContain("EXIT-2-OUTPUT");
     expect(env.container.textContent).toContain(en.output.card.running);
     expect(env.container.textContent).toContain(en.output.card.error);
+    const exitBadge = env.findAll((el) => el.tagName === "SPAN" && el.textContent.trim() === "exit 2")[0];
+    expect(exitBadge).toBeTruthy();
+    expect(exitBadge.className).toContain("border-danger/40");
+    expect(exitBadge.className).toContain("bg-danger-soft");
+    expect(exitBadge.className).toContain("text-danger");
+  });
+
+  it("renders tool cards with Object.prototype tool names like constructor without crashing", async () => {
+    resolveOnce(baseOutput({
+      events: [
+        toolEvent({ id: "proto-1", tool: "constructor", title: "CONSTRUCTOR-TOOL" }),
+        toolEvent({ id: "proto-2", tool: "toString", title: "TOSTRING-TOOL" }),
+        toolEvent({ id: "proto-3", tool: "__proto__", title: "PROTO-TOOL" }),
+      ],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    expect(env.container.textContent).toContain("CONSTRUCTOR-TOOL");
+    expect(env.container.textContent).toContain("TOSTRING-TOOL");
+    expect(env.container.textContent).toContain("PROTO-TOOL");
+  });
+
+  it("localizes the fallback tool label when event.tool is missing", async () => {
+    resolveOnce(baseOutput({
+      events: [toolEvent({ id: "no-tool", tool: undefined, title: "UNNAMED-TOOL" })],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`, { locale: "pt-BR" });
+    expect(env.container.textContent).toContain(pt.output.card.toolFallback);
+    expect(env.container.textContent).toContain("UNNAMED-TOOL");
+  });
+
+  it("omits out-of-range and NaN timestamps cleanly without throwing", async () => {
+    resolveOnce(baseOutput({
+      events: [
+        { id: "m-big", kind: "message", text: "OUT-OF-RANGE-TS", timestampMs: 9e15 },
+        { id: "m-nan", kind: "message", text: "NAN-TS", timestampMs: Number.NaN },
+        { id: "m-ok", kind: "message", text: "VALID-TS", timestampMs: Date.UTC(2026, 0, 1, 12, 34, 56) },
+      ],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    expect(env.container.textContent).toContain("OUT-OF-RANGE-TS");
+    expect(env.container.textContent).toContain("NAN-TS");
+    expect(env.container.textContent).toContain("VALID-TS");
+    expect(env.container.textContent).toContain("12:34:56");
+  });
+
+  it("wraps Markdown tables in overflow-x-auto and constrains the runtime/model header chip", async () => {
+    resolveOnce(baseOutput({
+      runtime: "opencode-builder",
+      model: "very-long-unbroken-provider-model-identifier-0123456789abcdef",
+      events: [{
+        id: "md-table",
+        kind: "message",
+        text: "| Col A | Col B |\n| --- | --- |\n| val1 | val2 |",
+      }],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    const table = env.findByTag("table")[0];
+    expect(table).toBeTruthy();
+    expect(table.parentNode && "className" in table.parentNode ? (table.parentNode as FakeElement).className : "").toContain("overflow-x-auto");
+    const chipSpans = env.findAll((el) => el.tagName === "SPAN" && el.textContent.includes("very-long-unbroken-provider-model-identifier"));
+    expect(chipSpans).toHaveLength(2);
+    expect(chipSpans[0].className).toContain("max-w-full");
+    expect(chipSpans[0].className).toContain("min-w-0");
+    expect(chipSpans[1].className).toContain("min-w-0");
+    expect(chipSpans[1].className).toContain("truncate");
   });
 
   it("toggles the thinking card", async () => {
@@ -525,24 +639,55 @@ describe("ExecutionOutputPage — timeline and safe Markdown", () => {
   });
 
   it("keeps expansion by source-coordinate ID across live polls and never transfers it to a new offset", async () => {
-    const first = toolEvent({ id: "oc-hash-o100", title: "A-TOOL", output: "A-OUTPUT" });
+    const older = toolEvent({ id: "oc-hash-o0", title: "OLD-TOOL", output: "OLD-OUTPUT" });
+    const retained = toolEvent({ id: "oc-hash-o100", title: "A-TOOL", output: "A-OUTPUT" });
     const raw1 = { id: "raw-1-40", kind: "raw" as const, text: "RAW-1" };
     const raw2 = { id: "raw-2-80", kind: "raw" as const, text: "RAW-2" };
-    resolveOnce(baseOutput({ events: [first, raw1, raw2] }));
+    resolveOnce(baseOutput({ events: [older, retained, raw1, raw2] }));
     const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
 
-    const header = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("A-TOOL"))[0];
-    env.click(header);
+    const retainedHeader = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("A-TOOL"))[0];
+    env.click(retainedHeader);
     await flush();
+    expect(retainedHeader.getAttribute("aria-expanded")).toBe("true");
     expect(env.container.textContent).toContain("A-OUTPUT");
 
-    const second = toolEvent({ id: "oc-hash-o200", title: "B-TOOL", output: "B-OUTPUT" });
-    resolveOnce(baseOutput({ events: [second, raw1, raw2] }));
+    const newer = toolEvent({ id: "oc-hash-o200", title: "B-TOOL", output: "B-OUTPUT" });
+    resolveOnce(baseOutput({ events: [retained, newer, raw1, raw2] }));
     env.click(env.findButton(en.output.refresh)!);
     await flush();
+
+    const retainedAfter = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("A-TOOL"))[0];
+    const newerAfter = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("B-TOOL"))[0];
+    expect(retainedAfter.getAttribute("aria-expanded")).toBe("true");
+    expect(env.container.textContent).toContain("A-OUTPUT");
+    expect(newerAfter.getAttribute("aria-expanded")).toBe("false");
     expect(env.container.textContent).not.toContain("B-OUTPUT");
     expect(env.container.textContent).toContain("RAW-1");
     expect(env.container.textContent).toContain("RAW-2");
+  });
+
+  it("resets manual expansion when jaxflowOmitted transitions from false to true", async () => {
+    resolveOnce(baseOutput({
+      jaxflowOmitted: false,
+      events: [toolEvent({ id: "oc-tool-o100", title: "OMIT-TOOL", output: "OMIT-OUTPUT" })],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    const header = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("OMIT-TOOL"))[0];
+    env.click(header);
+    await flush();
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(env.container.textContent).toContain("OMIT-OUTPUT");
+
+    resolveOnce(baseOutput({
+      jaxflowOmitted: true,
+      events: [toolEvent({ id: "oc-tool-o100", title: "OMIT-TOOL", output: "OMIT-OUTPUT" })],
+    }));
+    env.click(env.findButton(en.output.refresh)!);
+    await flush();
+    const headerAfter = env.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("OMIT-TOOL"))[0];
+    expect(headerAfter.getAttribute("aria-expanded")).toBe("false");
+    expect(env.container.textContent).not.toContain("OMIT-OUTPUT");
   });
 
   it("resets expansion on a live to final transition and freshly auto-expands errors", async () => {
@@ -593,9 +738,11 @@ describe("ExecutionOutputPage — timeline and safe Markdown", () => {
 });
 
 describe("ExecutionOutputPage — views, filters, and states", () => {
-  it("switches to the line-numbered plain-text transcript with copy and truncation notice", async () => {
+  it("switches to the line-numbered plain-text transcript with copy and accurate truncation notices", async () => {
     resolveOnce(baseOutput({
       events: [toolEvent({ output: "PLAIN-OUTPUT" })],
+      fileBytes: 4096,
+      readBytes: 2048,
       tailTruncated: true,
     }));
     const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
@@ -604,9 +751,117 @@ describe("ExecutionOutputPage — views, filters, and states", () => {
     expect(env.findByTestId("output-raw")).not.toBeNull();
     expect(env.container.textContent).toContain("[tool:bash exit=0] TOOL-TITLE");
     expect(env.container.textContent).toContain("PLAIN-OUTPUT");
-    expect(env.container.textContent).toContain(en.output.raw.truncatedNotice);
+    expect(env.findByTestId("output-raw-notices")?.textContent).toContain("Showing the latest 2.0 KiB of 4.0 KiB.");
     expect(env.container.textContent).toContain(en.output.copy);
     expect(env.container.textContent).toContain("1");
+  });
+
+  it("reports event-count truncation and jaxflowOmitted independently in plain text without claiming 2 MiB", async () => {
+    resolveOnce(baseOutput({
+      events: [toolEvent({ output: "EVENT-TRUNC" })],
+      tailTruncated: false,
+      eventsTruncated: true,
+      totalEventsParsed: 500,
+      jaxflowOmitted: false,
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    env.click(env.findButton(en.output.view.plainText)!);
+    await flush();
+    const notices = env.findByTestId("output-raw-notices")?.textContent ?? "";
+    expect(notices).toContain("Showing the latest 1 of 500 events.");
+    expect(notices).not.toContain("2 MiB");
+
+    resolveOnce(baseOutput({
+      events: [toolEvent({ output: "OMITTED-ONLY" })],
+      tailTruncated: false,
+      eventsTruncated: false,
+      jaxflowOmitted: true,
+    }));
+    env.click(env.findButton(en.output.refresh)!);
+    await flush();
+    const omitNotices = env.findByTestId("output-raw-notices")?.textContent ?? "";
+    expect(omitNotices).toContain(en.output.banners.jaxflowOmitted);
+    expect(omitNotices).not.toContain("2 MiB");
+    expect(omitNotices).not.toContain("events.");
+  });
+
+  it("bounds initial raw view rows to 1000, expands earlier lines on click, copies full transcript, and stays steady on 1s ticks", async () => {
+    vi.useFakeTimers();
+    environmentManager.setIsServer(() => false);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const manyLines = Array.from({ length: 1_250 }, (_, i) => `RAW-LINE-${i + 1}`).join("\n");
+      apiMock.fetchEnvelope.mockResolvedValue({
+        ok: true,
+        data: baseOutput({
+          events: [{ id: "raw-big", kind: "raw", text: manyLines }],
+        }),
+      });
+      const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+      env.click(env.findButton(en.output.view.plainText)!);
+      await flush();
+
+      const rawBox = env.findByTestId("output-raw")!;
+      const initialItems = env.findAll((el) => el.tagName === "LI");
+      expect(initialItems).toHaveLength(1_000);
+      expect(initialItems[0].textContent).toContain("251");
+      expect(initialItems[0].textContent).toContain("RAW-LINE-251");
+      expect(initialItems[999].textContent).toContain("1250");
+      expect(initialItems[999].textContent).toContain("RAW-LINE-1250");
+      expect(rawBox.textContent).not.toContain("RAW-LINE-1\n");
+
+      env.click(env.findButton(en.output.copy)!);
+      await flush();
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0][0]).toContain("RAW-LINE-1");
+      expect(writeText.mock.calls[0][0]).toContain("RAW-LINE-1250");
+
+      await advance(2_000);
+      await flush();
+      expect(env.findAll((el) => el.tagName === "LI")).toHaveLength(1_000);
+
+      const earlierBtn = env.findButton("Show earlier lines (250)");
+      expect(earlierBtn).not.toBeNull();
+      env.click(earlierBtn!);
+      await flush();
+      const expandedItems = env.findAll((el) => el.tagName === "LI");
+      expect(expandedItems).toHaveLength(1_250);
+      expect(expandedItems[0].textContent).toContain("RAW-LINE-1");
+      expect(env.findButton("Show earlier lines (250)")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows localized copy failure when clipboard rejects or is unavailable and resets when text changes", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    resolveOnce(baseOutput({
+      events: [{ id: "m1", kind: "raw", text: "FIRST-COPY-TEXT" }],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    env.click(env.findButton(en.output.view.plainText)!);
+    await flush();
+
+    env.click(env.findButton(en.output.copy)!);
+    await flush();
+    expect(env.findButton(en.output.copyFailed)).not.toBeNull();
+    expect(env.findButton(en.output.copied)).toBeNull();
+
+    resolveOnce(baseOutput({
+      events: [{ id: "m1", kind: "raw", text: "SECOND-COPY-TEXT" }],
+    }));
+    env.click(env.findButton(en.output.refresh)!);
+    await flush();
+    expect(env.findButton(en.output.copy)).not.toBeNull();
+    expect(env.findButton(en.output.copyFailed)).toBeNull();
+
+    vi.stubGlobal("navigator", {});
+    env.click(env.findButton(en.output.copy)!);
+    await flush();
+    expect(env.findButton(en.output.copyFailed)).not.toBeNull();
+    expect(env.findButton(en.output.copied)).toBeNull();
   });
 
   it("filters events and resets from the filtered-empty card", async () => {

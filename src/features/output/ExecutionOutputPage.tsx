@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Bot, GitBranch, Lock, RefreshCw } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
@@ -10,9 +10,11 @@ import { fetchEnvelope } from "@/lib/api";
 import { diffUrl } from "@/lib/diffUrl";
 import { outputApiUrl } from "@/lib/outputUrl";
 import type { ExecutionOutcome } from "@/lib/executions";
-import type { RunOutputResponse } from "@/types/output";
-import { OutputRawView } from "./OutputRawView";
+import type { OutputEvent, RunOutputResponse } from "@/types/output";
+import { OutputRawView, formatBytes } from "./OutputRawView";
 import { OutputTimeline, isEventExpanded, matchesOutputFilter, type BatchExpand, type OutputFilter } from "./OutputTimeline";
+
+const EMPTY_EVENTS: OutputEvent[] = [];
 
 const KNOWN_ERROR_CODES = new Set([
   "invalid-params",
@@ -92,19 +94,6 @@ function formatRelativeShort(ms: number): string {
   return `${Math.floor(minutes / 60)}h`;
 }
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KiB", "MiB", "GiB"];
-  let value = bytes;
-  let unit = -1;
-  do {
-    value /= 1024;
-    unit += 1;
-  } while (value >= 1024 && unit < units.length - 1);
-  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
-}
-
 function compactNumber(value: number): string {
   if (!Number.isFinite(value)) return "0";
   if (value < 1000) return String(value);
@@ -167,7 +156,8 @@ export function ExecutionOutputPage() {
   const [filter, setFilter] = useState<OutputFilter>("all");
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [batchExpand, setBatchExpand] = useState<BatchExpand>("default");
-  const [autoFollow, setAutoFollow] = useState(false);
+  const [autoFollowMode, setAutoFollowMode] = useState<"on" | "scroll-paused" | "off">("off");
+  const autoFollow = autoFollowMode === "on";
   const autoFollowRunKeyRef = useRef<string | null>(null);
   const identityRef = useRef<{
     runKey: string;
@@ -249,7 +239,7 @@ export function ExecutionOutputPage() {
     if (!data) return;
     if (autoFollowRunKeyRef.current === runKey) return;
     autoFollowRunKeyRef.current = runKey;
-    setAutoFollow(data.running);
+    setAutoFollowMode(data.running ? "on" : "off");
   }, [data, runKey]);
 
   useEffect(() => {
@@ -290,12 +280,15 @@ export function ExecutionOutputPage() {
     const el = scrollRef.current;
     if (!el) return;
     const distance = (el.scrollHeight ?? 0) - (el.scrollTop ?? 0) - (el.clientHeight ?? 0);
-    setAutoFollow(distance <= 80);
+    setAutoFollowMode((prev) => {
+      if (prev === "off") return "off";
+      return distance <= 80 ? "on" : "scroll-paused";
+    });
   }
 
   function jumpToLatest() {
     const el = scrollRef.current;
-    setAutoFollow(true);
+    setAutoFollowMode("on");
     if (!el) return;
     programmaticScrollRef.current = true;
     el.scrollTop = el.scrollHeight;
@@ -304,19 +297,28 @@ export function ExecutionOutputPage() {
     });
   }
 
-  function toggleEvent(id: string) {
-    const event = data?.events.find((ev) => ev.id === id);
+  const events = useMemo(() => data?.events ?? EMPTY_EVENTS, [data?.events]);
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const batchExpandRef = useRef(batchExpand);
+  batchExpandRef.current = batchExpand;
+
+  const toggleEvent = useCallback((id: string) => {
+    const event = eventsRef.current.find((ev) => ev.id === id);
     if (!event) return;
-    const isExpanded = isEventExpanded(event, expandedOverrides, batchExpand);
-    setExpandedOverrides((prev) => ({ ...prev, [id]: !isExpanded }));
-  }
+    setExpandedOverrides((prev) => ({
+      ...prev,
+      [id]: !isEventExpanded(event, prev, batchExpandRef.current),
+    }));
+  }, []);
+
+  const resetFilter = useCallback(() => setFilter("all"), []);
 
   function localizedError(message: string): string {
     const code = KNOWN_ERROR_CODES.has(message) ? message : "unavailable";
     return t(`errors.${code}`);
   }
 
-  const events = data?.events ?? [];
   const filterCounts: Record<OutputFilter, number> = {
     all: events.length,
     tools: events.filter((ev) => matchesOutputFilter(ev, "tools")).length,
@@ -477,7 +479,11 @@ export function ExecutionOutputPage() {
     if (viewMode === "plain") {
       return (
         <OutputRawView
+          key={runKey}
           events={events}
+          fileBytes={data.fileBytes}
+          readBytes={data.readBytes}
+          totalEventsParsed={data.totalEventsParsed}
           tailTruncated={data.tailTruncated}
           eventsTruncated={data.eventsTruncated}
           jaxflowOmitted={data.jaxflowOmitted}
@@ -491,7 +497,7 @@ export function ExecutionOutputPage() {
         expandedOverrides={expandedOverrides}
         batchExpand={batchExpand}
         onToggle={toggleEvent}
-        onResetFilter={() => setFilter("all")}
+        onResetFilter={resetFilter}
       />
     );
   })();
@@ -508,9 +514,9 @@ export function ExecutionOutputPage() {
           </span>
           <span className="rounded bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-muted">{data.runId}</span>
           {data.runtime || data.model ? (
-            <span className="inline-flex items-center gap-1 rounded border border-line bg-surface-2 px-1.5 py-0.5 text-[10.5px] text-muted">
-              <Bot className="h-3 w-3" aria-hidden />
-              {[data.runtime, data.model].filter(Boolean).join(" · ")}
+            <span className="inline-flex max-w-full min-w-0 items-center gap-1 rounded border border-line bg-surface-2 px-1.5 py-0.5 text-[10.5px] text-muted">
+              <Bot className="h-3 w-3 flex-none" aria-hidden />
+              <span className="min-w-0 truncate">{[data.runtime, data.model].filter(Boolean).join(" · ")}</span>
             </span>
           ) : null}
           {data.branch ? (
@@ -596,7 +602,19 @@ export function ExecutionOutputPage() {
         <Banner tone="info" title={t("banners.liveCaptureCappedTitle")} body={t("banners.liveCaptureCappedBody")} />
       ) : null}
       {warnings.includes("worker-not-observed") ? (
-        <Banner tone="warning" title={t("banners.workerNotObservedTitle")} body={t("banners.workerNotObservedBody")} />
+        graceState.runKey === runKey
+        && graceState.gracePollsRemaining > 0
+        && graceState.wasRunning
+        && !data.terminal
+        && data.outcome === "open" ? (
+          <Banner
+            tone="info"
+            title={t("banners.workerCheckingCompletionTitle")}
+            body={t("banners.workerCheckingCompletionBody")}
+          />
+        ) : (
+          <Banner tone="warning" title={t("banners.workerNotObservedTitle")} body={t("banners.workerNotObservedBody")} />
+        )
       ) : null}
       {warnings.includes("worker-status-unconfirmed") ? (
         <Banner tone="warning" title={t("banners.workerUnconfirmedTitle")} body={t("banners.workerUnconfirmedBody")} />
@@ -686,7 +704,7 @@ export function ExecutionOutputPage() {
           <button
             type="button"
             aria-pressed={autoFollow}
-            onClick={() => setAutoFollow((prev) => !prev)}
+            onClick={() => setAutoFollowMode((prev) => (prev === "on" ? "off" : "on"))}
             className={`min-h-8 rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
               autoFollow
                 ? "border-brand/40 bg-brand-soft text-brand"

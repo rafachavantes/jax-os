@@ -1672,8 +1672,10 @@
     "jumpToLatest": "Jump to latest ↓",
     "copy": "Copy",
     "copied": "Copied",
+    "copyFailed": "Copy failed",
     "card": {
       "assistant": "Assistant",
+      "toolFallback": "tool",
       "input": "Input",
       "output": "Output",
       "running": "Running",
@@ -1694,6 +1696,8 @@
     "banners": {
       "liveCaptureCappedTitle": "Live capture cap reached",
       "liveCaptureCappedBody": "The live file capture reached 40 MiB. New output is buffered in memory until the run completes, and auto-refresh slows to 15s to detect completion automatically.",
+      "workerCheckingCompletionTitle": "Checking for completion",
+      "workerCheckingCompletionBody": "No active worker process is currently observed. Rechecking briefly to confirm whether the run has finished.",
       "workerNotObservedTitle": "Worker not observed",
       "workerNotObservedBody": "No active worker process was confirmed for this run, so auto-polling is paused. Use Refresh to check again.",
       "workerUnconfirmedTitle": "Worker status unconfirmed",
@@ -1734,7 +1738,7 @@
     },
     "raw": {
       "title": "Plain text",
-      "truncatedNotice": "This transcript is truncated — showing the latest 2 MiB of the log.",
+      "showEarlierLines": "Show earlier lines ({remaining})",
       "detailOmittedMarker": "[detail omitted]",
       "truncatedMarker": "[truncated]"
     }
