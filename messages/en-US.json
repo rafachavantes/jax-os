@@ -1739,6 +1739,8 @@
     "raw": {
       "title": "Plain text",
       "showEarlierLines": "Show earlier lines ({remaining})",
+      "showNewerLines": "Newer lines ({count})",
+      "pageRange": "Lines {start}–{end} of {total}",
       "detailOmittedMarker": "[detail omitted]",
       "truncatedMarker": "[truncated]"
     }

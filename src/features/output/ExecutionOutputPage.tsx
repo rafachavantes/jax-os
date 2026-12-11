@@ -481,6 +481,7 @@ export function ExecutionOutputPage() {
         <OutputRawView
           key={runKey}
           events={events}
+          autoFollow={autoFollow}
           fileBytes={data.fileBytes}
           readBytes={data.readBytes}
           totalEventsParsed={data.totalEventsParsed}

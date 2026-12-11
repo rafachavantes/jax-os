@@ -44,7 +44,10 @@ function formatTimestamp(timestampMs?: number): string | null {
   if (timestampMs === undefined || !Number.isFinite(timestampMs)) return null;
   const d = new Date(timestampMs);
   if (!Number.isFinite(d.getTime())) return null;
-  return d.toISOString().slice(11, 19);
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  const ss = String(d.getUTCSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
 }
 
 const TOOL_ICONS = new Map<string, LucideIcon>([
@@ -62,55 +65,54 @@ export function CopyButton({ text }: { text: string }) {
   const t = useTranslations("output");
   const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
-  const textRef = useRef(text);
-  textRef.current = text;
+  const attemptRef = useRef(0);
+
+  function clearResetTimer() {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }
+
+  function scheduleReset(attempt: number) {
+    clearResetTimer();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      if (attemptRef.current === attempt) setStatus("idle");
+    }, 2500);
+  }
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      attemptRef.current += 1;
+      clearResetTimer();
     };
   }, []);
 
   useEffect(() => {
+    attemptRef.current += 1;
     setStatus("idle");
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    clearResetTimer();
   }, [text]);
 
   async function handleCopy() {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    const attempt = ++attemptRef.current;
+    clearResetTimer();
     const targetText = text;
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
       setStatus("failed");
-      timerRef.current = setTimeout(() => {
-        if (mountedRef.current) setStatus("idle");
-      }, 2500);
+      scheduleReset(attempt);
       return;
     }
     try {
       await navigator.clipboard.writeText(targetText);
-      if (!mountedRef.current || textRef.current !== targetText) return;
+      if (attemptRef.current !== attempt) return;
       setStatus("copied");
-      timerRef.current = setTimeout(() => {
-        if (mountedRef.current) setStatus("idle");
-      }, 2500);
+      scheduleReset(attempt);
     } catch {
-      if (!mountedRef.current || textRef.current !== targetText) return;
+      if (attemptRef.current !== attempt) return;
       setStatus("failed");
-      timerRef.current = setTimeout(() => {
-        if (mountedRef.current) setStatus("idle");
-      }, 2500);
+      scheduleReset(attempt);
     }
   }
 
@@ -221,6 +223,7 @@ export const OutputEventCard = memo(function OutputEventCard({
 
   if (event.kind === "tool") {
     const Icon = TOOL_ICONS.get(event.tool ?? "") ?? Wrench;
+    const toolLabel = event.tool || t("card.toolFallback");
     const duration = formatDuration(event.durationMs);
     const statusLabel = event.status === "running"
       ? t("card.running")
@@ -241,8 +244,11 @@ export const OutputEventCard = memo(function OutputEventCard({
             className="flex min-h-8 w-full flex-wrap items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-surface-2"
           >
             <Icon className="h-3.5 w-3.5 flex-none text-muted" aria-hidden />
-            <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-muted">
-              {event.tool || t("card.toolFallback")}
+            <span
+              title={toolLabel}
+              className="max-w-[9rem] shrink-0 truncate rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-muted"
+            >
+              {toolLabel}
             </span>
             <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">{event.title ?? ""}</span>
             {duration ? <span className="font-mono text-[10.5px] text-muted">{duration}</span> : null}

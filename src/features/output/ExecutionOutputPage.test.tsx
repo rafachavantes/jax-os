@@ -540,19 +540,37 @@ describe("ExecutionOutputPage — timeline and safe Markdown", () => {
     expect(env.container.textContent).toContain("UNNAMED-TOOL");
   });
 
-  it("omits out-of-range and NaN timestamps cleanly without throwing", async () => {
+  it("omits out-of-range and NaN timestamps cleanly and formats extended-year UTC timestamps without slicing ISO strings", async () => {
     resolveOnce(baseOutput({
       events: [
         { id: "m-big", kind: "message", text: "OUT-OF-RANGE-TS", timestampMs: 9e15 },
         { id: "m-nan", kind: "message", text: "NAN-TS", timestampMs: Number.NaN },
+        { id: "m-max", kind: "message", text: "MAX-DATE-TS", timestampMs: 8.64e15 },
         { id: "m-ok", kind: "message", text: "VALID-TS", timestampMs: Date.UTC(2026, 0, 1, 12, 34, 56) },
       ],
     }));
     const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
     expect(env.container.textContent).toContain("OUT-OF-RANGE-TS");
     expect(env.container.textContent).toContain("NAN-TS");
+    expect(env.container.textContent).toContain("MAX-DATE-TS");
+    expect(env.container.textContent).toContain("00:00:00");
+    expect(env.container.textContent).not.toContain("13T00:00");
     expect(env.container.textContent).toContain("VALID-TS");
     expect(env.container.textContent).toContain("12:34:56");
+  });
+
+  it("truncates long unbroken tool badge names while preserving the full tool name in title", async () => {
+    const longTool = "very_long_unbroken_mcp_tool_name_0123456789abcdef0123456789abcd";
+    resolveOnce(baseOutput({
+      events: [toolEvent({ id: "long-tool", tool: longTool, title: "LONG-TOOL-TITLE", durationMs: 1200 })],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    const badge = env.findAll((el) => el.tagName === "SPAN" && el.textContent.trim() === longTool)[0];
+    expect(badge).toBeTruthy();
+    expect(badge.getAttribute("title")).toBe(longTool);
+    expect(badge.className).toContain("truncate");
+    expect(badge.className).toContain("shrink-0");
+    expect(badge.className).toContain("max-w-[9rem]");
   });
 
   it("wraps Markdown tables in overflow-x-auto and constrains the runtime/model header chip", async () => {
@@ -785,13 +803,13 @@ describe("ExecutionOutputPage — views, filters, and states", () => {
     expect(omitNotices).not.toContain("events.");
   });
 
-  it("bounds initial raw view rows to 1000, expands earlier lines on click, copies full transcript, and stays steady on 1s ticks", async () => {
+  it("bounds raw view to fixed 1000-line pages with Earlier/Newer navigation, copies full transcript, and stays steady on 1s ticks", async () => {
     vi.useFakeTimers();
     environmentManager.setIsServer(() => false);
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     try {
-      const manyLines = Array.from({ length: 1_250 }, (_, i) => `RAW-LINE-${i + 1}`).join("\n");
+      const manyLines = Array.from({ length: 2_500 }, (_, i) => `RAW-LINE-${i + 1}`).join("\n");
       apiMock.fetchEnvelope.mockResolvedValue({
         ok: true,
         data: baseOutput({
@@ -802,33 +820,182 @@ describe("ExecutionOutputPage — views, filters, and states", () => {
       env.click(env.findButton(en.output.view.plainText)!);
       await flush();
 
-      const rawBox = env.findByTestId("output-raw")!;
       const initialItems = env.findAll((el) => el.tagName === "LI");
       expect(initialItems).toHaveLength(1_000);
-      expect(initialItems[0].textContent).toContain("251");
-      expect(initialItems[0].textContent).toContain("RAW-LINE-251");
-      expect(initialItems[999].textContent).toContain("1250");
-      expect(initialItems[999].textContent).toContain("RAW-LINE-1250");
-      expect(rawBox.textContent).not.toContain("RAW-LINE-1\n");
+      expect(initialItems[0].textContent).toContain("1501");
+      expect(initialItems[0].textContent).toContain("RAW-LINE-1501");
+      expect(initialItems[999].textContent).toContain("2500");
+      expect(initialItems[999].textContent).toContain("RAW-LINE-2500");
+      expect(env.findButton("Newer lines (1000)")).toBeNull();
 
       env.click(env.findButton(en.output.copy)!);
       await flush();
       expect(writeText).toHaveBeenCalledTimes(1);
       expect(writeText.mock.calls[0][0]).toContain("RAW-LINE-1");
-      expect(writeText.mock.calls[0][0]).toContain("RAW-LINE-1250");
+      expect(writeText.mock.calls[0][0]).toContain("RAW-LINE-2500");
 
       await advance(2_000);
       await flush();
       expect(env.findAll((el) => el.tagName === "LI")).toHaveLength(1_000);
 
-      const earlierBtn = env.findButton("Show earlier lines (250)");
+      const earlierBtn = env.findButton("Show earlier lines (1500)");
       expect(earlierBtn).not.toBeNull();
       env.click(earlierBtn!);
       await flush();
-      const expandedItems = env.findAll((el) => el.tagName === "LI");
-      expect(expandedItems).toHaveLength(1_250);
-      expect(expandedItems[0].textContent).toContain("RAW-LINE-1");
-      expect(env.findButton("Show earlier lines (250)")).toBeNull();
+      const olderItems = env.findAll((el) => el.tagName === "LI");
+      expect(olderItems).toHaveLength(1_000);
+      expect(olderItems[0].textContent).toContain("501");
+      expect(olderItems[0].textContent).toContain("RAW-LINE-501");
+      expect(olderItems[999].textContent).toContain("1500");
+      expect(olderItems[999].textContent).toContain("RAW-LINE-1500");
+      expect(env.findButton("Show earlier lines (500)")).not.toBeNull();
+      const newerBtn = env.findButton("Newer lines (1000)");
+      expect(newerBtn).not.toBeNull();
+
+      env.click(newerBtn!);
+      await flush();
+      const returnedItems = env.findAll((el) => el.tagName === "LI");
+      expect(returnedItems).toHaveLength(1_000);
+      expect(returnedItems[0].textContent).toContain("1501");
+      expect(returnedItems[0].textContent).toContain("RAW-LINE-1501");
+      expect(returnedItems[999].textContent).toContain("2500");
+      expect(returnedItems[999].textContent).toContain("RAW-LINE-2500");
+      expect(env.findButton("Newer lines (1000)")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps raw view anchored across live polls while Auto-follow is off and snaps to latest when re-enabled", async () => {
+    const firstChunk = Array.from({ length: 1_000 }, (_, i) => `CHUNK1-LINE-${i + 1}`).join("\n");
+    const secondChunk = Array.from({ length: 1_000 }, (_, i) => `CHUNK2-LINE-${i + 1}`).join("\n");
+    resolveOnce(baseOutput({
+      events: [{ id: "ev-1", kind: "raw", text: firstChunk }],
+    }));
+    const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+    env.click(env.findButton(en.output.view.plainText)!);
+    await flush();
+
+    const toggle = env.findButton(en.output.autoFollow)!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    env.click(toggle);
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+    const beforeItems = env.findAll((el) => el.tagName === "LI");
+    expect(beforeItems).toHaveLength(1_000);
+    expect(beforeItems[0].textContent).toContain("CHUNK1-LINE-1");
+    expect(beforeItems[999].textContent).toContain("CHUNK1-LINE-1000");
+
+    resolveOnce(baseOutput({
+      events: [
+        { id: "ev-1", kind: "raw", text: firstChunk },
+        { id: "ev-2", kind: "raw", text: secondChunk },
+      ],
+    }));
+    env.click(env.findButton(en.output.refresh)!);
+    await flush();
+
+    const anchoredItems = env.findAll((el) => el.tagName === "LI");
+    expect(anchoredItems).toHaveLength(1_000);
+    expect(anchoredItems[0].textContent).toContain("CHUNK1-LINE-1");
+    expect(anchoredItems[999].textContent).toContain("CHUNK1-LINE-1000");
+    expect(env.findButton("Newer lines (1000)")).not.toBeNull();
+
+    // If the anchored event drops out of the server's window, fall back cleanly to index 0
+    const thirdChunk = Array.from({ length: 1_200 }, (_, i) => `CHUNK3-LINE-${i + 1}`).join("\n");
+    resolveOnce(baseOutput({
+      events: [{ id: "ev-3", kind: "raw", text: thirdChunk }],
+    }));
+    env.click(env.findButton(en.output.refresh)!);
+    await flush();
+    const fallbackItems = env.findAll((el) => el.tagName === "LI");
+    expect(fallbackItems).toHaveLength(1_000);
+    expect(fallbackItems[0].textContent).toContain("CHUNK3-LINE-1");
+    expect(fallbackItems[999].textContent).toContain("CHUNK3-LINE-1000");
+
+    // Re-enabling Auto-follow snaps straight to the latest 1,000 lines
+    env.click(toggle);
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    const snappedItems = env.findAll((el) => el.tagName === "LI");
+    expect(snappedItems).toHaveLength(1_000);
+    expect(snappedItems[0].textContent).toContain("CHUNK3-LINE-201");
+    expect(snappedItems[999].textContent).toContain("CHUNK3-LINE-1200");
+  });
+
+  it("ignores stale overlapping clipboard promises so only the latest CopyButton attempt owns feedback and timer", async () => {
+    vi.useFakeTimers();
+    environmentManager.setIsServer(() => false);
+    const deferred = () => {
+      let resolve!: () => void;
+      let reject!: (err: Error) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const d1 = deferred();
+    const d2 = deferred();
+    const d3 = deferred();
+    const d4 = deferred();
+    const writeText = vi.fn()
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise)
+      .mockReturnValueOnce(d3.promise)
+      .mockReturnValueOnce(d4.promise);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      apiMock.fetchEnvelope.mockResolvedValue({
+        ok: true,
+        data: baseOutput({
+          running: false,
+          terminal: true,
+          outcome: "success",
+          workerObservation: undefined,
+          events: [{ id: "c1", kind: "raw", text: "COPY-RACE-TEXT" }],
+        }),
+      });
+      const env = await mountPage(`/executions/output?project=jax-os&run=${RUN}`);
+      env.click(env.findButton(en.output.view.plainText)!);
+      await flush();
+
+      // Case 1: first rejects after second resolves
+      env.click(env.findButton(en.output.copy)!);
+      env.click(env.findButton(en.output.copy)!);
+      d2.resolve();
+      await flush();
+      expect(env.findButton(en.output.copied)).not.toBeNull();
+
+      await advance(1_000);
+      d1.reject(new Error("stale reject"));
+      await flush();
+      expect(env.findButton(en.output.copied)).not.toBeNull();
+      expect(env.findButton(en.output.copyFailed)).toBeNull();
+
+      await advance(1_400);
+      expect(env.findButton(en.output.copied)).not.toBeNull();
+      await advance(200);
+      expect(env.findButton(en.output.copy)).not.toBeNull();
+
+      // Case 2: first resolves after second rejects
+      env.click(env.findButton(en.output.copy)!);
+      env.click(env.findButton(en.output.copy)!);
+      d4.reject(new Error("newer reject"));
+      await flush();
+      expect(env.findButton(en.output.copyFailed)).not.toBeNull();
+
+      await advance(1_000);
+      d3.resolve();
+      await flush();
+      expect(env.findButton(en.output.copyFailed)).not.toBeNull();
+      expect(env.findButton(en.output.copied)).toBeNull();
+
+      await advance(1_400);
+      expect(env.findButton(en.output.copyFailed)).not.toBeNull();
+      await advance(200);
+      expect(env.findButton(en.output.copy)).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
