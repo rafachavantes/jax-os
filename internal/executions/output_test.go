@@ -1,12 +1,22 @@
 package executions
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
 )
 
 func TestOutputRedactHashStable(t *testing.T) {
@@ -839,4 +849,847 @@ func TestOutputParserFormatAndCoverageHint(t *testing.T) {
 		coverageHintFor("claude", "builder") != "plain-text" {
 		t.Fatal("coverage hints wrong")
 	}
+}
+
+func getRunState(runID, project, outcome string, terminal bool) db.CurrentExecutionState {
+	row := &db.ExecutionRow{
+		Destination: project,
+		RunID:       runID,
+		Outcome:     outcome,
+		Terminal:    terminal,
+	}
+	return db.CurrentExecutionState{Destination: project, RunID: runID, Row: row}
+}
+
+func outputFixture(t *testing.T) (root, repo, runID string) {
+	t.Helper()
+	root = t.TempDir()
+	repo = filepath.Join(root, "demo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root, repo, "111111111111"
+}
+
+func shortOutputFixture(t *testing.T) (root, repo string) {
+	t.Helper()
+	root, err := os.MkdirTemp("", "jaxout-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	repo = filepath.Join(root, "demo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root, repo
+}
+
+func writeOutputLauncher(t *testing.T, root string) string {
+	t.Helper()
+	launcher := filepath.Join(root, "bin", "jaxos")
+	writeFile(t, launcher, "#!/bin/sh\n")
+	if err := os.Chmod(launcher, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return launcher
+}
+
+func writeOutputManifest(t *testing.T, repo, runID, project, extra string) {
+	t.Helper()
+	manifest := `{"run_id":"` + runID + `","project":"` + project + `","repo":"` + repo + `","kind":"build","role":"builder","runtime":"opencode-builder","session":"sess-1"` + extra + `}`
+	writeFile(t, filepath.Join(repo, ".local", "runs", runID, "manifest.json"), manifest)
+}
+
+func writeOutputChildLog(t *testing.T, repo, runID, content string) {
+	t.Helper()
+	writeFile(t, filepath.Join(repo, ".local", "runs", runID, "child.log"), content)
+}
+
+func terminalOutputDeps(root, runID string) OutputDeps {
+	state := getRunState(runID, "demo", "success", true)
+	return OutputDeps{
+		ReposRoot: root,
+		Now:       time.Now,
+		GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+			return []db.CurrentExecutionState{state}, nil
+		},
+	}
+}
+
+func TestGetRunOutputValidationAndContainment(t *testing.T) {
+	root, _, runID := outputFixture(t)
+	for _, q := range []OutputQuery{
+		{Project: "", RunID: runID},
+		{Project: "demo", RunID: "../secret"},
+		{Project: "demo", RunID: "nothex"},
+		{Project: strings.Repeat("x", 65), RunID: runID},
+	} {
+		if _, err := GetRunOutput(context.Background(), q, OutputDeps{ReposRoot: root}); err == nil || err.Error() != "invalid-params" {
+			t.Fatalf("query %+v err = %v, want invalid-params", q, err)
+		}
+	}
+	if _, err := GetRunOutput(context.Background(), OutputQuery{Project: "../secret", RunID: runID}, OutputDeps{ReposRoot: root}); err == nil || err.Error() != "unknown-project" {
+		t.Fatalf("traversal err = %v, want unknown-project", err)
+	}
+
+	padRoot := t.TempDir()
+	padRepo := filepath.Join(padRoot, " demo ")
+	if err := os.MkdirAll(filepath.Join(padRepo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeOutputManifest(t, padRepo, runID, " demo ", "")
+	writeOutputChildLog(t, padRepo, runID, "hello\n")
+	resp, err := GetRunOutput(context.Background(), OutputQuery{Project: " demo ", RunID: runID}, OutputDeps{
+		ReposRoot: padRoot,
+		GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+			return []db.CurrentExecutionState{getRunState(runID, " demo ", "success", true)}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("space-padded project: %v", err)
+	}
+	if resp.Project != " demo " || resp.OutputState != "present" {
+		t.Fatalf("space-padded response: %+v", resp)
+	}
+
+	zeroRoot, zeroRepo, zeroRun := outputFixture(t)
+	writeOutputManifest(t, zeroRepo, zeroRun, "demo", "")
+	writeOutputChildLog(t, zeroRepo, zeroRun, "zero valued deps\n")
+	resp, err = GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: zeroRun}, terminalOutputDeps(zeroRoot, zeroRun))
+	if err != nil || resp.OutputState != "present" {
+		t.Fatalf("zero-valued defaults: %+v err=%v", resp, err)
+	}
+}
+
+func TestGetRunOutputManifestErrorMapping(t *testing.T) {
+	runID := "111111111111"
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, repo string)
+		want  string
+	}{
+		{"missing", func(t *testing.T, repo string) {}, "run-not-found"},
+		{"symlink", func(t *testing.T, repo string) {
+			target := filepath.Join(repo, ".local", "runs", runID, "real.json")
+			writeFile(t, target, `{"run_id":"`+runID+`"}`)
+			if err := os.Symlink(target, filepath.Join(repo, ".local", "runs", runID, "manifest.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, "outside-allowlist"},
+		{"fifo", func(t *testing.T, repo string) {
+			if err := unix.Mkfifo(filepath.Join(repo, ".local", "runs", runID, "manifest.json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "invalid-manifest"},
+		{"socket", func(t *testing.T, repo string) {
+			ln, err := net.Listen("unix", filepath.Join(repo, ".local", "runs", runID, "manifest.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ln.Close() })
+		}, "invalid-manifest"},
+		{"oversized", func(t *testing.T, repo string) {
+			writeFile(t, filepath.Join(repo, ".local", "runs", runID, "manifest.json"), strings.Repeat("a", 65<<10))
+		}, "invalid-manifest"},
+		{"invalid-json", func(t *testing.T, repo string) {
+			writeFile(t, filepath.Join(repo, ".local", "runs", runID, "manifest.json"), "{not json")
+		}, "invalid-manifest"},
+		{"identity-mismatch", func(t *testing.T, repo string) {
+			writeOutputManifest(t, repo, runID, "other-project", "")
+		}, "invalid-manifest"},
+		{"repo-mismatch", func(t *testing.T, repo string) {
+			other := filepath.Join(filepath.Dir(repo), "other")
+			writeFile(t, filepath.Join(repo, ".local", "runs", runID, "manifest.json"),
+				`{"run_id":"`+runID+`","project":"demo","repo":"`+other+`","kind":"build","role":"builder"}`)
+		}, "invalid-manifest"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := ""
+			var repo string
+			if tc.name == "socket" {
+				root, repo = shortOutputFixture(t)
+			} else {
+				root, repo, _ = outputFixture(t)
+			}
+			if err := os.MkdirAll(filepath.Join(repo, ".local", "runs", runID), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, repo)
+			_, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err = %v, want %s", err, tc.want)
+			}
+		})
+	}
+	if os.Geteuid() != 0 {
+		t.Run("unreadable", func(t *testing.T) {
+			root, repo, _ := outputFixture(t)
+			writeOutputManifest(t, repo, runID, "demo", "")
+			path := filepath.Join(repo, ".local", "runs", runID, "manifest.json")
+			if err := os.Chmod(path, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			_, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+			if err == nil || err.Error() != "output-read-failed" {
+				t.Fatalf("err = %v, want output-read-failed", err)
+			}
+		})
+	}
+}
+
+func TestGetRunOutputChildLogContainment(t *testing.T) {
+	runID := "111111111111"
+	symlinkCases := []struct {
+		name    string
+		prepare func(t *testing.T, repo string)
+	}{
+		{"local-dir", func(t *testing.T, repo string) {
+			target := filepath.Join(filepath.Dir(repo), "outside-local")
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(repo, ".local")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"runs-dir", func(t *testing.T, repo string) {
+			if err := os.MkdirAll(filepath.Join(repo, ".local"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(filepath.Dir(repo), "outside-runs")
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(repo, ".local", "runs")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"run-dir", func(t *testing.T, repo string) {
+			if err := os.MkdirAll(filepath.Join(repo, ".local", "runs"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(filepath.Dir(repo), "outside-run")
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(repo, ".local", "runs", runID)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"child-log", func(t *testing.T, repo string) {
+			if err := os.MkdirAll(filepath.Join(repo, ".local", "runs", runID), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(filepath.Dir(repo), "outside.log")
+			writeFile(t, target, "outside\n")
+			if err := os.Symlink(target, filepath.Join(repo, ".local", "runs", runID, "child.log")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range symlinkCases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo, _ := outputFixture(t)
+			tc.prepare(t, repo)
+			writeOutputManifest(t, repo, runID, "demo", "")
+			_, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+			if err == nil || err.Error() != "outside-allowlist" {
+				t.Fatalf("err = %v, want outside-allowlist", err)
+			}
+		})
+	}
+	t.Run("fifo", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		if err := unix.Mkfifo(filepath.Join(repo, ".local", "runs", runID, "child.log"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+		if err == nil || err.Error() != "outside-allowlist" {
+			t.Fatalf("err = %v, want outside-allowlist", err)
+		}
+	})
+	t.Run("socket", func(t *testing.T) {
+		root, repo := shortOutputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		ln, err := net.Listen("unix", filepath.Join(repo, ".local", "runs", runID, "child.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		_, err = GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+		if err == nil || err.Error() != "outside-allowlist" {
+			t.Fatalf("err = %v, want outside-allowlist", err)
+		}
+	})
+}
+
+func TestGetRunOutputSnapshotBoundary(t *testing.T) {
+	runID := "111111111111"
+	t.Run("append-after-stat", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "snapshot-line\n")
+		outputAfterStatHook = func(got string) {
+			f, err := os.OpenFile(got, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Errorf("append: %v", err)
+				return
+			}
+			_, _ = f.WriteString("post-stat-line\n")
+			_ = f.Close()
+			_ = os.Chtimes(got, time.Now().Add(time.Hour), time.Now().Add(time.Hour))
+		}
+		t.Cleanup(func() { outputAfterStatHook = nil })
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+		outputAfterStatHook = nil
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.FileBytes != int64(len("snapshot-line\n")) {
+			t.Fatalf("fileBytes = %d", resp.FileBytes)
+		}
+		if resp.OutputState != "present" || len(resp.Events) != 1 || strings.Contains(resp.Events[0].Text, "post-stat-line") {
+			t.Fatalf("snapshot not respected: %+v", resp.Events)
+		}
+		if resp.LastOutputAt == "" {
+			t.Fatal("lastOutputAt should come from the snapshot")
+		}
+	})
+	t.Run("truncate-to-zero", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "line\n")
+		outputAfterStatHook = func(got string) { _ = os.Truncate(got, 0) }
+		t.Cleanup(func() { outputAfterStatHook = nil })
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+		outputAfterStatHook = nil
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.OutputState != "empty" || resp.Format != "empty" || resp.FileBytes != 0 || resp.ReadBytes != 0 || resp.LastOutputAt != "" || len(resp.Events) != 0 {
+			t.Fatalf("truncate-to-zero: %+v", resp)
+		}
+	})
+	t.Run("truncate-mid-file", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "line1\nline2\n")
+		outputAfterStatHook = func(got string) { _ = os.Truncate(got, 3) }
+		t.Cleanup(func() { outputAfterStatHook = nil })
+		_, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+		outputAfterStatHook = nil
+		if err == nil || err.Error() != "output-read-failed" {
+			t.Fatalf("err = %v, want output-read-failed", err)
+		}
+	})
+	t.Run("non-eof-read-error", func(t *testing.T) {
+		faulty := &faultReader{err: errors.New("io failure")}
+		if _, err := streamChildLog(faulty, 100, "mtime", true, true, outputCaptureHeadCap); err == nil || err.Error() != "output-read-failed" {
+			t.Fatalf("err = %v, want output-read-failed", err)
+		}
+		syscallErr := &faultReader{err: unix.EIO}
+		if _, err := streamChildLog(syscallErr, 100, "mtime", true, true, outputCaptureHeadCap); err == nil || err.Error() != "output-read-failed" {
+			t.Fatalf("err = %v, want output-read-failed", err)
+		}
+	})
+}
+
+type faultReader struct {
+	err error
+}
+
+func (f *faultReader) Read([]byte) (int, error) { return 0, f.err }
+
+func TestGetRunOutputWithholdsIncompleteTrailingRecord(t *testing.T) {
+	partial := `{"type":"text","timestamp":1,"part":{"text":"partial-message"}}`
+	result, err := streamChildLog(strings.NewReader(partial), int64(len(partial)), "mtime", false, false, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.FileBytes != int64(len(partial)) || result.ReadBytes != 0 || len(result.Events) != 0 || result.OutputState != "empty" {
+		t.Fatalf("incomplete record not withheld: %+v", result)
+	}
+	complete := partial + "\n"
+	result, err = streamChildLog(strings.NewReader(complete), int64(len(complete)), "mtime", false, false, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 || result.Events[0].Text != "partial-message" {
+		t.Fatalf("complete record not emitted: %+v", result.Events)
+	}
+
+	root, repo, _ := outputFixture(t)
+	writeOutputManifest(t, repo, "111111111111", "demo", "")
+	writeOutputChildLog(t, repo, "111111111111", partial)
+	deps := OutputDeps{
+		ReposRoot: root,
+		Now:       time.Now,
+		Tmux:      func(context.Context) (string, error) { return "", errors.New("no tmux") },
+		Proc:      fakeProc{},
+		GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+			return []db.CurrentExecutionState{getRunState("111111111111", "demo", "open", false)}, nil
+		},
+	}
+	resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: "111111111111"}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Terminal || len(resp.Events) != 0 || resp.ReadBytes != 0 {
+		t.Fatalf("non-terminal response must withhold: %+v", resp)
+	}
+}
+
+func TestGetRunOutputMissingEmptyAndCoverage(t *testing.T) {
+	runID := "111111111111"
+	t.Run("missing", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.OutputState != "missing" || resp.Format != "empty" {
+			t.Fatalf("missing response: %+v", resp)
+		}
+	})
+	t.Run("claude-reviewer-empty", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeFile(t, filepath.Join(repo, ".local", "runs", runID, "manifest.json"),
+			`{"run_id":"`+runID+`","project":"demo","repo":"`+repo+`","kind":"spec","role":"reviewer","runtime":"claude"}`)
+		writeOutputChildLog(t, repo, runID, "")
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.OutputState != "empty" || resp.CoverageHint != "stderr-only" || resp.LastOutputAt != "" || !resp.NonInteractive {
+			t.Fatalf("claude reviewer: %+v", resp)
+		}
+	})
+}
+
+func TestReadChildLogLiveCaptureCap(t *testing.T) {
+	_, repo, runID := outputFixture(t)
+	writeOutputChildLog(t, repo, runID, "0123456789ABCDEF\n")
+	result, err := readChildLogBounded(repo, runID, true, false, 1<<20, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.LiveCaptureCapped {
+		t.Fatalf("expected liveCaptureCapped: %+v", result)
+	}
+	result, err = readChildLogBounded(repo, runID, false, true, 1<<20, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.LiveCaptureCapped {
+		t.Fatal("terminal run must not report liveCaptureCapped")
+	}
+}
+
+func TestGetRunOutputScanCeiling(t *testing.T) {
+	runID := "111111111111"
+	root, repo, _ := outputFixture(t)
+	writeOutputManifest(t, repo, runID, "demo", "")
+	writeOutputChildLog(t, repo, runID, strings.Repeat("a", 200))
+	deps := terminalOutputDeps(root, runID)
+	deps.MaxScanBytes = 100
+	if _, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps); err == nil || err.Error() != "output-read-failed" {
+		t.Fatalf("err = %v, want output-read-failed", err)
+	}
+	deps.MaxScanBytes = 1 << 20
+	resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+	if err != nil {
+		t.Fatalf("under custom cap should pass: %v", err)
+	}
+	if resp.OutputState != "present" {
+		t.Fatalf("state = %s", resp.OutputState)
+	}
+	if outputMaxScanBytes != 128<<20 || outputCaptureHeadCap != 40<<20 || outputReadMaxBytes != 2<<20 {
+		t.Fatal("scan/read/capture constants drifted")
+	}
+}
+
+func TestStreamChildLogPEMAndOverflow(t *testing.T) {
+	content := "preface\n-----BEGIN RSA PRIVATE KEY-----\nSECRETKEYBODY\n-----END RSA PRIVATE KEY-----\nafter\n"
+	result, err := streamChildLog(strings.NewReader(content), int64(len(content)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serialized, _ := json.Marshal(result.Events)
+	if strings.Contains(string(serialized), "SECRETKEYBODY") {
+		t.Fatalf("PEM body leaked: %s", serialized)
+	}
+	if !strings.Contains(string(serialized), "after") {
+		t.Fatalf("post-PEM text lost: %s", serialized)
+	}
+
+	body := strings.Repeat("Z", 2<<20+100)
+	tail := "-----BEGIN RSA PRIVATE KEY-----\n" + body
+	result, err = streamChildLog(strings.NewReader(tail), int64(len(tail)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serialized, _ = json.Marshal(result.Events)
+	if strings.Contains(string(serialized), "ZZZZZZZZ") {
+		t.Fatal("large PEM tail leaked body bytes")
+	}
+
+	overflow := strings.Repeat("y", 2<<20+10) + "\n"
+	result, err = streamChildLog(strings.NewReader(overflow), int64(len(overflow)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 || result.Events[0].ID != "raw-0-0" ||
+		result.Events[0].Text != "[REDACTED: single line exceeds 2 MiB display window]" {
+		t.Fatalf("overflow-with-newline event = %+v", result.Events)
+	}
+	noNewline := strings.Repeat("z", 2<<20+10)
+	result, err = streamChildLog(strings.NewReader(noNewline), int64(len(noNewline)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 1 || result.Events[0].ID != "raw-0-0" {
+		t.Fatalf("overflow-without-newline event = %+v", result.Events)
+	}
+
+	exact := strings.Repeat("q", 2<<20) + "\nafter-exact\n"
+	result, err = streamChildLog(strings.NewReader(exact), int64(len(exact)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serialized, _ = json.Marshal(result.Events)
+	if !strings.Contains(string(serialized), "after-exact") {
+		t.Fatalf("exact 2 MiB line must not enter overflow mode: %s", serialized)
+	}
+	over := strings.Repeat("q", 2<<20+1) + "\nafter-over\n"
+	result, err = streamChildLog(strings.NewReader(over), int64(len(over)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serialized, _ = json.Marshal(result.Events)
+	if strings.Contains(string(serialized), "after-over") {
+		t.Fatalf("2 MiB+1 line must enter overflow mode and withhold: %s", serialized)
+	}
+}
+
+func TestStreamChildLogOversizedLineOmissionMarker(t *testing.T) {
+	marker := "[jaxflow: 4096 bytes omitted]"
+	content := strings.Repeat("a", 2<<20) + marker + "\n" + "post-line\n"
+	result, err := streamChildLog(strings.NewReader(content), int64(len(content)), "mtime", false, true, outputCaptureHeadCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.JaxflowOmitted {
+		t.Fatal("oversized capture cut must set jaxflowOmitted")
+	}
+	serialized, _ := json.Marshal(result.Events)
+	if strings.Contains(string(serialized), "post-line") {
+		t.Fatalf("post-overflow line must stay withheld: %s", serialized)
+	}
+}
+
+func TestGetRunOutputDBAndLiveness(t *testing.T) {
+	runID := "111111111111"
+	t.Run("observed", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		launcher := filepath.Join(root, "bin", "jaxos")
+		writeFile(t, launcher, "#!/bin/sh\n")
+		if err := os.Chmod(launcher, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "live line\n")
+		manifestPath := filepath.Join(repo, ".local", "runs", runID, "manifest.json")
+		old := time.Now().Add(-5 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
+		state := getRunState(runID, "demo", "open", false)
+		state.Row.AttemptStartedAt = &old
+		state.AttemptStartedAt = &old
+		proc := fakeProc{
+			stats:    map[int]string{100: fakeStat(100, "777"), 200: fakeStat(200, "888")},
+			children: map[int][]int{100: {200}},
+			cmdline: map[int][]string{
+				100: {"/bin/sh"},
+				200: {launcher, "flow", "--run-worker", manifestPath},
+			},
+			cwd: map[int]string{200: repo},
+			exe: map[int]string{200: launcher},
+		}
+		deps := OutputDeps{
+			ReposRoot:    root,
+			Now:          time.Now,
+			Tmux:         func(context.Context) (string, error) { return "%1 100 sess-1\n", nil },
+			Proc:         proc,
+			LauncherPath: launcher,
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return []db.CurrentExecutionState{state}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !resp.Running || resp.WorkerObservation != "observed" || resp.Terminal {
+			t.Fatalf("observed run: %+v", resp)
+		}
+	})
+	t.Run("completion-race-recheck", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "done line\n")
+		old := "2020-01-01T00:00:00Z"
+		openState := getRunState(runID, "demo", "open", false)
+		openState.Row.AttemptStartedAt = &old
+		openState.AttemptStartedAt = &old
+		terminalState := getRunState(runID, "demo", "success", true)
+		calls := 0
+		deps := OutputDeps{
+			ReposRoot:    root,
+			Now:          time.Now,
+			Tmux:         func(context.Context) (string, error) { return "", nil },
+			Proc:         fakeProc{},
+			LauncherPath: writeOutputLauncher(t, root),
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				calls++
+				if calls == 1 {
+					return []db.CurrentExecutionState{openState}, nil
+				}
+				return []db.CurrentExecutionState{terminalState}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !resp.Terminal || resp.Running || resp.Outcome != "success" || resp.WorkerObservation != "" {
+			t.Fatalf("completion race not adopted: %+v", resp)
+		}
+		for _, warning := range resp.Warnings {
+			if warning == "worker-not-observed" {
+				t.Fatalf("race adoption must not warn: %+v", resp.Warnings)
+			}
+		}
+		if calls != 2 {
+			t.Fatalf("recheck calls = %d", calls)
+		}
+	})
+	t.Run("stale-open", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "x\n")
+		old := "2020-01-01T00:00:00Z"
+		state := getRunState(runID, "demo", "open", false)
+		state.Row.AttemptStartedAt = &old
+		state.AttemptStartedAt = &old
+		deps := OutputDeps{
+			ReposRoot:    root,
+			Now:          time.Now,
+			Tmux:         func(context.Context) (string, error) { return "", nil },
+			Proc:         fakeProc{},
+			LauncherPath: writeOutputLauncher(t, root),
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return []db.CurrentExecutionState{state}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Running || resp.WorkerObservation != "no-worker-observed" {
+			t.Fatalf("stale open: %+v", resp)
+		}
+		found := false
+		for _, warning := range resp.Warnings {
+			found = found || warning == "worker-not-observed"
+		}
+		if !found {
+			t.Fatalf("missing worker-not-observed: %+v", resp.Warnings)
+		}
+	})
+	t.Run("unknown", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "x\n")
+		state := getRunState(runID, "demo", "open", false)
+		deps := OutputDeps{
+			ReposRoot: root,
+			Now:       time.Now,
+			Tmux:      func(context.Context) (string, error) { return "", errors.New("tmux boom") },
+			Proc:      fakeProc{},
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return []db.CurrentExecutionState{state}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Running || resp.WorkerObservation != "unknown" {
+			t.Fatalf("unknown observation: %+v", resp)
+		}
+		found := false
+		for _, warning := range resp.Warnings {
+			found = found || warning == "worker-status-unconfirmed"
+		}
+		if !found {
+			t.Fatalf("missing worker-status-unconfirmed: %+v", resp.Warnings)
+		}
+	})
+	t.Run("terminal-skips-worker", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "x\n")
+		deps := terminalOutputDeps(root, runID)
+		deps.Tmux = func(context.Context) (string, error) {
+			t.Fatal("InspectWorkers must not run for terminal rows")
+			return "", nil
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Running || resp.WorkerObservation != "" {
+			t.Fatalf("terminal response: %+v", resp)
+		}
+	})
+	t.Run("no-db-row", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "x\n")
+		deps := OutputDeps{
+			ReposRoot: root,
+			Now:       time.Now,
+			Tmux: func(context.Context) (string, error) {
+				t.Fatal("InspectWorkers must not run without a DB row")
+				return "", nil
+			},
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return []db.CurrentExecutionState{{Destination: "demo", RunID: runID}}, nil
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Outcome != "unknown" || resp.Terminal || resp.Running {
+			t.Fatalf("no-row response: %+v", resp)
+		}
+	})
+	t.Run("db-error", func(t *testing.T) {
+		root, repo, _ := outputFixture(t)
+		writeOutputManifest(t, repo, runID, "demo", "")
+		writeOutputChildLog(t, repo, runID, "x\n")
+		deps := OutputDeps{
+			ReposRoot: root,
+			Now:       time.Now,
+			Tmux: func(context.Context) (string, error) {
+				t.Fatal("InspectWorkers must not run on DB error")
+				return "", nil
+			},
+			GetRunStates: func(context.Context, []db.ExecutionSelector) ([]db.CurrentExecutionState, error) {
+				return nil, errors.New("db down")
+			},
+		}
+		resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, warning := range resp.Warnings {
+			found = found || warning == "status-unavailable"
+		}
+		if !found || resp.Running {
+			t.Fatalf("db error response: %+v", resp)
+		}
+	})
+}
+
+func TestFinalizedLogDamagedLineFallsBackToRaw(t *testing.T) {
+	runID := "111111111111"
+	root, repo, _ := outputFixture(t)
+	writeOutputManifest(t, repo, runID, "demo", "")
+	raw := `{"type":"text","timestamp":1,"part":{"text":"one"}}` + "\n" +
+		`{"type":"tool_use","timestamp":2,"part":{"id":"d","tool":"bash","state":{"status":"completed","input":{"command":"api_key=cutoff` + "[jaxflow: 4096 bytes omitted]" + `","metadata":{"exit":0}}}}` + "\n" +
+		`{"type":"text","timestamp":3,"part":{"text":"three"}}` + "\n"
+	finalized := coreRedactForTest(raw)
+	writeOutputChildLog(t, repo, runID, finalized)
+	resp, err := GetRunOutput(context.Background(), OutputQuery{Project: "demo", RunID: runID}, terminalOutputDeps(root, runID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Events) < 2 {
+		t.Fatalf("surrounding events missing: %+v", resp.Events)
+	}
+	if resp.Events[0].Kind != "message" || resp.Events[0].Text != "one" {
+		t.Fatalf("first event = %+v", resp.Events[0])
+	}
+	omitted := false
+	for _, ev := range resp.Events {
+		if ev.Kind == "omitted" || ev.Kind == "raw" {
+			omitted = true
+		}
+		if ev.Kind == "tool" {
+			t.Fatalf("damaged NDJSON must not parse as a tool event: %+v", ev)
+		}
+	}
+	if !omitted {
+		t.Fatalf("damaged line should fall back to raw/omitted: %+v", resp.Events)
+	}
+}
+
+func TestEnforceOutputWireCeiling(t *testing.T) {
+	resp := RunOutputResponse{}
+	for i := 0; i < 60; i++ {
+		resp.Events = append(resp.Events, OutputEvent{
+			ID:     "evt",
+			Kind:   "raw",
+			Input:  strings.Repeat("\x00", outputEventFieldMaxBytes),
+			Output: strings.Repeat("\x1b", outputEventFieldMaxBytes),
+			Text:   strings.Repeat("\x00", outputEventFieldMaxBytes),
+		})
+	}
+	if err := enforceOutputWireCeiling(&resp); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(struct {
+		OK   bool              `json:"ok"`
+		Data RunOutputResponse `json:"data"`
+	}{true, resp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > outputMaxResponseJSONBytes {
+		t.Fatalf("wire size = %d", len(encoded))
+	}
+	if len(resp.Events) == 0 {
+		t.Fatal("stage 1 must not drop events")
+	}
+	trimmed := false
+	for _, ev := range resp.Events {
+		if ev.DetailOmitted && ev.Input == "" && ev.Output == "" && ev.Text == "" {
+			trimmed = true
+		}
+	}
+	if !trimmed {
+		t.Fatal("stage 1 should strip detail")
+	}
+
+	stage2 := RunOutputResponse{}
+	for i := 0; i < 3000; i++ {
+		stage2.Events = append(stage2.Events, OutputEvent{ID: strings.Repeat("a", outputEventIDMaxBytes), Kind: "step", Title: strings.Repeat("t", outputEventTitleMaxBytes)})
+	}
+	if err := enforceOutputWireCeiling(&stage2); err != nil {
+		t.Fatal(err)
+	}
+	if !stage2.EventsTruncated || len(stage2.Events) >= 3000 {
+		t.Fatalf("stage 2 did not evict: len=%d truncated=%v", len(stage2.Events), stage2.EventsTruncated)
+	}
+}
+
+func coreRedactForTest(s string) string {
+	// Mirrors capture.finalize() applying core.RedactSecrets over the whole capture.
+	return core.RedactSecrets(s)
 }
