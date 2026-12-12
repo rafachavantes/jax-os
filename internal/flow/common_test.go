@@ -22,8 +22,14 @@ func testEnv(t *testing.T) (*Env, *bytes.Buffer, *bytes.Buffer) {
 	root := t.TempDir()
 	var out, errb bytes.Buffer
 	e := &Env{
-		LookupEnv:     func(string) string { return "" },
-		Run:           defaultRun,
+		LookupEnv: func(string) string { return "" },
+		Run: func(argv []string, cwd string) RunResult {
+			if len(argv) > 0 && argv[0] == "tmux" {
+				t.Errorf("unexpected host tmux call in testEnv: %v", argv)
+				return RunResult{Code: 1, Stderr: "blocked host tmux call in testEnv"}
+			}
+			return defaultRun(argv, cwd)
+		},
 		Now:           func() time.Time { return time.Date(2026, 12, 4, 12, 0, 0, 0, time.FixedZone("-03", -3*3600)) },
 		Sleep:         func(time.Duration) {},
 		Stdout:        &out,
