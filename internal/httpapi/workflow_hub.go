@@ -73,6 +73,11 @@ func (s *Server) collectHubLive(ctx context.Context) (hubLiveSources, error) {
 			}
 		}
 	}
+	// A caller that went away makes the probes above fail; that is not a
+	// degraded source and must not be cached or shared as one.
+	if err := ctx.Err(); err != nil {
+		return hubLiveSources{}, err
+	}
 	return hubLiveSources{panes: panes, tmuxOK: tmuxOK, codex: codex, codexAbsent: codexAbsent}, nil
 }
 

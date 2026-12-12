@@ -341,6 +341,24 @@ func TestHubDataIsFreshAfterPreferenceWrite(t *testing.T) {
 	if !strings.Contains(after, `"archiveAfterDays":7`) {
 		t.Fatalf("hub served a result from before the write: before=%s after=%s", before, after)
 	}
+	env.do(t, "POST", "/api/mission/prefs", `{"project":"jax-os","pinned":true}`, nil)
+	pinned := env.do(t, "GET", "/api/mission/hub", "", nil).Body.String()
+	if !strings.Contains(pinned, `"pinned":true`) {
+		t.Fatalf("hub served a result from before the pin: %s", pinned)
+	}
+}
+
+func TestHubLiveSourcesAreNotCachedForACanceledCaller(t *testing.T) {
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = &hubRunner{}
+		opts.WorkflowCodexEnabled = func() bool { return false }
+		opts.WorkflowTmuxPanes = func(ctx context.Context) ([]host.LivePane, error) { return nil, ctx.Err() }
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := env.srv.collectHubLive(ctx); err == nil {
+		t.Fatal("a canceled caller produced a shareable degraded snapshot")
+	}
 }
 
 type codexTmuxRunner struct {

@@ -106,6 +106,7 @@ func (s *Server) handleWorkflowAnswerPost(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusOK, *bounded)
 		return
 	}
+	s.hubDataCache.Invalidate("hub")
 	writeOK(w, map[string]any{
 		"question_event_id": claim.QuestionEventID,
 		"tool_use_id":       claim.ToolUseID,
@@ -146,6 +147,7 @@ func (s *Server) handleWorkflowCancelPost(w http.ResponseWriter, r *http.Request
 		return workflow.ChildDetails(child)
 	}, s.opts.Now())
 	if outcome.OK {
+		s.hubDataCache.Invalidate("hub")
 		writeOK(w, map[string]any{"run_id": runID, "outcome": workflow.LastLine(child.StdoutTail)})
 		return
 	}
@@ -243,6 +245,7 @@ func (s *Server) handleWorkflowDispatchPost(w http.ResponseWriter, r *http.Reque
 		return workflow.ChildDetails(child)
 	}, s.opts.Now())
 	if outcome.OK {
+		s.hubDataCache.Invalidate("hub")
 		writeOK(w, map[string]any{"run_id": outcome.Value})
 		return
 	}
