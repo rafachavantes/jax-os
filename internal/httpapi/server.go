@@ -53,6 +53,7 @@ type Options struct {
 	WorkflowLookPath      func(string) (string, error)
 	WorkflowCodexSnapshot func(context.Context) (*core.CodexSnapshot, error)
 	WorkflowTmuxPanes     func(context.Context) ([]host.LivePane, error)
+	WorkflowReadProcStat  func(int) (*host.ProcStat, error)
 	WorkflowCodexEnabled  func() bool
 	WorkflowCodexPresent  func() bool
 	WorkflowWebhookClient *http.Client
@@ -92,6 +93,7 @@ type Server struct {
 	settingsUpdateErrHook func(error)
 	inspectionTmux        func(context.Context) (string, error)
 	inspectionProc        executions.ProcReader
+	agyStatus             agyStatusStore
 	subsCollector         *integrations.SubscriptionCollector
 	openRouterClient      *integrations.OpenRouterClient
 	usageCollector        *usage.Collector
@@ -116,6 +118,9 @@ func New(opts Options) *Server {
 	}
 	if opts.WorkflowWebhookClient == nil {
 		opts.WorkflowWebhookClient = &http.Client{}
+	}
+	if opts.WorkflowReadProcStat == nil {
+		opts.WorkflowReadProcStat = host.ReadProcStat
 	}
 	if opts.Cores == nil {
 		opts.Cores = runtime.NumCPU
@@ -227,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/workflow/events/ack", s.handleWorkflowEventsAck)
 	apiMux.HandleFunc("POST /api/workflow/events/classify", s.handleWorkflowEventsClassify)
 	apiMux.HandleFunc("GET /api/workflow/events/deferred", s.handleWorkflowEventsDeferred)
+	apiMux.HandleFunc("POST /api/workflow/agy-status", s.handleWorkflowAgyStatusPost)
 	apiMux.HandleFunc("POST /api/workflow/sessions", s.handleWorkflowSessionsPost)
 	apiMux.HandleFunc("POST /api/workflow/answer", s.handleWorkflowAnswerPost)
 	apiMux.HandleFunc("POST /api/workflow/cancel", s.handleWorkflowCancelPost)

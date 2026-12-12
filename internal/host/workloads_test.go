@@ -2,6 +2,9 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,36 @@ func phase(stats ...*ProcStat) IdentityPhase {
 		phase.Attempted[stat.PID] = true
 	}
 	return phase
+}
+
+func TestReadProcStat(t *testing.T) {
+	pid := os.Getpid()
+	stat, err := ReadProcStat(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat.PID != pid || stat.Comm == "" || stat.State == "" || stat.StartTime <= 0 {
+		t.Fatalf("stat = %+v", stat)
+	}
+	if _, err := ReadProcStat(0); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("invalid pid error = %v", err)
+	}
+}
+
+func TestIsLiveAgyStat(t *testing.T) {
+	if !IsLiveAgyStat(&ProcStat{Comm: "agy", State: "S"}) {
+		t.Fatal("agy process rejected")
+	}
+	for _, stat := range []*ProcStat{
+		nil,
+		{Comm: "bash", State: "S"},
+		{Comm: "agy", State: "Z"},
+		{Comm: "agy", State: "X"},
+	} {
+		if IsLiveAgyStat(stat) {
+			t.Fatalf("stat %+v accepted", stat)
+		}
+	}
 }
 
 func TestParseProcStatSpacesAndParens(t *testing.T) {

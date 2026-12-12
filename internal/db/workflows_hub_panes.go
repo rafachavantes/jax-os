@@ -183,15 +183,19 @@ func GetProjectPanes(
 			questionAnswerable = &owns
 		}
 		var subagentCount int
-		scopeSQL := "pane_key = ?"
-		scopeParams := []any{key}
-		if harness != nil {
-			scopeSQL = "pane_key = ? AND harness_session = ?"
-			scopeParams = []any{key, *harness}
-		}
-		subagentCount, err = openSubagentCountFor(ctx, reader, project, scopeSQL, scopeParams, nowMs)
-		if err != nil {
-			return nil, err
+		if nativeCount, ok := nativeAgyCount(live, project, ref, isCurrent); ok {
+			subagentCount = nativeCount
+		} else {
+			scopeSQL := "pane_key = ?"
+			scopeParams := []any{key}
+			if harness != nil {
+				scopeSQL = "pane_key = ? AND harness_session = ?"
+				scopeParams = []any{key, *harness}
+			}
+			subagentCount, err = openSubagentCountFor(ctx, reader, project, scopeSQL, scopeParams, nowMs)
+			if err != nil {
+				return nil, err
+			}
 		}
 		working := false
 		if isCurrent {
@@ -219,6 +223,29 @@ func GetProjectPanes(
 		panes = append(panes, pane)
 	}
 	return panes, nil
+}
+
+// nativeAgyCount selects a verified native observation for the current live
+// pane, independent of the latest lifecycle event's harness. A projectless
+// zero observation is a startup clear and wins over any event fallback.
+func nativeAgyCount(live LiveSnapshot, project string, ref PaneRef, isCurrent bool) (int, bool) {
+	if !isCurrent || live.Incarnation == nil || ref.TmuxIncarnation != *live.Incarnation {
+		return 0, false
+	}
+	if live.PaneDead[ref.Pane] {
+		return 0, false
+	}
+	observation, ok := live.AgyStatuses[core.PaneKey(ref.Pane, ref.TmuxIncarnation)]
+	if !ok {
+		return 0, false
+	}
+	if observation.ConversationID == "" {
+		return 0, true
+	}
+	if observation.Project != project {
+		return 0, false
+	}
+	return observation.RunningCount, true
 }
 
 func codexSessionOpen(session HubCodexSession) bool {

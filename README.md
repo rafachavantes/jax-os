@@ -127,6 +127,14 @@ jaxflow doctor
 
 Requirements: Linux with systemd user services, Go 1.26+, Node/pnpm (build time only, pinned in `.nvmrc` and `package.json`), `tmux`, `git`, `rg`, and at least one supported agent CLI. See [`INSTALL.md`](INSTALL.md) for the step-by-step walkthrough.
 
+**Antigravity live subagent count (opt-in):** Antigravity (`agy`) can report its running subagents to Mission Control. Wrap your current `statusLine.command` in the existing settings JSON object, keep the other options, and shell-quote the previous command:
+
+```json
+{"statusLine": {"command": "exec jaxflow-hook agy-statusline -- '<previous command>'", "stack_with_default": true}}
+```
+
+Keep `stack_with_default` so the built-in display stays visible. With no previous command, use `exec jaxflow-hook agy-statusline` and omit `--` and its argument. The wrapper passes the command's stdin, stdout, stderr and exit status through unchanged and posts a best-effort native count for the live `agy` producer; the card keeps the count while that process is alive, even through a quiet wait. To trial it in isolation, copy your settings to a temporary file and start a fresh CLI in a tmux pane with `agy --settings <file>`. To opt out, restore the original command/settings and reopen the shell agent.
+
 ---
 
 ## Core vs. integrations

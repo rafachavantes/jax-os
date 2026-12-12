@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
@@ -47,6 +48,9 @@ type Options struct {
 	AgySocketPath    string
 	TelemetryTimeout time.Duration
 	Kick             func()
+	ReadProcStat     func(int) (*host.ProcStat, error)
+	Getppid          func() int
+	ObserveAgyStatus func(context.Context, []byte, time.Time) error
 }
 
 type options struct {
@@ -65,6 +69,9 @@ type options struct {
 	telemetryTimeout time.Duration
 	wroteStdout      bool
 	kick             func()
+	readProcStat     func(int) (*host.ProcStat, error)
+	getppid          func() int
+	observeAgyStatus func(context.Context, []byte, time.Time) error
 }
 
 func newOptions(o Options) *options {
@@ -83,6 +90,9 @@ func newOptions(o Options) *options {
 		home:             o.Home,
 		agySocketPath:    o.AgySocketPath,
 		telemetryTimeout: o.TelemetryTimeout,
+		readProcStat:     o.ReadProcStat,
+		getppid:          o.Getppid,
+		observeAgyStatus: o.ObserveAgyStatus,
 	}
 	if opt.lookup == nil {
 		opt.lookup = os.LookupEnv
@@ -127,12 +137,26 @@ func newOptions(o Options) *options {
 	if opt.kick == nil {
 		opt.kick = func() { defaultKick(opt) }
 	}
+	if opt.readProcStat == nil {
+		opt.readProcStat = host.ReadProcStat
+	}
+	if opt.getppid == nil {
+		opt.getppid = os.Getppid
+	}
+	if opt.observeAgyStatus == nil {
+		opt.observeAgyStatus = func(ctx context.Context, raw []byte, observedAt time.Time) error {
+			return observeAgyStatus(ctx, raw, observedAt, opt)
+		}
+	}
 	return opt
 }
 
 // Run dispatches one hook invocation and returns the process exit code.
 func Run(args []string, opts Options) int {
 	o := newOptions(opts)
+	if len(args) > 0 && args[0] == agyStatuslineMode {
+		return runAgyStatusline(args[1:], o)
+	}
 	mode := ""
 	if len(args) > 0 && isMode(args[0]) {
 		mode = args[0]
