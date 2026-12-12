@@ -514,10 +514,10 @@ func TestCheckpointListAndDiff(t *testing.T) {
 	}
 
 	h.write("tracked.txt", "one change\n")
-	_, firstSHA := h.capture("aaaaaaaaaaaa", "aaaaaaaaaaaa", "pre")
+	h.capture("aaaaaaaaaaaa", "aaaaaaaaaaaa", "pre")
 	h.write("tracked.txt", "two changes\n")
 	h.write("extra.txt", "extra\n")
-	_, secondSHA := h.capture("aaaaaaaaaaaa", "bbbbbbbbbbbb", "post")
+	h.capture("aaaaaaaaaaaa", "bbbbbbbbbbbb", "post")
 
 	for _, runID := range []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"} {
 		text, err := RunCheckpointList(h.e, runID)
@@ -543,7 +543,7 @@ func TestCheckpointListAndDiff(t *testing.T) {
 	if err != nil || !strings.Contains(explicit, "two changes") {
 		t.Fatalf("explicit diff = %q, %v", explicit, err)
 	}
-	full := fmt.Sprintf("refs/jaxos/checkpoints/aaaaaaaaaaaa/1..refs/jaxos/checkpoints/aaaaaaaaaaaa/2")
+	full := "refs/jaxos/checkpoints/aaaaaaaaaaaa/1..refs/jaxos/checkpoints/aaaaaaaaaaaa/2"
 	if _, err := RunCheckpointDiff(h.e, "aaaaaaaaaaaa", full); err != nil {
 		t.Fatalf("full ref diff: %v", err)
 	}
@@ -555,16 +555,12 @@ func TestCheckpointListAndDiff(t *testing.T) {
 	if _, err := RunCheckpointDiff(h.e, "aaaaaaaaaaaa", "1..9"); !isRefusalCode(err, "checkpoint-not-found") {
 		t.Fatalf("missing seq err = %v", err)
 	}
-	_ = firstSHA
-	_ = secondSHA
 }
 
 func isRefusalCode(err error, code string) bool {
 	refusal, ok := asRefusal(err)
 	return ok && refusal.Code == code
 }
-
-var _ = errors.As
 
 func TestRestoreCheckpointSuccessAndPreservation(t *testing.T) {
 	h := newCheckpointHarness(t)

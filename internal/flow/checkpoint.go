@@ -288,7 +288,7 @@ func captureCheckpoint(e *Env, opts checkpointCaptureOpts) (string, string, erro
 			return "", "", Refuse("checkpoint-capture-failed", "hint: "+bound(statErr.Error(), 200))
 		}
 		if info.IsDir() {
-			if !(x == '?' && y == '?') {
+			if x != '?' || y != '?' {
 				toRemove = append(toRemove, filePath)
 			}
 			continue
@@ -300,7 +300,7 @@ func captureCheckpoint(e *Env, opts checkpointCaptureOpts) (string, string, erro
 			}
 			continue
 		}
-		if !(x == '?' && y == '?') {
+		if x != '?' || y != '?' {
 			return "", "", Refuse("checkpoint-capture-failed", "hint: unsupported tracked file type: "+filePath)
 		}
 	}
@@ -399,6 +399,9 @@ func captureCheckpointBestEffort(e *Env, manifest map[string]any, controlRepo, w
 }
 
 func checkpointPruneValidated(e *Env, repo string, requireLocks bool) bool {
+	if !isDir(repo) {
+		return false
+	}
 	return validateGitDirsContained(e, e.AllowlistRoot, repo, "", requireLocks, "checkpoint-prune-failed") == nil
 }
 
@@ -984,15 +987,33 @@ func RestoreCheckpoint(e *Env, runID, ref string) (CheckpointRestoreResult, erro
 		}
 		unexpected := ""
 		walkErr := filepath.WalkDir(full, func(current string, entry os.DirEntry, walkErr error) error {
-			if walkErr != nil || entry.IsDir() {
+			if walkErr != nil {
 				return walkErr
+			}
+			if current == full {
+				return nil
 			}
 			rel, relErr := filepath.Rel(worktree, current)
 			if relErr != nil {
 				return relErr
 			}
-			if !toDeleteSet[filepath.ToSlash(rel)] {
-				unexpected = filepath.ToSlash(rel)
+			rel = filepath.ToSlash(rel)
+			if entry.IsDir() {
+				scheduled := false
+				for deleted := range toDeleteSet {
+					if pathIsAncestor(rel, deleted) {
+						scheduled = true
+						break
+					}
+				}
+				if !scheduled {
+					unexpected = rel
+					return filepath.SkipAll
+				}
+				return nil
+			}
+			if !toDeleteSet[rel] {
+				unexpected = rel
 				return filepath.SkipAll
 			}
 			return nil
