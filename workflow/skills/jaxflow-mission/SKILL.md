@@ -127,6 +127,7 @@ autonomous-only and appended as you go. It is yours alone; jaxflow and the hub n
 | `sha-mismatch` / head moved after the pinned review | Re-pin to the reviewed head (or that head plus commits mapped to accepted LOW/MEDIUM findings); if a new review is needed it counts as a round. |
 | `github-unreachable`, `mission-hub-unreachable` | One retry after a minute; then hard stop. |
 | Mission refusals (`mission-active`, `unknown-milestone`, ...) | Never retried silently; report to the owner. |
+| A refusal from a read-only query (`jaxflow status`, `result`, `wait`) | Not a stop: nothing was changed. Read the code and correct the call (e.g. `result` on a run that has not finished = wait for the callback). |
 | Anything else | Hard stop (2.3 "Unlisted refusal"). |
 
 ## Step 3 -- confirm, then start
