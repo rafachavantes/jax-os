@@ -76,7 +76,10 @@ func agyStatusSample(t *testing.T, document map[string]any) string {
 }
 
 func agyStatusRun(raw string, opts Options) error {
-	return observeAgyStatus(context.Background(), []byte(raw), newOptions(opts))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	o := newOptions(opts)
+	return observeAgyStatus(ctx, []byte(raw), o.now(), o)
 }
 
 func subagentStatuses(statuses ...string) []any {
@@ -95,7 +98,7 @@ func TestAgyStatusLineDelegatePassthrough(t *testing.T) {
 		Stdin:     strings.NewReader(input),
 		Stdout:    stdout,
 		Stderr:    stderr,
-		ObserveAgyStatus: func(context.Context, []byte) error {
+		ObserveAgyStatus: func(context.Context, []byte, time.Time) error {
 			return errors.New("observer down")
 		},
 	}
@@ -120,7 +123,7 @@ func TestAgyStatusLineOversizedInputSkipsObserver(t *testing.T) {
 		Stdin:     strings.NewReader(input),
 		Stdout:    stdout,
 		Stderr:    &bytes.Buffer{},
-		ObserveAgyStatus: func(context.Context, []byte) error {
+		ObserveAgyStatus: func(context.Context, []byte, time.Time) error {
 			observed++
 			return nil
 		},
@@ -138,7 +141,7 @@ func TestAgyStatusLineDelegateThatIgnoresStdin(t *testing.T) {
 		Stdin:            strings.NewReader("ignored\n"),
 		Stdout:           stdout,
 		Stderr:           &bytes.Buffer{},
-		ObserveAgyStatus: func(context.Context, []byte) error { return nil },
+		ObserveAgyStatus: func(context.Context, []byte, time.Time) error { return nil },
 	}
 	code := Run([]string{"agy-statusline", "--", "printf 'done\\n'; exit 3"}, opts)
 	if code != 3 || stdout.String() != "done\n" {
@@ -154,7 +157,7 @@ func TestAgyStatusLineWithoutDelegateDrainsInput(t *testing.T) {
 		Stdin:     strings.NewReader("payload"),
 		Stdout:    stdout,
 		Stderr:    &bytes.Buffer{},
-		ObserveAgyStatus: func(_ context.Context, raw []byte) error {
+		ObserveAgyStatus: func(_ context.Context, raw []byte, _ time.Time) error {
 			observed = append([]byte(nil), raw...)
 			return nil
 		},
@@ -168,6 +171,17 @@ func TestAgyStatusLineWithoutDelegateDrainsInput(t *testing.T) {
 func TestAgyStatusLineObserverPublishesCounts(t *testing.T) {
 	server, posts := newAgyStatusCollector(t)
 	opts := agyStatusOptions(t, server.URL, validAgyProcStat(), nil)
+	receivedAt := opts.Now()
+	clock := receivedAt
+	opts.Now = func() time.Time { return clock }
+	run := opts.Run
+	opts.Run = func(ctx context.Context, args []string, cwd string) (Result, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("observer command has no deadline")
+		}
+		clock = receivedAt.Add(time.Second)
+		return run(ctx, args, cwd)
+	}
 	sequence := [][]string{
 		{"done"},
 		{"running", "running"},
@@ -175,6 +189,7 @@ func TestAgyStatusLineObserverPublishesCounts(t *testing.T) {
 		{},
 	}
 	for step, statuses := range sequence {
+		clock = receivedAt
 		raw := agyStatusSample(t, map[string]any{
 			"conversation_id": testUUID,
 			"cwd":             "/home/rafa/repos/app",
@@ -211,7 +226,7 @@ func TestAgyStatusLineObserverPublishesCounts(t *testing.T) {
 		if post.body.ConversationID != testUUID {
 			t.Fatalf("post %d conversation = %q", i, post.body.ConversationID)
 		}
-		if !post.body.ObservedAt.Equal(time.Unix(1700000000, 0)) {
+		if !post.body.ObservedAt.Equal(receivedAt) {
 			t.Fatalf("post %d observed_at = %s", i, post.body.ObservedAt)
 		}
 	}

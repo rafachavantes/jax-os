@@ -50,7 +50,7 @@ type Options struct {
 	Kick             func()
 	ReadProcStat     func(int) (*host.ProcStat, error)
 	Getppid          func() int
-	ObserveAgyStatus func(context.Context, []byte) error
+	ObserveAgyStatus func(context.Context, []byte, time.Time) error
 }
 
 type options struct {
@@ -71,7 +71,7 @@ type options struct {
 	kick             func()
 	readProcStat     func(int) (*host.ProcStat, error)
 	getppid          func() int
-	observeAgyStatus func(context.Context, []byte) error
+	observeAgyStatus func(context.Context, []byte, time.Time) error
 }
 
 func newOptions(o Options) *options {
@@ -144,8 +144,8 @@ func newOptions(o Options) *options {
 		opt.getppid = os.Getppid
 	}
 	if opt.observeAgyStatus == nil {
-		opt.observeAgyStatus = func(ctx context.Context, raw []byte) error {
-			return observeAgyStatus(ctx, raw, opt)
+		opt.observeAgyStatus = func(ctx context.Context, raw []byte, observedAt time.Time) error {
+			return observeAgyStatus(ctx, raw, observedAt, opt)
 		}
 	}
 	return opt

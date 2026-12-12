@@ -26,6 +26,7 @@ const (
 // native agy subagent count. A malformed sample, missing tmux environment,
 // observer timeout or network error stays silent.
 func runAgyStatusline(args []string, o *options) int {
+	observedAt := o.now()
 	delegate := ""
 	if len(args) == 2 && args[0] == "--" {
 		delegate = args[1]
@@ -40,7 +41,7 @@ func runAgyStatusline(args []string, o *options) int {
 	if observable {
 		go func() {
 			defer close(observed)
-			_ = o.observeAgyStatus(ctx, prefix)
+			_ = o.observeAgyStatus(ctx, prefix, observedAt)
 		}()
 	} else {
 		close(observed)
@@ -80,7 +81,7 @@ func runAgyStatuslineDelegate(command string, stdin io.Reader, o *options) int {
 
 // observeAgyStatus parses one native status-line document and posts it when
 // every identity check passes.
-func observeAgyStatus(ctx context.Context, raw []byte, o *options) error {
+func observeAgyStatus(ctx context.Context, raw []byte, observedAt time.Time, o *options) error {
 	var document map[string]any
 	if err := json.Unmarshal(raw, &document); err != nil {
 		return nil
@@ -101,11 +102,11 @@ func observeAgyStatus(ctx context.Context, raw []byte, o *options) error {
 	if err != nil || stat == nil || stat.PID != parent || !host.IsLiveAgyStat(stat) {
 		return nil
 	}
-	boundedRun := func(runCtx context.Context, argv []string, cwd string) (Result, error) {
+	boundedRun := func(_ context.Context, argv []string, cwd string) (Result, error) {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
-		return o.run(runCtx, argv, cwd)
+		return o.run(ctx, argv, cwd)
 	}
 	_, incarnation := resolveIdentity(pane, boundedRun)
 	if !core.IncarnationRe.MatchString(incarnation) {
@@ -113,7 +114,7 @@ func observeAgyStatus(ctx context.Context, raw []byte, o *options) error {
 	}
 	observation := core.AgyStatusObservation{
 		Pane: pane, TmuxIncarnation: incarnation,
-		PID: stat.PID, StartTime: stat.StartTime, ObservedAt: o.now(),
+		PID: stat.PID, StartTime: stat.StartTime, ObservedAt: observedAt,
 	}
 	if conversation == "" {
 		return postAgyStatus(ctx, observation, o)
