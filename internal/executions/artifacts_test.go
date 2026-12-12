@@ -3,7 +3,6 @@ package executions
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -373,81 +372,5 @@ func TestDiscoverRootsCountsProjectRootsNotSubfolders(t *testing.T) {
 	_, _, overComplete := discoverRootsWithUncertainty(overflowRoot, NewInspectionBudget(4, 2*time.Second, time.Now), limits, ArtifactDeps{ReposRoot: overflowRoot, Now: time.Now})
 	if overComplete {
 		t.Fatalf("expected complete=false when actual project roots exceed MaxCandidates")
-	}
-}
-
-func TestReadBoundedFileSentinelErrors(t *testing.T) {
-	root := t.TempDir()
-	rootCanon, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(rootCanon, "big.json"), strings.Repeat("a", 128))
-	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{"big.json"}, 64); !errors.Is(err, errFileTooLarge) {
-		t.Fatalf("oversized err = %v, want errFileTooLarge", err)
-	}
-	writeFile(t, filepath.Join(rootCanon, "notdir"), "x")
-	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{"notdir", "leaf.json"}, 64); !errors.Is(err, errNotDirectory) {
-		t.Fatalf("notdir err = %v, want errNotDirectory", err)
-	}
-	if err := os.Mkdir(filepath.Join(rootCanon, "adir"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{"adir"}, 64); !errors.Is(err, errNotRegularFile) {
-		t.Fatalf("dir leaf err = %v, want errNotRegularFile", err)
-	}
-	fifo := filepath.Join(rootCanon, "pipe.json")
-	if err := unix.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{"pipe.json"}, 64); !errors.Is(err, errNotRegularFile) {
-		t.Fatalf("fifo err = %v, want errNotRegularFile", err)
-	}
-	sock := filepath.Join(rootCanon, "sock.json")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{"sock.json"}, 64); !errors.Is(err, errNotRegularFile) {
-		t.Fatalf("socket err = %v, want errNotRegularFile", err)
-	}
-	link := filepath.Join(rootCanon, "link.json")
-	if err := os.Symlink(filepath.Join(rootCanon, "big.json"), link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readBoundedFileInsideAllowMissing(rootCanon, []string{"link.json"}, 64); !errors.Is(err, errOutsideRoot) {
-		t.Fatalf("symlink err = %v, want errOutsideRoot", err)
-	}
-}
-
-func TestParseManifestOptionalMetadata(t *testing.T) {
-	raw := `{
-		"run_id":"111111111111",
-		"project":"demo",
-		"repo":"/tmp/demo",
-		"kind":"build",
-		"role":"builder",
-		"runtime":"opencode-builder",
-		"model":"openai/gpt-5",
-		"phase":"slice-2",
-		"dispatch_start":"2026-12-10T10:00:00Z",
-		"session":"jax-build-111111111111"
-	}`
-	m := parseManifest(raw)
-	if m == nil {
-		t.Fatal("parseManifest returned nil")
-	}
-	if m.Runtime == nil || *m.Runtime != "opencode-builder" ||
-		m.Model == nil || *m.Model != "openai/gpt-5" ||
-		m.Phase == nil || *m.Phase != "slice-2" ||
-		m.DispatchStart == nil || *m.DispatchStart != "2026-12-10T10:00:00Z" ||
-		m.Session == nil || *m.Session != "jax-build-111111111111" {
-		t.Fatalf("unexpected optional fields: %+v", m)
-	}
-	badSession := `{"run_id":"111111111111","project":"demo","repo":"/tmp/demo","kind":"spec","role":"reviewer","session":"bad\nsess"}`
-	m2 := parseManifest(badSession)
-	if m2 == nil || m2.Session != nil {
-		t.Fatalf("expected nil Session for control rune, got %+v", m2)
 	}
 }

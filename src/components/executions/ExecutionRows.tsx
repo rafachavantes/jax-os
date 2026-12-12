@@ -6,7 +6,6 @@ import { Link } from "react-router";
 import { ChevronDown, ChevronRight, GitBranch } from "lucide-react";
 import { RelativeTime } from "@/components/RelativeTime";
 import { diffUrl } from "@/lib/diffUrl";
-import { outputUrl } from "@/lib/outputUrl";
 import { serializeFileSelection } from "@/lib/filesUrl";
 import type { ExecutionRow, ExecutionOutcome } from "@/lib/executions";
 import type { InspectionRow } from "@/types/workflow";
@@ -117,15 +116,6 @@ export function ExecutionRows({
               <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${OUTCOME_TONE[outcome]}`}>
                 {t(`outcome.${outcome}`)}
               </span>
-              {outcome === "open" ? (
-                <Link
-                  to={outputUrl({ project: row.destination, run: row.runId })}
-                  state={{ from: returnTo }}
-                  className="font-semibold text-brand hover:underline"
-                >
-                  {t("liveOutput")}
-                </Link>
-              ) : null}
               {inspection?.refreshNeeded ? <span className="text-[11px] font-semibold text-warning">{t("worker.refresh")}</span> : null}
               {observation ? (
                 <span className={`text-[11px] ${observation.status === "observed" ? "text-success" : observation.status === "unknown" ? "text-warning" : "text-muted"}`}>
@@ -184,13 +174,6 @@ export function ExecutionRows({
                       {t("viewDiff")}
                     </Link>
                   ) : null}
-                  <Link
-                    className="font-semibold text-brand"
-                    to={outputUrl({ project: row.destination, run: row.runId })}
-                    state={{ from: returnTo }}
-                  >
-                    {t("viewOutput")}
-                  </Link>
                 </div>
                 {overlay.warnings.length > 0 ? (
                   <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{t("warnings")}: {overlay.warnings.join(", ")}</span>

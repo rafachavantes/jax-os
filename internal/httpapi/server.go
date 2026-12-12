@@ -234,7 +234,6 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/executions/inspection", s.handleExecutionsInspectionGet)
 	apiMux.HandleFunc("GET /api/executions/diff", s.handleExecutionsDiffGet)
 	apiMux.HandleFunc("GET /api/executions/diff/file", s.handleExecutionsDiffFileGet)
-	apiMux.HandleFunc("GET /api/executions/output", s.handleExecutionsOutputGet)
 	apiMux.HandleFunc("POST /api/mission", s.handleMissionStart)
 	apiMux.HandleFunc("GET /api/mission/current", s.handleMissionCurrent)
 	apiMux.HandleFunc("POST /api/mission/status", s.handleMissionStatus)
