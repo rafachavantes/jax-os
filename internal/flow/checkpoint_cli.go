@@ -1,8 +1,11 @@
 package flow
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"strings"
+	"syscall"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
@@ -127,13 +130,16 @@ func RunCheckpointDiff(e *Env, runID, rangeSpec string) (string, error) {
 			return "", err
 		}
 	}
-	for _, obj := range []string{fromObj, toObj} {
+	resolved := make([]string, 2)
+	for i, obj := range []string{fromObj, toObj} {
 		probe := e.run([]string{"git", "rev-parse", "--verify", obj + "^{commit}"}, controlRepo)
-		if probe.Code != 0 {
+		sha := strings.TrimSpace(probe.Stdout)
+		if probe.Code != 0 || !isHexSHA(sha) {
 			return "", Refuse("checkpoint-not-found")
 		}
+		resolved[i] = sha
 	}
-	diffProbe := e.run([]string{"git", "diff", "--no-ext-diff", "--no-textconv", fromObj, toObj, "--"}, controlRepo)
+	diffProbe := e.run([]string{"git", "diff", "--no-ext-diff", "--no-textconv", resolved[0], resolved[1], "--"}, controlRepo)
 	if diffProbe.Code != 0 {
 		return "", Refuse("checkpoint-diff-failed")
 	}
@@ -141,6 +147,21 @@ func RunCheckpointDiff(e *Env, runID, rangeSpec string) (string, error) {
 		return "(no changes)\n", nil
 	}
 	return diffProbe.Stdout, nil
+}
+
+func isPreConnectError(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	return false
 }
 
 // RunCheckpointRestoreCLI routes a worktree rollback through the loopback hub so
@@ -156,7 +177,10 @@ func RunCheckpointRestoreCLI(e *Env, runID, ref string) (string, error) {
 		"run_id": runID, "ref": ref,
 	})
 	if err != nil {
-		return "", Refuse("hub-unreachable")
+		if isPreConnectError(err) {
+			return "", Refuse("hub-unreachable")
+		}
+		return "", Refuse("hub-unconfirmed", "hint: request may have reached the hub; inspect the worktree before retrying")
 	}
 	if status < 200 || status >= 300 || decoded == nil || decoded["ok"] != true {
 		errText := ""

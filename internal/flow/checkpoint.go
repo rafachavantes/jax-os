@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
@@ -36,6 +38,23 @@ func gitDirResolved(e *Env, dir string) (string, bool) {
 	return ResolveLoose(found), true
 }
 
+func gitPathResolved(e *Env, dir, rel string) (string, bool) {
+	probe := e.run([]string{"git", "rev-parse", "--git-path", rel}, dir)
+	raw := strings.TrimSpace(probe.Stdout)
+	if probe.Code != 0 || raw == "" {
+		return "", false
+	}
+	found := raw
+	if !filepath.IsAbs(found) {
+		found = filepath.Join(dir, found)
+	}
+	return ResolveLoose(found), true
+}
+
+func isAbsentOnDisk(err error) bool {
+	return os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR)
+}
+
 // validateGitDirsContained verifies that the control repo, its lock path, the
 // linked worktree, and every resolved git directory stay inside the allowlist.
 func validateGitDirsContained(e *Env, allowlistRoot, repo, worktree string, requireLocks bool, failCode string) error {
@@ -59,7 +78,16 @@ func validateGitDirsContained(e *Env, allowlistRoot, repo, worktree string, requ
 	if !ok {
 		return Refuse(failCode)
 	}
-	if !Contained(repoGit, allowlistRoot) || !Contained(repoCommon, allowlistRoot) {
+	repoObjects, ok := gitPathResolved(e, repo, "objects")
+	if !ok {
+		return Refuse(failCode)
+	}
+	repoRefs, ok := gitPathResolved(e, repo, "refs/jaxos/checkpoints")
+	if !ok {
+		return Refuse(failCode)
+	}
+	if !Contained(repoGit, allowlistRoot) || !Contained(repoCommon, allowlistRoot) ||
+		!Contained(repoObjects, allowlistRoot) || !Contained(repoRefs, allowlistRoot) {
 		return Refuse("path-outside-allowlist")
 	}
 	if worktree != "" {
@@ -71,7 +99,16 @@ func validateGitDirsContained(e *Env, allowlistRoot, repo, worktree string, requ
 		if !ok || wtCommon != repoCommon {
 			return Refuse(failCode)
 		}
-		if !Contained(wtGit, allowlistRoot) || !Contained(wtCommon, allowlistRoot) {
+		wtObjects, ok := gitPathResolved(e, worktree, "objects")
+		if !ok {
+			return Refuse(failCode)
+		}
+		wtIndex, ok := gitPathResolved(e, worktree, "index")
+		if !ok {
+			return Refuse(failCode)
+		}
+		if !Contained(wtGit, allowlistRoot) || !Contained(wtCommon, allowlistRoot) ||
+			!Contained(wtObjects, allowlistRoot) || !Contained(wtIndex, allowlistRoot) {
 			return Refuse("path-outside-allowlist")
 		}
 	}
@@ -106,6 +143,9 @@ func checkIgnoredPaths(e *Env, worktree string, paths []string) (map[string]bool
 	}
 	var stdin strings.Builder
 	for _, item := range paths {
+		// git check-ignore rejects --literal-pathspecs; prefixing "./" prevents
+		// git from parsing a leading ":" (e.g. ":(draft).txt") as pathspec magic.
+		stdin.WriteString("./")
 		stdin.WriteString(item)
 		stdin.WriteByte(0)
 	}
@@ -116,7 +156,7 @@ func checkIgnoredPaths(e *Env, worktree string, paths []string) (map[string]bool
 		ignored := map[string]bool{}
 		for _, record := range strings.Split(probe.Stdout, "\x00") {
 			if record != "" {
-				ignored[record] = true
+				ignored[strings.TrimPrefix(record, "./")] = true
 			}
 		}
 		return ignored, nil
@@ -280,7 +320,7 @@ func captureCheckpoint(e *Env, opts checkpointCaptureOpts) (string, string, erro
 			continue
 		}
 		info, statErr := os.Lstat(filepath.Join(opts.Worktree, filePath))
-		if os.IsNotExist(statErr) {
+		if isAbsentOnDisk(statErr) {
 			toRemove = append(toRemove, filePath)
 			continue
 		}
@@ -868,9 +908,6 @@ func RestoreCheckpoint(e *Env, runID, ref string) (CheckpointRestoreResult, erro
 	if err != nil {
 		return CheckpointRestoreResult{}, err
 	}
-	if len(targetPaths) == 0 {
-		return CheckpointRestoreResult{}, Refuse("checkpoint-invalid")
-	}
 	for targetPath := range targetPaths {
 		if IsSecretPath(targetPath) && !headPaths[targetPath] {
 			return CheckpointRestoreResult{}, Refuse("checkpoint-restore-conflict")
@@ -1040,7 +1077,7 @@ func RestoreCheckpoint(e *Env, runID, ref string) (CheckpointRestoreResult, erro
 		if !Contained(ResolveLoose(filepath.Dir(full)), ResolveLoose(worktree)) {
 			return CheckpointRestoreResult{}, fmt.Errorf("refusing to remove %s outside the worktree", entryPath)
 		}
-		if removeErr := os.Remove(full); removeErr != nil && !os.IsNotExist(removeErr) {
+		if removeErr := os.Remove(full); removeErr != nil && !isAbsentOnDisk(removeErr) {
 			return CheckpointRestoreResult{}, fmt.Errorf("remove %s: %w", entryPath, removeErr)
 		}
 		removeEmptyParents(worktree, entryPath)

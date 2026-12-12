@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -419,6 +422,27 @@ func TestCaptureCheckpointEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("git objects symlink outside allowlist", func(t *testing.T) {
+		h := newCheckpointHarness(t)
+		outside := t.TempDir()
+		objectsDir := filepath.Join(h.repo, ".git", "objects")
+		movedObjects := filepath.Join(outside, "objects")
+		if err := os.Rename(objectsDir, movedObjects); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(movedObjects, objectsDir); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := captureCheckpoint(h.e, checkpointCaptureOpts{
+			ControlRepo: h.repo, Worktree: h.worktree, RootRunID: "aaaaaaaaaaaa",
+			RunID: "aaaaaaaaaaaa", Branch: h.branch, BaseSHA: h.baseSHA, Stage: "pre",
+		})
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "path-outside-allowlist" {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
 	t.Run("local symlink outside repo", func(t *testing.T) {
 		h := newCheckpointHarness(t)
 		outside := t.TempDir()
@@ -544,8 +568,20 @@ func TestCheckpointListAndDiff(t *testing.T) {
 		t.Fatalf("explicit diff = %q, %v", explicit, err)
 	}
 	full := "refs/jaxos/checkpoints/aaaaaaaaaaaa/1..refs/jaxos/checkpoints/aaaaaaaaaaaa/2"
+	var diffArgs []string
+	origRun := h.e.Run
+	h.e.Run = func(argv []string, cwd string) RunResult {
+		if len(argv) >= 6 && argv[0] == "git" && argv[1] == "diff" {
+			diffArgs = append([]string(nil), argv...)
+		}
+		return origRun(argv, cwd)
+	}
 	if _, err := RunCheckpointDiff(h.e, "aaaaaaaaaaaa", full); err != nil {
 		t.Fatalf("full ref diff: %v", err)
+	}
+	h.e.Run = origRun
+	if len(diffArgs) < 6 || !isHexSHA(diffArgs[4]) || !isHexSHA(diffArgs[5]) {
+		t.Fatalf("expected verified SHAs in git diff args, got %v", diffArgs)
 	}
 	for _, bad := range []string{"1...2", "-flag..2", "1..2..3", "refs/jaxos/checkpoints/zzzzzzzzzzzz/1..2"} {
 		if _, err := RunCheckpointDiff(h.e, "aaaaaaaaaaaa", bad); !isRefusalCode(err, "checkpoint-ref-invalid") {
@@ -862,10 +898,26 @@ func TestCheckpointRestoreCLI(t *testing.T) {
 	h.e.APIBaseURL = "http://127.0.0.1:3100"
 
 	h.e.Post = func(string, any) (int, map[string]any, error) {
-		return 0, nil, errors.New("connection refused")
+		return 0, nil, syscall.ECONNREFUSED
 	}
 	if _, err := RunCheckpointRestoreCLI(h.e, "aaaaaaaaaaaa", "1"); !isRefusalCode(err, "hub-unreachable") {
-		t.Fatalf("unreachable = %v", err)
+		t.Fatalf("unreachable (ECONNREFUSED) = %v", err)
+	}
+
+	h.e.Post = func(string, any) (int, map[string]any, error) {
+		return 0, nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("dial failed")}
+	}
+	if _, err := RunCheckpointRestoreCLI(h.e, "aaaaaaaaaaaa", "1"); !isRefusalCode(err, "hub-unreachable") {
+		t.Fatalf("unreachable (dial OpError) = %v", err)
+	}
+
+	h.e.Post = func(string, any) (int, map[string]any, error) {
+		return 0, nil, io.EOF
+	}
+	if _, err := RunCheckpointRestoreCLI(h.e, "aaaaaaaaaaaa", "1"); !isRefusalCode(err, "hub-unconfirmed") {
+		t.Fatalf("post-connect error = %v", err)
+	} else if refusal, ok := asRefusal(err); !ok || !strings.Contains(refusal.Hint, "inspect the worktree") {
+		t.Fatalf("post-connect hint = %#v", refusal)
 	}
 
 	h.e.Post = func(string, any) (int, map[string]any, error) {
@@ -1248,4 +1300,151 @@ func TestMergeAndCancelCheckpointPruning(t *testing.T) {
 			t.Fatalf("cancel race refs = %v", refs)
 		}
 	})
+}
+
+func TestCheckpointTrackedDirectoryReplacedByFile(t *testing.T) {
+	h := newCheckpointHarness(t)
+	h.seedRun("aaaaaaaaaaaa", "aaaaaaaaaaaa", true, "")
+	h.write("dir/file.txt", "inside\n")
+	h.gitWorktree("add", "dir/file.txt")
+	h.gitWorktree("commit", "-qm", "add dir/file.txt")
+
+	_, sha1 := h.capture("aaaaaaaaaaaa", "aaaaaaaaaaaa", "pre")
+	if !h.treeHas(sha1, "dir/file.txt") {
+		t.Fatal("checkpoint 1 missing dir/file.txt")
+	}
+
+	if err := os.RemoveAll(filepath.Join(h.worktree, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	h.write("dir", "regular\n")
+
+	_, sha2 := h.capture("aaaaaaaaaaaa", "aaaaaaaaaaaa", "post")
+	if h.treeHas(sha2, "dir/file.txt") {
+		t.Fatal("checkpoint 2 still contains deleted dir/file.txt")
+	}
+	if got := h.showFile(sha2, "dir"); got != "regular" {
+		t.Fatalf("checkpoint 2 dir = %q, want %q", got, "regular")
+	}
+
+	// Restoring to checkpoint 2 while dir is a regular file on disk and
+	// dir/file.txt is still in HEAD/index exercises ENOTDIR tolerance in Step 7.
+	h.write("dir", "modified\n")
+	if _, err := RestoreCheckpoint(h.e, "aaaaaaaaaaaa", "2"); err != nil {
+		t.Fatalf("restore to checkpoint 2: %v", err)
+	}
+	if content, err := os.ReadFile(filepath.Join(h.worktree, "dir")); err != nil || string(content) != "regular\n" {
+		t.Fatalf("dir after restore 2 = %q, %v", content, err)
+	}
+
+	// Restoring back to checkpoint 1 removes regular file dir and restores dir/file.txt.
+	if _, err := RestoreCheckpoint(h.e, "aaaaaaaaaaaa", "1"); err != nil {
+		t.Fatalf("restore to checkpoint 1: %v", err)
+	}
+	if content, err := os.ReadFile(filepath.Join(h.worktree, "dir/file.txt")); err != nil || string(content) != "inside\n" {
+		t.Fatalf("dir/file.txt after restore 1 = %q, %v", content, err)
+	}
+}
+
+func TestCheckpointLegacyBranchActiveRunGuard(t *testing.T) {
+	h := newCheckpointHarness(t)
+	old := h.e.Now()
+	h.e.Now = func() time.Time { return old.Add(-15 * 24 * time.Hour) }
+	h.capture("aaaaaaaaaaaa", "aaaaaaaaaaaa", "pre")
+	h.e.Now = func() time.Time { return old }
+
+	h.seedRun("aaaaaaaaaaaa", "aaaaaaaaaaaa", true, "")
+	// Unfinished sibling attempt recorded with legacy "branch" instead of "target".
+	insertEvent(t, h.dbPath, "bbbbbbbbbbbb", h.project, "builder", "run-started", map[string]any{
+		"repo": h.repo, "branch": h.branch, "session": "",
+		"root_build_run_id": "bbbbbbbbbbbb", "kind": "build",
+	})
+
+	if _, err := RestoreCheckpoint(h.e, "aaaaaaaaaaaa", "1"); !isRefusalCode(err, "checkpoint-run-active") {
+		t.Fatalf("restore err = %v, want checkpoint-run-active", err)
+	}
+	if err := PruneExpiredCheckpoints(h.e, h.repo, 14*24*time.Hour); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if len(h.refs("aaaaaaaaaaaa")) != 1 {
+		t.Fatalf("expired ref was pruned despite active legacy-branch sibling: %v", h.refs("aaaaaaaaaaaa"))
+	}
+}
+
+func TestRestoreEmptyTreeCheckpoint(t *testing.T) {
+	h := newCheckpointHarness(t)
+	h.seedRun("aaaaaaaaaaaa", "aaaaaaaaaaaa", true, "")
+
+	excludePath := filepath.Join(h.repo, ".git", "info", "exclude")
+	if err := os.WriteFile(excludePath, []byte("ignored/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	trackedOut := h.gitWorktree("ls-files")
+	for _, rel := range strings.Split(trackedOut, "\n") {
+		if rel == "" {
+			continue
+		}
+		if err := os.Remove(filepath.Join(h.worktree, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, sha := h.capture("aaaaaaaaaaaa", "aaaaaaaaaaaa", "pre")
+	if treeListing, ok := runGitQuiet(h.repo, "ls-tree", "-r", "--name-only", sha); !ok || treeListing != "" {
+		t.Fatalf("expected empty checkpoint tree, got %q (ok=%v)", treeListing, ok)
+	}
+
+	h.write("later.txt", "later\n")
+	h.write(".local/keep.txt", "keep\n")
+	h.write(".jax-os/keep.txt", "keep\n")
+	h.write("ignored/keep.bin", "keep\n")
+	h.write(".env", "SECRET=1\n")
+
+	if _, err := RestoreCheckpoint(h.e, "aaaaaaaaaaaa", "1"); err != nil {
+		t.Fatalf("restore empty-tree checkpoint: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(h.worktree, "later.txt")); !os.IsNotExist(err) {
+		t.Fatal("later.txt survived empty-tree restore")
+	}
+	if _, err := os.Lstat(filepath.Join(h.worktree, "tracked.txt")); !os.IsNotExist(err) {
+		t.Fatal("tracked.txt survived empty-tree restore")
+	}
+	for _, kept := range []string{".local/keep.txt", ".jax-os/keep.txt", "ignored/keep.bin", ".env"} {
+		if _, err := os.Lstat(filepath.Join(h.worktree, kept)); err != nil {
+			t.Fatalf("%s was not preserved: %v", kept, err)
+		}
+	}
+}
+
+func TestCheckpointLiteralPathspecFile(t *testing.T) {
+	h := newCheckpointHarness(t)
+	h.seedRun("aaaaaaaaaaaa", "aaaaaaaaaaaa", true, "")
+
+	h.write(":(draft).txt", "draft v1\n")
+	h.gitWorktree("--literal-pathspecs", "add", "--", ":(draft).txt")
+	h.write(":(ignored).log", "skip\n")
+	h.gitWorktree("--literal-pathspecs", "add", "-f", "--", ":(ignored).log")
+
+	_, sha := h.capture("aaaaaaaaaaaa", "aaaaaaaaaaaa", "pre")
+	if !h.treeHas(sha, ":(draft).txt") {
+		t.Fatal("checkpoint missing :(draft).txt")
+	}
+	if h.treeHas(sha, ":(ignored).log") {
+		t.Fatal("checkpoint leaked ignored :(ignored).log")
+	}
+	if got := h.showFile(sha, ":(draft).txt"); got != "draft v1" {
+		t.Fatalf(":(draft).txt = %q, want %q", got, "draft v1")
+	}
+
+	h.gitWorktree("--literal-pathspecs", "rm", "--cached", "--", ":(ignored).log")
+	h.write(":(draft).txt", "draft v2\n")
+	h.gitWorktree("--literal-pathspecs", "add", "--", ":(draft).txt")
+
+	if _, err := RestoreCheckpoint(h.e, "aaaaaaaaaaaa", "1"); err != nil {
+		t.Fatalf("restore :(draft).txt: %v", err)
+	}
+	if content, err := os.ReadFile(filepath.Join(h.worktree, ":(draft).txt")); err != nil || string(content) != "draft v1\n" {
+		t.Fatalf(":(draft).txt after restore = %q, %v", content, err)
+	}
 }

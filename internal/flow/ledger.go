@@ -136,7 +136,11 @@ func (l *ledger) ListBuilderAttempts(project, repo, branch string) ([]BuilderAtt
 		}
 		decoded := decodePayload(payload)
 		payloadRepo := strValue(decoded, "repo")
-		if payloadRepo == "" || ResolveLoose(payloadRepo) != wantRepo || strValue(decoded, "target") != branch {
+		payloadBranch := strValue(decoded, "target")
+		if payloadBranch == "" {
+			payloadBranch = strValue(decoded, "branch")
+		}
+		if payloadRepo == "" || ResolveLoose(payloadRepo) != wantRepo || payloadBranch != branch {
 			continue
 		}
 		matched = append(matched, BuilderAttempt{
