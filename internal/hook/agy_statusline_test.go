@@ -41,8 +41,8 @@ func newAgyStatusCollector(t *testing.T) (*httptest.Server, *[]agyStatusPost) {
 
 func agyStatusEnv(apiURL string) envMap {
 	return envMap{
-		"TMUX":         "/tmp/tmux-1000/default,123,0",
-		"TMUX_PANE":    "%3",
+		"TMUX":          "/tmp/tmux-1000/default,123,0",
+		"TMUX_PANE":     "%3",
 		"JAXOS_API_URL": apiURL,
 	}
 }
