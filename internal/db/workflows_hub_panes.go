@@ -147,7 +147,8 @@ func GetProjectPanes(
 	for _, key := range order {
 		row := rowsByKey[key]
 		isCurrent := currentByPaneKey[key] == project
-		if isCurrent && paneAgentChanged(row.emitter, live.PaneCommands[row.pane]) {
+		// Codex has its own session card, independent of legacy pane events.
+		if command := live.PaneCommands[row.pane]; isCurrent && isCodexCommand(command) && paneAgentChanged(row.emitter, command) {
 			continue
 		}
 		ref := PaneRef{Pane: row.pane, TmuxIncarnation: row.incarnation}
