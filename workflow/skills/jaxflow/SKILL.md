@@ -335,6 +335,24 @@ is appended as one line to `<control repo>/.local/runs/refusals.jsonl`.
   exactly as before (`mode: rerun`, reason printed) and a failure of either command still refuses
   `verify-failed` before any reviewer is dispatched. `--reverify` forces a full rerun unconditionally.
 
+**Diff secret preflight.** Before a diff reviewer starts — at dispatch and again in the worker —
+jaxflow inspects the exact committed range the reviewer will see
+(`git diff --raw -z --no-renames --no-abbrev <base> <head>`). `.env*`, `.pem`/`.key`, `id_rsa*`
+and `id_ed25519*` names stay blocked on either side; the three public `.env.example`/`.sample`/
+`.template` names stay allowed. A basename containing `credentials` or `secret` is only a weak
+signal: regular source with one of these case-insensitive suffixes is allowed after the whole
+committed blob is checked for recognized credential formats and lexical credential assignments —
+`.py`, `.pyi`, `.go`, `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.rs`, `.java`, `.c`, `.h`,
+`.cc`, `.cpp`, `.hpp`, `.cs`, `.rb`, `.php`, `.sh`, `.swift`, `.kt`, `.kts` (`reviewSourceSuffixes`
+in `internal/flow/review_content.go` is the exact list). Data/config formats (`.json`, `.yaml`,
+`.yml`, `.toml`, `.ini`, `.cfg`, `.properties`) and every other extension stay refused. Inspection
+is fail-closed: a missing object, non-UTF-8 or NUL-bearing content, or a blob over 1 MiB refuses
+before the reviewer starts. Full reviews check the full range and correction rounds check only
+their actual `--since` range, including base-side deletions. Refusals keep `secret-detected`,
+`secret-check-unavailable` or `diff-read-failed` and a sanitized hint with the entry number and a
+pinned-SHA reproduction command — never the path, blob content or matched value. This is a
+bounded preflight, not a general-purpose secret scanner.
+
 A branch that was NOT built through `jaxflow build` has no `run_id`, and therefore no `--diff` path
 at all. That is a bypass case: report it, propose the alternative, and wait for confirmation before
 reviewing it another way.

@@ -184,7 +184,7 @@ func preflightDiff(e *Env, worktree, builderRunID, project, phase, runtime, base
 	if err != nil {
 		return mapPreflightRefusal(err)
 	}
-	return nil
+	return checkDiffSecrets(e, worktree, baseSHA, headSHA)
 }
 
 func diffManifests(e *Env, args ReviewArgs, repo, worktree, project, phase, branch, builderRunID, baseSHA, headSHA, testsPath, caller, callerSession, callerPane, model, effort, runtime, fallback, runID, session, planPath, specDest string, verifyField, guardInfo map[string]any, sinceRunID, sinceVerdict string) (map[string]any, map[string]any) {

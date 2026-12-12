@@ -636,3 +636,116 @@ func TestAssemblePromptFallsBackToEmbeddedContracts(t *testing.T) {
 		}
 	}
 }
+
+func writeDiffWorkerManifest(t *testing.T, f *diffFixture, runID string, manifest map[string]any) string {
+	t.Helper()
+	manifest["kind"] = "diff"
+	manifest["role"] = "reviewer"
+	manifest["project"] = "control"
+	manifest["phase"] = "p1"
+	manifest["repo"] = f.h.repo
+	manifest["worktree"] = f.worktree
+	manifest["target"] = "feat/p1"
+	manifest["branch"] = "feat/p1"
+	manifest["builder_run_id"] = "bbbbbbbbbbbb"
+	manifest["plan_path"] = f.planPath
+	manifest["spec_path"] = f.planPath
+	manifest["runtime"] = "claude"
+	manifest["caller"] = "claude"
+	manifest["caller_session"] = "11111111-1111-4111-8111-111111111111"
+	manifest["run_id"] = runID
+	manifest["session"] = "jax-control-diff-" + runID
+	manifest["no_callback"] = true
+	manifest["dispatch_start"] = ISO8601(f.h.e.now())
+	dir := filepath.Join(f.h.repo, ".local", "runs", runID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(manifest)
+	path := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestDiffReviewerWorkerRefusesSecretInRange(t *testing.T) {
+	f := newDiffFixture(t)
+	head := f.commit(t, map[string]string{"credentials.json": "{}\n"})
+	f.addBuilder(t, "bbbbbbbbbbbb", head)
+	manifestPath := writeDiffWorkerManifest(t, f, "aaaaaaaaaaaa", map[string]any{
+		"base_sha": f.baseSHA, "head_sha": head,
+	})
+	marker := filepath.Join(t.TempDir(), "reviewer-launched")
+	bin := t.TempDir()
+	script := filepath.Join(bin, "claude")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf launched > \"$TEST_REVIEWER_MARKER\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_REVIEWER_MARKER", marker)
+
+	code := RunWorker(f.h.e, manifestPath)
+	if code != REFUSED {
+		t.Fatalf("worker exit = %d, want %d (stderr=%s)", code, REFUSED, f.h.errb.String())
+	}
+	stderr := f.h.errb.String()
+	if !strings.HasPrefix(stderr, "secret-detected\n") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	if !strings.Contains(stderr, "unsupported (non-source) extension") || strings.Contains(stderr, "credentials.json") {
+		t.Fatalf("stderr leaked or lost the cause: %q", stderr)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("reviewer was launched: %v", err)
+	}
+	finished := f.h.lastPost("run-finished")
+	if finished == nil {
+		t.Fatal("run-finished event missing")
+	}
+	payload, _ := finished["payload"].(map[string]any)
+	summary := strValue(payload, "summary")
+	if !strings.Contains(summary, "secret-detected") || strings.Contains(summary, "credentials.json") {
+		t.Fatalf("recorded summary = %q", summary)
+	}
+}
+
+func TestDiffWorkerInputsAllowsCredentialSource(t *testing.T) {
+	f := newDiffFixture(t)
+	head := f.commit(t, map[string]string{
+		"tools/portal_daemon/credentials.py": "def clean(page):\n    return page.without_password()\n",
+	})
+	manifest := map[string]any{"plan_path": f.planPath, "spec_path": f.planPath}
+	ranges := recordGateRanges(f.h.e)
+	message, testsPath, planPath, specPath, err := validateDiffWorkerInputs(f.h.e, manifest, f.worktree, "bbbbbbbbbbbb", f.baseSHA, head)
+	if err != nil || message != "" {
+		t.Fatalf("message=%q err=%v", message, err)
+	}
+	if testsPath != filepath.Join(f.worktree, ".local", "reports", "bbbbbbbbbbbb.tests.txt") ||
+		planPath != ResolveLoose(f.planPath) || specPath != ResolveLoose(f.planPath) {
+		t.Fatalf("paths = %q %q %q", testsPath, planPath, specPath)
+	}
+	if len(*ranges) != 1 || (*ranges)[0][0] != f.baseSHA || (*ranges)[0][1] != head {
+		t.Fatalf("gate ranges = %v, want one %s..%s", *ranges, f.baseSHA, head)
+	}
+}
+
+func TestDiffWorkerInputsUsesCorrectionRange(t *testing.T) {
+	f := newDiffFixture(t)
+	priorHead := f.commit(t, map[string]string{"credentials.json": "{}\n"})
+	cleanHead := f.commit(t, map[string]string{"work.txt": "two\n"})
+	manifest := map[string]any{"plan_path": f.planPath, "spec_path": f.planPath}
+	ranges := recordGateRanges(f.h.e)
+	if _, _, _, _, err := validateDiffWorkerInputs(f.h.e, manifest, f.worktree, "bbbbbbbbbbbb", priorHead, cleanHead); err != nil {
+		t.Fatalf("pre-base secret refused: %v", err)
+	}
+	if len(*ranges) != 1 || (*ranges)[0][0] != priorHead || (*ranges)[0][1] != cleanHead {
+		t.Fatalf("correction gate ranges = %v, want one %s..%s", *ranges, priorHead, cleanHead)
+	}
+	badHead := f.commit(t, map[string]string{"credentials.json": "{\"a\": 1}\n"})
+	if _, _, _, _, err := validateDiffWorkerInputs(f.h.e, manifest, f.worktree, "bbbbbbbbbbbb", cleanHead, badHead); err == nil {
+		t.Fatal("in-range secret passed validation")
+	} else if refusal, ok := asRefusal(err); !ok || refusal.Code != "secret-detected" {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -281,12 +281,8 @@ func validateDiffWorkerInputs(e *Env, manifest map[string]any, worktree, builder
 		}
 		specPath = derived
 	}
-	names := e.run([]string{"git", "diff", "--name-only", baseSHA + ".." + headSHA}, worktree)
-	if names.Code != 0 {
-		return "", "", "", "", Refuse("diff-read-failed", "hint: "+bound(strings.TrimSpace(names.Stderr), 200))
-	}
-	if secretHit := findSecretInList(names.Stdout); secretHit != "" {
-		return "secret-detected: " + secretHit, "", "", "", nil
+	if err := checkDiffSecrets(e, worktree, baseSHA, headSHA); err != nil {
+		return "", "", "", "", err
 	}
 	return "", testsPath, planPath, specPath, nil
 }
@@ -303,7 +299,11 @@ func runDiffReviewerWorker(e *Env, manifest map[string]any, manifestPath string)
 	message, testsPath, planPath, specPath, err := validateDiffWorkerInputs(e, manifest, worktree, builderRunID, baseSHA, headSHA)
 	if err != nil {
 		if refusal, isRefusal := asRefusal(err); isRefusal {
-			return refuseDiffRun(e, refusal.Code, manifest, manifestPath)
+			refusalMessage := refusal.Code
+			if refusal.Hint != "" {
+				refusalMessage += "\n" + refusal.Hint
+			}
+			return refuseDiffRun(e, refusalMessage, manifest, manifestPath)
 		}
 		return refuseDiffRun(e, err.Error(), manifest, manifestPath)
 	}

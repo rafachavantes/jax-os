@@ -93,9 +93,10 @@ func TestCheckDiffSecretsAllowsReportedCredentialSource(t *testing.T) {
 	orig := e.Run
 	e.Run = func(argv []string, cwd string) RunResult {
 		if len(argv) == 4 && argv[0] == "git" && argv[1] == "cat-file" && argv[3] == blobOID {
-			if argv[2] == "-s" {
+			switch argv[2] {
+			case "-s":
 				sizes++
-			} else if argv[2] == "blob" {
+			case "blob":
 				blobs++
 			}
 		}

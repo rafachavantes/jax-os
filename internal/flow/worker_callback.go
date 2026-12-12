@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/workflow"
@@ -326,15 +325,6 @@ func manifestIdentityError(manifestPath, controlRepo, runID string) string {
 	}
 	if !info.Mode().IsRegular() {
 		return "agent-settings-permissions"
-	}
-	return ""
-}
-
-func findSecretInList(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" && IsSecretPath(trimmed) {
-			return trimmed
-		}
 	}
 	return ""
 }
