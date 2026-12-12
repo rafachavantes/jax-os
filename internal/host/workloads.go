@@ -1,6 +1,9 @@
 package host
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -105,6 +108,28 @@ func ParseProcStat(raw string) *ProcStat {
 		return nil
 	}
 	return &ProcStat{PID: pid, Comm: raw[open+1 : closeIdx], State: rest[0], PPID: ppid, StartTime: startTime}
+}
+
+// ReadProcStat reads one /proc/<pid>/stat. A missing process keeps
+// errors.Is(err, fs.ErrNotExist); a malformed stat or PID mismatch errors.
+func ReadProcStat(pid int) (*ProcStat, error) {
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return nil, err
+	}
+	stat := ParseProcStat(string(raw))
+	if stat == nil || stat.PID != pid {
+		return nil, fmt.Errorf("malformed /proc/%d/stat", pid)
+	}
+	return stat, nil
+}
+
+// IsLiveAgyStat reports a live process whose comm is the agy CLI.
+func IsLiveAgyStat(stat *ProcStat) bool {
+	if stat == nil || stat.State == "Z" || stat.State == "X" || stat.State == "x" {
+		return false
+	}
+	return filepath.Base(strings.TrimSpace(stat.Comm)) == "agy"
 }
 
 var browserHelpers = []struct {
