@@ -53,6 +53,7 @@ func (s *Server) handleMissionSettingsPost(w http.ResponseWriter, r *http.Reques
 		writeCollectorErr(w, err)
 		return
 	}
+	s.hubDataCache.Invalidate("hub")
 	writeOK(w, map[string]int{"archiveAfterDays": days})
 }
 
@@ -101,6 +102,7 @@ func (s *Server) handleMissionPrefsPost(w http.ResponseWriter, r *http.Request) 
 		writeCollectorErr(w, err)
 		return
 	}
+	s.hubDataCache.Invalidate("hub")
 	writeOK(w, prefs)
 }
 

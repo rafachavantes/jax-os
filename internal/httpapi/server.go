@@ -76,6 +76,7 @@ type Server struct {
 	sessionNamesCache     *core.SingleFlightCache[string, map[string]string]
 	codexOwnerCache       *core.SingleFlightCache[string, string]
 	hubLiveCache          *core.SingleFlightCache[string, hubLiveSources]
+	hubDataCache          *core.SingleFlightCache[string, db.HubEnvelopeData]
 	inspectionCoordinator *executions.Coordinator
 	diffService           *executions.DiffService
 	hostRunner            host.CmdRunner
@@ -136,6 +137,7 @@ func New(opts Options) *Server {
 		sessionNamesCache:     core.NewSingleFlightCache[string, map[string]string](5*time.Second, 2),
 		codexOwnerCache:       core.NewSingleFlightCache[string, string](60*time.Second, 64),
 		hubLiveCache:          core.NewSingleFlightCache[string, hubLiveSources](2*time.Second, 2),
+		hubDataCache:          core.NewSingleFlightCache[string, db.HubEnvelopeData](2*time.Second, 2),
 		inspectionCoordinator: executions.NewCoordinator(),
 		diffService:           executions.NewDiffService(opts.Runner),
 		hostRunner:            opts.Runner,
