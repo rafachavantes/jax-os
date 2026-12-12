@@ -146,6 +146,10 @@ func GetProjectPanes(
 	panes := make([]HubPane, 0, len(order))
 	for _, key := range order {
 		row := rowsByKey[key]
+		isCurrent := currentByPaneKey[key] == project
+		if isCurrent && paneAgentChanged(row.emitter, live.PaneCommands[row.pane]) {
+			continue
+		}
 		ref := PaneRef{Pane: row.pane, TmuxIncarnation: row.incarnation}
 		var session sql.NullString
 		var role sql.NullString
@@ -154,7 +158,6 @@ func GetProjectPanes(
 		if sessionErr != nil && !errors.Is(sessionErr, sql.ErrNoRows) {
 			return nil, sessionErr
 		}
-		isCurrent := currentByPaneKey[key] == project
 		capsule, err := lastCapsule(ctx, reader, ref, project, isCurrent, live, isAlive)
 		if err != nil {
 			return nil, err

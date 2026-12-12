@@ -196,7 +196,7 @@ func TestHubPanesCapsuleQuestionAndTimelineFiltering(t *testing.T) {
 	}
 }
 
-func TestHubDropsCapsuleWhenPaneChangesAgent(t *testing.T) {
+func TestHubDropsOldCardWhenPaneChangesAgent(t *testing.T) {
 	h, err := OpenInMemory(testCtx())
 	if err != nil {
 		t.Fatal(err)
@@ -204,17 +204,27 @@ func TestHubDropsCapsuleWhenPaneChangesAgent(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	live := testLive("%1", "10:20")
+	live.PaneIDs["%2"] = struct{}{}
+	live.PaneCommands["%2"] = "claude"
 	for emitter, commands := range map[string][]string{"claude-stop": {"codex", "agy"}, "agy-stop": {"codex", "claude"}} {
-		insertRawEvent(t, h, "p1", "turn-stopped", emitter, core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil,
+		project := emitter
+		insertRawEvent(t, h, project, "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%2"), strPtr("10:20"), nil, nil)
+		insertRawEvent(t, h, project, "turn-stopped", emitter, core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil,
 			map[string]any{"capsule_status": "needs_input", "capsule_rule": "classified"})
 		for _, command := range commands {
 			live.PaneCommands["%1"] = command
-			panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", live, now.UnixMilli(), nil, nil)
+			panes, err := GetProjectPanes(testCtx(), h.Reader(), project, live, now.UnixMilli(), nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(panes) != 1 || !panes[0].Live || panes[0].Capsule != nil {
-				t.Errorf("%s followed by %s: expected a live pane without stale attention, got %+v", emitter, command, panes)
+			if len(panes) != 1 || panes[0].Pane != "%2" || !panes[0].Live {
+				t.Errorf("%s followed by %s: expected only the live Claude card in %%2, got %+v", emitter, command, panes)
+			}
+			if command == "codex" {
+				seats := SessionSeats(panes, []HubCodexSession{{ThreadID: "new-thread", Status: "active", SourceOk: true}})
+				if len(seats) != 2 || seats[1].Transport != "codex" {
+					t.Errorf("%s followed by Codex: expected a Claude seat in %%2 and a Codex seat, got %+v", emitter, seats)
+				}
 			}
 		}
 	}
