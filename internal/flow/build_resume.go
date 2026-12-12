@@ -350,6 +350,13 @@ func dispatchResumeBuild(e *Env, args BuildArgs, repo, project, caller, callerSe
 	if err != nil {
 		return "", mapPreflightRefusal(err)
 	}
+	preRef, preSHA, err := captureCheckpoint(e, checkpointCaptureOpts{
+		ControlRepo: repo, Worktree: worktree, RootRunID: rootBuildRunID, RunID: runID,
+		Branch: branch, BaseSHA: baseSHA, Stage: "pre", ClaimHeld: true,
+	})
+	if err != nil {
+		return "", err
+	}
 	callerPane := e.get("TMUX_PANE")
 	manifest := buildManifestBase(args, project, phase, repo, worktree, branch, baseSHA,
 		caller, callerSession, model, effort, runtime, runID, session, whitelist, verify, planPath, e)
@@ -374,7 +381,7 @@ func dispatchResumeBuild(e *Env, args BuildArgs, repo, project, caller, callerSe
 	if buildCmd := strValue(prior, "build"); buildCmd != "" {
 		startedOut["build"] = buildCmd
 	}
-	return dispatchRun(e, dispatchParams{
+	dispatched, dispatchErr := dispatchRun(e, dispatchParams{
 		Repo: repo, Project: project, Phase: phase, Kind: "build", Role: "builder",
 		RunID: runID, Session: session, Manifest: manifest,
 		ManifestDir: manifestDir(repo, runID), StartedPayload: startedOut,
@@ -383,4 +390,9 @@ func dispatchResumeBuild(e *Env, args BuildArgs, repo, project, caller, callerSe
 			return claim.Close()
 		},
 	})
+	if dispatchErr != nil {
+		pruneCheckpointRef(e, repo, preRef, preSHA)
+		return "", dispatchErr
+	}
+	return dispatched, nil
 }

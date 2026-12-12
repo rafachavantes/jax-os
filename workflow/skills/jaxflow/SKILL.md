@@ -590,6 +590,42 @@ the reason is usually a single kebab-case code on stderr (e.g. `path-outside-all
 a few refusals inherited from the underlying engine are printed as plain English instead
 (e.g. `reviewer handoff required`, `run path collision`).
 
+## Checkpoints
+
+Every `build` and `build --resume` takes an automatic worktree snapshot before the
+builder starts, and every builder attempt (normal exit or SIGTERM/SIGHUP) takes one on
+completion. Snapshots live under hidden Git refs `refs/jaxos/checkpoints/<root_run_id>/<seq>`
+with trailers naming the stage (`pre`/`post`), attempt run, branch, base and HEAD. Each
+attempt chain shares one numeric sequence under its root run id, so `--resume` attempts
+append to the same chain.
+
+`refs/jaxos/*` stays hidden from ordinary `git log`, `git branch -a`, and branch-only /
+default `git push` (including `jaxflow pr open`); `git log --all`, `git push --mirror`,
+and all-refs push refspecs include it by design. Checkpoints never move `HEAD`,
+`refs/heads/<branch>`, or the real `.git/index`.
+
+- `jaxflow checkpoint list <run_id>` — ordered chain with timestamp, stage, attempt run,
+  and shortstat (`clean` when unchanged). Works with the root or any resumed run id;
+  prints `no checkpoints for <run_id>` when empty.
+- `jaxflow checkpoint diff <run_id> [from..to]` — defaults to the latest change window
+  (or `<ckpt1>^..<ckpt1>` with a single checkpoint); accepts integer seqs or full refs
+  under the same root run id.
+- `jaxflow checkpoint restore <run_id> <commit-id>` — rolls the finished builder's
+  worktree back through the loopback hub (`POST /api/workflow/checkpoints/restore`,
+  audited in `mutations` as `checkpoint-restore`). The commit ID is the full 40-hex
+  value printed by `list`: it must match exactly, with no prefixes, and only against
+  that run's checkpoints. Restore refuses sequence numbers because they can be reused
+  after a prune or cancel. It refuses while the run or any builder attempt on that
+  branch is active, and preserves `HEAD`, `.local/`, `.jax-os/`, ignored files, and
+  secret files absent from `HEAD`. A missing hub refuses `hub-unreachable` without
+  touching the worktree.
+
+Pruning is automatic: `jaxflow merge` (local and PR presets) prunes the merged branch's
+refs, `jaxflow cancel` prunes the cancelled run's refs, a failed fresh dispatch or early
+builder refusal prunes its own refs, and `workflow_poll` deletes refs older than 14 days
+for inactive runs (hourly, best-effort, never for a run with a live ledger row or tmux
+session).
+
 ## Never
 
 - Never dispatch a review with `--spec`/`--plan` pointing outside `~/repos`.

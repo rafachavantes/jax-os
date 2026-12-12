@@ -14,6 +14,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/executions"
 	"github.com/rafachavantes/jax-os/internal/files"
+	"github.com/rafachavantes/jax-os/internal/flow"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/integrations"
 	"github.com/rafachavantes/jax-os/internal/setup"
@@ -57,6 +58,8 @@ type Options struct {
 	WorkflowWebhookClient *http.Client
 
 	UsageCollector *usage.Collector
+
+	CheckpointRestore func(runID, ref string) (flow.CheckpointRestoreResult, error)
 
 	// WebFS, when non-nil, enables static SPA serving on every non-/api path.
 	WebFS fs.FS
@@ -228,6 +231,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/workflow/answer", s.handleWorkflowAnswerPost)
 	apiMux.HandleFunc("POST /api/workflow/cancel", s.handleWorkflowCancelPost)
 	apiMux.HandleFunc("POST /api/workflow/dispatch", s.handleWorkflowDispatchPost)
+	apiMux.HandleFunc("POST /api/workflow/checkpoints/restore", s.handleWorkflowCheckpointRestorePost)
 	apiMux.HandleFunc("POST /api/workflow/staleness-check", s.handleWorkflowStalenessCheckPost)
 	apiMux.HandleFunc("GET /api/mission/hub", s.handleMissionHubGet)
 	apiMux.HandleFunc("GET /api/tmux/target", s.handleTmuxTargetGet)

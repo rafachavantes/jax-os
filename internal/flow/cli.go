@@ -20,6 +20,12 @@ Commands:
   wait <run_id>            Block until a run finishes
   doctor                   Read-only health check
   mission                  Track the owner's active mission
+  checkpoint list <run_id>
+                           List a builder run's hidden checkpoint refs
+  checkpoint diff <run_id> [from..to]
+                           Diff checkpoints of a builder run
+  checkpoint restore <run_id> <commit-id>
+                           Restore a finished builder run's worktree
   pr open <branch>         Open a GitHub PR for a PR-preset delivery
   release                  Cut the staging -> production promotion PR
   merge <branch>           Merge an owner-approved branch
@@ -99,6 +105,8 @@ func RunCLI(argv []string, e *Env) int {
 		return code
 	case "mission":
 		return runMissionCLI(e, argv[1:])
+	case "checkpoint":
+		return runCheckpointCLI(e, argv[1:])
 	case "pr":
 		return runPRCLI(e, argv[1:])
 	case "release":

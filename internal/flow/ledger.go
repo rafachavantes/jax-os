@@ -109,6 +109,58 @@ func (l *ledger) LatestBuilderAttempt(project, repo, branch string) (string, err
 	return "", rows.Err()
 }
 
+// BuilderAttempt describes one builder run-started row for a branch.
+type BuilderAttempt struct {
+	RunID    string
+	Session  string
+	Finished bool
+}
+
+// ListBuilderAttempts returns every builder run for (project, repo, branch),
+// newest first, with its finished state from workflow_events.
+func (l *ledger) ListBuilderAttempts(project, repo, branch string) ([]BuilderAttempt, error) {
+	rows, err := l.db.Query(
+		"SELECT run_id, payload FROM workflow_events WHERE project = ? AND role = 'builder' AND type = 'run-started' ORDER BY ts DESC, id DESC",
+		project,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	wantRepo := ResolveLoose(repo)
+	var matched []BuilderAttempt
+	for rows.Next() {
+		var runID, payload string
+		if err := rows.Scan(&runID, &payload); err != nil {
+			return nil, err
+		}
+		decoded := decodePayload(payload)
+		payloadRepo := strValue(decoded, "repo")
+		payloadBranch := strValue(decoded, "target")
+		if payloadBranch == "" {
+			payloadBranch = strValue(decoded, "branch")
+		}
+		if payloadRepo == "" || ResolveLoose(payloadRepo) != wantRepo || payloadBranch != branch {
+			continue
+		}
+		matched = append(matched, BuilderAttempt{
+			RunID:   runID,
+			Session: strValue(decoded, "session"),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range matched {
+		finished, err := l.HasFinished(matched[i].RunID)
+		if err != nil {
+			return nil, err
+		}
+		matched[i].Finished = finished
+	}
+	return matched, nil
+}
+
 // LatestDiffReview returns the newest diff review of (project, repo, branch).
 func (l *ledger) LatestDiffReview(project, repo, branch string) (string, error) {
 	rows, err := l.db.Query(

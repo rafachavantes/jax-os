@@ -127,10 +127,19 @@ func (r *DbReader) SchemaVersion(ctx context.Context) (int, error) {
 type DbHandle struct {
 	writer *DbWriter
 	reader *DbReader
+	path   string
 }
 
 func (h *DbHandle) Writer() *DbWriter { return h.writer }
 func (h *DbHandle) Reader() *DbReader { return h.reader }
+
+// Path returns the absolute SQLite file path, or "" for in-memory handles.
+func (h *DbHandle) Path() string {
+	if h == nil {
+		return ""
+	}
+	return h.path
+}
 
 func (h *DbHandle) Close() error {
 	var first error
@@ -216,7 +225,7 @@ func OpenFileWithBusyTimeout(ctx context.Context, path string, timeout time.Dura
 	}
 	pool.SetMaxOpenConns(4)
 	pool.SetMaxIdleConns(4)
-	return &DbHandle{writer: writer, reader: &DbReader{pool: pool}}, nil
+	return &DbHandle{writer: writer, reader: &DbReader{pool: pool}, path: absPath}, nil
 }
 
 // OpenInMemory opens a private in-memory database; reads serialize on the

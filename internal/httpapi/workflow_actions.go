@@ -10,6 +10,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/files"
+	"github.com/rafachavantes/jax-os/internal/flow"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/workflow"
 )
@@ -320,4 +321,63 @@ func (s *Server) handleWorkflowStalenessCheckPost(w http.ResponseWriter, r *http
 		"checked": result.Checked, "alerted": alerted, "nullIncarnation": result.NullIncarn,
 		"codexSourceOk": result.CodexSourceOK, "tmuxSourceOk": result.TmuxSourceOK,
 	})
+}
+
+func (s *Server) handleWorkflowCheckpointRestorePost(w http.ResponseWriter, r *http.Request) {
+	obj, ok := readJSONObject(w, r, core.WorkflowRequestBytes)
+	if !ok {
+		return
+	}
+	runID, ok := decodeStrictString(obj["run_id"])
+	if !ok || !core.RunIDRe.MatchString(runID) {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return
+	}
+	ref, ok := decodeStrictString(obj["ref"])
+	if !ok || ref == "" || core.UTF16Len(ref) > 256 || !flow.ValidCheckpointCommitID(ref) {
+		writeErr(w, http.StatusOK, "invalid payload")
+		return
+	}
+	var refusalHint string
+	outcome := db.RunMutation(r.Context(), s.opts.DB.Writer(), db.MutationEntry{
+		"ts": core.FormatTS(s.opts.Now()), "kind": "checkpoint-restore", "run_id": runID, "ref": ref,
+	}, func() (flow.CheckpointRestoreResult, error) {
+		var res flow.CheckpointRestoreResult
+		var err error
+		if s.opts.CheckpointRestore != nil {
+			res, err = s.opts.CheckpointRestore(runID, ref)
+		} else {
+			settings, settingsErr := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
+			if settingsErr != nil {
+				return flow.CheckpointRestoreResult{}, &db.MutationRejectedError{Message: "settings-unreadable"}
+			}
+			env := flow.DefaultEnv()
+			env.JaxosHome = s.opts.JaxosHome
+			env.UserHome = s.opts.UserHome
+			env.DBPath = s.opts.DB.Path()
+			env.Now = s.opts.Now
+			env.AllowlistRoot = settings.ReposRoot
+			res, err = flow.RestoreCheckpoint(env, runID, ref)
+		}
+		var refusal *flow.Refusal
+		if errors.As(err, &refusal) {
+			refusalHint = refusal.Hint
+			return flow.CheckpointRestoreResult{}, &db.MutationRejectedError{Message: refusal.Code}
+		}
+		return res, err
+	}, func(res flow.CheckpointRestoreResult) map[string]any {
+		return map[string]any{
+			"root_run_id": res.RootRunID, "ref": res.Ref, "commit_sha": res.CommitSHA,
+			"worktree": res.Worktree, "branch": res.Branch,
+		}
+	}, nil, s.opts.Now())
+	if outcome.OK {
+		writeOK(w, outcome.Value)
+		return
+	}
+	body := mutationFailureBody(outcome)
+	if refusalHint != "" && outcome.Effect == core.MutationEffectNotApplied {
+		body["hint"] = refusalHint
+	}
+	writeJSON(w, http.StatusOK, body)
 }

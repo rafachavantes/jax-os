@@ -271,10 +271,14 @@ func DispatchBuild(e *Env, args BuildArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var runID string
 	committed := false
 	defer func() {
 		if !committed {
 			cleanupWorktree(e, worktree, args.Branch, repo)
+			if runID != "" {
+				pruneCheckpointsByPrefix(e, repo, runID)
+			}
 		}
 	}()
 	if err := Preflight(e, PreflightArgs{
@@ -290,6 +294,12 @@ func DispatchBuild(e *Env, args BuildArgs) (string, error) {
 		if err := copyAgentsMD(e, repo, worktree); err != nil {
 			return "", err
 		}
+	}
+	if _, _, err := captureCheckpoint(e, checkpointCaptureOpts{
+		ControlRepo: repo, Worktree: worktree, RootRunID: runID, RunID: runID,
+		Branch: args.Branch, BaseSHA: baseSHA, Stage: "pre", ClaimHeld: false,
+	}); err != nil {
+		return "", err
 	}
 	callerPane := e.get("TMUX_PANE")
 	manifest := buildManifestBase(args, project, phase, repo, worktree, args.Branch, baseSHA,
