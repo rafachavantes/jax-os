@@ -24,6 +24,17 @@ func runtimeFromEmitter(emitter string) string {
 	return "unknown"
 }
 
+func paneAgentChanged(emitter, command string) bool {
+	switch runtimeFromEmitter(emitter) {
+	case "claude":
+		return isCodexCommand(command) || isAgyCommand(command)
+	case "agy":
+		return isCodexCommand(command) || isClaudeCommand(command)
+	default:
+		return false
+	}
+}
+
 // isWorking = open turn AND the pane is live in the CURRENT snapshot with a
 // matching incarnation.
 func isWorking(ctx context.Context, reader *DbReader, ref PaneRef, live LiveSnapshot) (bool, error) {
@@ -52,14 +63,7 @@ func isWorking(ctx context.Context, reader *DbReader, ref PaneRef, live LiveSnap
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	paneCommand := live.PaneCommands[ref.Pane]
-	if startedEmitter == "claude-userprompt" && (isCodexCommand(paneCommand) || isAgyCommand(paneCommand)) {
-		return false, nil
-	}
-	if startedEmitter == "agy-userprompt" && (isCodexCommand(paneCommand) || isClaudeCommand(paneCommand)) {
-		return false, nil
-	}
-	return true, nil
+	return !paneAgentChanged(startedEmitter, live.PaneCommands[ref.Pane]), nil
 }
 
 func GetProjectPanes(

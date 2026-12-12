@@ -196,6 +196,30 @@ func TestHubPanesCapsuleQuestionAndTimelineFiltering(t *testing.T) {
 	}
 }
 
+func TestHubDropsCapsuleWhenPaneChangesAgent(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	live := testLive("%1", "10:20")
+	for emitter, commands := range map[string][]string{"claude-stop": {"codex", "agy"}, "agy-stop": {"codex", "claude"}} {
+		insertRawEvent(t, h, "p1", "turn-stopped", emitter, core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil,
+			map[string]any{"capsule_status": "needs_input", "capsule_rule": "classified"})
+		for _, command := range commands {
+			live.PaneCommands["%1"] = command
+			panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", live, now.UnixMilli(), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(panes) != 1 || !panes[0].Live || panes[0].Capsule != nil {
+				t.Errorf("%s followed by %s: expected a live pane without stale attention, got %+v", emitter, command, panes)
+			}
+		}
+	}
+}
+
 func TestOpenSubagentCountSingleQuery(t *testing.T) {
 	h, err := OpenInMemory(testCtx())
 	if err != nil {

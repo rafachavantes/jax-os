@@ -124,6 +124,10 @@ func lastCapsule(ctx context.Context, reader *DbReader, ref PaneRef, project str
 	if !payload.Valid || payload.String == "" {
 		return nil, nil
 	}
+	// A new agent can reuse the pane before emitting any hooks of its own.
+	if isCurrentProject && paneAgentChanged(emitter, live.PaneCommands[ref.Pane]) {
+		return nil, nil
+	}
 	answered, err := isAnswered(ctx, reader, rowID)
 	if err != nil {
 		return nil, err
