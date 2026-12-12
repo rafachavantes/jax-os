@@ -185,6 +185,7 @@ func (s *Server) computeHubData(ctx context.Context) (db.HubEnvelopeData, error)
 		PaneCommands:   make(map[string]string, len(live.panes)),
 		PaneDead:       make(map[string]bool, len(live.panes)),
 		CodexTerminals: codexTerminalObservations(live.panes),
+		AgyStatuses:    s.liveAgyStatuses(live.tmuxOK, live.panes),
 	}
 	var incarnation *string
 	for _, pane := range live.panes {

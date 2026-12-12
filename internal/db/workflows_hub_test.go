@@ -61,6 +61,66 @@ func testLive(pane, incarnation string) LiveSnapshot {
 	}
 }
 
+func TestHubNativeAgyCountSelection(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	session := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	pane := strPtr("%3")
+	incarnation := strPtr("10:20")
+	insertRawEvent(t, h, "app", "turn-started", "agy-userprompt", core.FormatTS(now.Add(-3*time.Minute)), pane, incarnation, &session, map[string]any{})
+	insertRawEvent(t, h, "app", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-2*time.Minute)), pane, incarnation, &session, map[string]any{"agent_id": "a1"})
+
+	native := func(project, conversation string, count int) map[string]core.AgyStatusObservation {
+		return map[string]core.AgyStatusObservation{core.PaneKey("%3", "10:20"): {
+			Project: project, Pane: "%3", TmuxIncarnation: "10:20",
+			PID: 100, StartTime: 200, ConversationID: conversation, RunningCount: count, ObservedAt: now,
+		}}
+	}
+	live := testLive("%3", "10:20")
+	live.PaneCommands["%3"] = "agy"
+	counts := func(live LiveSnapshot) int {
+		t.Helper()
+		panes, err := GetProjectPanes(testCtx(), h.Reader(), "app", live, now.UnixMilli(), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(panes) != 1 {
+			t.Fatalf("panes = %d", len(panes))
+		}
+		return panes[0].SubagentCount
+	}
+
+	if got := counts(live); got != 1 {
+		t.Fatalf("event-derived fallback = %d", got)
+	}
+	live.AgyStatuses = native("app", session, 2)
+	if got := counts(live); got != 2 {
+		t.Fatalf("native count = %d", got)
+	}
+	live.AgyStatuses = native("other", session, 5)
+	if got := counts(live); got != 1 {
+		t.Fatalf("foreign project count = %d", got)
+	}
+	live.AgyStatuses = native("", "", 0)
+	if got := counts(live); got != 0 {
+		t.Fatalf("startup clear = %d", got)
+	}
+	live.PaneDead = map[string]bool{"%3": true}
+	live.AgyStatuses = native("app", session, 2)
+	if got := counts(live); got != 1 {
+		t.Fatalf("dead pane count = %d", got)
+	}
+	live.PaneDead = map[string]bool{}
+	live.Incarnation = strPtr("11:21")
+	if got := counts(live); got != 1 {
+		t.Fatalf("stale incarnation count = %d", got)
+	}
+}
+
 func TestHubMembershipHistoricalCap(t *testing.T) {
 	h, err := OpenInMemory(testCtx())
 	if err != nil {

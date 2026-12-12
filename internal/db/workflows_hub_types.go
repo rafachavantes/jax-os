@@ -22,6 +22,7 @@ type LiveSnapshot struct {
 	PaneCommands   map[string]string
 	PaneDead       map[string]bool
 	CodexTerminals []core.CodexTerminalObservation
+	AgyStatuses    map[string]core.AgyStatusObservation
 }
 
 type Capsule struct {
