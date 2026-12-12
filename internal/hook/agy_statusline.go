@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os/exec"
@@ -28,7 +29,11 @@ const (
 func runAgyStatusline(args []string, o *options) int {
 	observedAt := o.now()
 	delegate := ""
-	if len(args) == 2 && args[0] == "--" {
+	if len(args) != 0 {
+		if len(args) != 2 || args[0] != "--" || args[1] == "" {
+			_, _ = fmt.Fprintln(o.stderr, "usage: jaxflow-hook agy-statusline [-- '<previous command>']")
+			return 2
+		}
 		delegate = args[1]
 	}
 	prefix, readErr := io.ReadAll(io.LimitReader(o.stdin, agyStatuslineInputCap+1))
@@ -71,7 +76,8 @@ func runAgyStatuslineDelegate(command string, stdin io.Reader, o *options) int {
 	}
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
-		return 0
+		_, _ = fmt.Fprintln(o.stderr, "jaxflow-hook: could not run the previous status-line command")
+		return 1
 	}
 	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		return 128 + int(status.Signal())

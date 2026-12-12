@@ -134,6 +134,23 @@ func TestAgyStatusLineOversizedInputSkipsObserver(t *testing.T) {
 	}
 }
 
+func TestAgyStatusLineRejectsMalformedArguments(t *testing.T) {
+	opts := baseOptions(t, envMap{})
+	code, stdout, stderr := runHook(t, opts, "{}", "agy-statusline", "--", "echo", "unquoted")
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage:") {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestAgyStatusLineDelegateSignal(t *testing.T) {
+	opts := baseOptions(t, envMap{})
+	code, stdout, stderr := runHook(t, opts, "{}", "agy-statusline", "--",
+		"printf 'out'; printf 'err' >&2; kill -TERM $$")
+	if code != 143 || stdout.String() != "out" || stderr.String() != "err" {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
 func TestAgyStatusLineDelegateThatIgnoresStdin(t *testing.T) {
 	stdout := &bytes.Buffer{}
 	opts := Options{
@@ -389,5 +406,27 @@ func TestAgyStatusLineObserverDeclinesRedirect(t *testing.T) {
 	}
 	if targetHits != 0 {
 		t.Fatalf("redirect target received %d requests", targetHits)
+	}
+}
+
+func TestAgyStatusLineObserverDeadline(t *testing.T) {
+	received, release := make(chan struct{}, 1), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- struct{}{}
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	opts := agyStatusOptions(t, server.URL, validAgyProcStat(), nil)
+	opts.Stdin = strings.NewReader(`{"conversation_id":""}`)
+	done := make(chan int, 1)
+	go func() { done <- Run([]string{"agy-statusline", "--", "printf 'delegate'; exit 7"}, opts) }()
+	select {
+	case code := <-done:
+		if code != 7 || opts.Stdout.(*bytes.Buffer).String() != "delegate" || len(received) != 1 {
+			t.Fatalf("code = %d, stdout = %q, requests = %d", code, opts.Stdout, len(received))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("delegate waited for the blocked endpoint")
 	}
 }
