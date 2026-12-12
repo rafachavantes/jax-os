@@ -100,7 +100,7 @@ func TestWorkflowCheckpointRestoreInjectedOutcomes(t *testing.T) {
 			headers map[string]string
 		}{
 			{"non object", `[]`, nil},
-			{"bad run id", `{"run_id":"nope","ref":"1"}`, nil},
+			{"bad run id", `{"run_id":"nope","ref":"` + strings.Repeat("a", 40) + `"}`, nil},
 			{"malformed ref range", `{"run_id":"aaaaaaaaaaaa","ref":"1..2"}`, nil},
 			{"malformed ref number", `{"run_id":"aaaaaaaaaaaa","ref":"1"}`, nil},
 			{"malformed ref short hex", `{"run_id":"aaaaaaaaaaaa","ref":"` + strings.Repeat("a", 12) + `"}`, nil},
