@@ -108,6 +108,30 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
+func TestHasRecognizedSecret(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"bare keyword", "return token", false},
+		{"call reference", "token = read_token()", false},
+		{"typed annotation", "password: str", false},
+		{"complete private key", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", true},
+		{"raw provider key", "sk-" + "abcdefghijklmnopqrst", true},
+		{"jwt", "eyJ0123456789.eyJ0123456789.sig0123456789", true},
+		{"authenticated url", "https://user:pass@example.com/path", true},
+		{"provider token", "ghp_" + "abcdefghijklmnopqrst", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HasRecognizedSecret(tc.in); got != tc.want {
+				t.Fatalf("HasRecognizedSecret(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestJSWhitespaceHelpers(t *testing.T) {
 	if !IsJSWhitespace('\ufeff') || !IsJSWhitespace('\u00a0') || !IsJSWhitespace('\u2007') {
 		t.Fatal("expected JS whitespace runes")

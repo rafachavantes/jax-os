@@ -67,6 +67,13 @@ var redactPatterns = sync.OnceValue(func() redactRegexes {
 	}
 })
 
+// HasRecognizedSecret reports specific credential formats, excluding broad output-redaction rules.
+func HasRecognizedSecret(text string) bool {
+	p := redactPatterns()
+	return p.privateKey.MatchString(text) || p.rawKey.MatchString(text) ||
+		p.jwt.MatchString(text) || p.credURL.MatchString(text) || p.provider.MatchString(text)
+}
+
 // RedactSecrets applies the same nine patterns, in the same order, as
 // src/server/collectors/redact.ts.
 func RedactSecrets(text string) string {
