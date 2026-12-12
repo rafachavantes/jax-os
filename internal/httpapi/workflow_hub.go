@@ -149,16 +149,26 @@ func (s *Server) childLogTail(reposRoot string) db.ChildLogTailFn {
 	}
 }
 
+// ponytail: the projection re-reads the event log on every compute (~1k
+// queries), so all polling clients share one result for 2 s and overlapping
+// requests join the running compute. Stored run/session state replaces this.
 func (s *Server) handleMissionHubGet(w http.ResponseWriter, r *http.Request) {
-	scan, root, err := s.scanProjects(r.Context())
+	data, err := s.hubDataCache.GetOrCompute(r.Context(), "hub", s.computeHubData)
 	if err != nil {
 		writeCollectorErr(w, err)
 		return
 	}
-	live, err := s.hubLiveCache.GetOrCompute(r.Context(), "hub", s.collectHubLive)
+	writeOK(w, data)
+}
+
+func (s *Server) computeHubData(ctx context.Context) (db.HubEnvelopeData, error) {
+	scan, root, err := s.scanProjects(ctx)
 	if err != nil {
-		writeCollectorErr(w, err)
-		return
+		return db.HubEnvelopeData{}, err
+	}
+	live, err := s.hubLiveCache.GetOrCompute(ctx, "hub", s.collectHubLive)
+	if err != nil {
+		return db.HubEnvelopeData{}, err
 	}
 	statusMtimes := make(map[string]string, len(scan.Projects))
 	for _, project := range scan.Projects {
@@ -184,17 +194,12 @@ func (s *Server) handleMissionHubGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	liveSnapshot.Incarnation = incarnation
-	data, err := db.GetHubData(
-		r.Context(), s.opts.DB.Reader(), liveSnapshot, statusMtimes, live.codex,
+	return db.GetHubData(
+		ctx, s.opts.DB.Reader(), liveSnapshot, statusMtimes, live.codex,
 		s.opts.Now().UnixMilli(), live.tmuxOK, s.childLogTail(root), s.hubRelToRepos(scan),
-		live.codexAbsent, s.sessionNames(r.Context()), terminals,
+		live.codexAbsent, s.sessionNames(ctx), terminals,
 		func(session string, eventID int64) bool {
 			return workflow.IsAnswerWatcherAlive(s.opts.JaxosHome, session, eventID, s.opts.Now())
 		},
 	)
-	if err != nil {
-		writeCollectorErr(w, err)
-		return
-	}
-	writeOK(w, data)
 }

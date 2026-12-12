@@ -301,6 +301,48 @@ func TestHubCacheCoalescesLiveSources(t *testing.T) {
 	}
 }
 
+// A second request inside the TTL is served the first one's projection: the
+// event log is not re-read, so N polling clients cost one computation.
+func TestHubDataIsSharedAcrossRequests(t *testing.T) {
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = &hubRunner{}
+		opts.WorkflowCodexEnabled = func() bool { return false }
+		opts.WorkflowTmuxPanes = func(context.Context) ([]host.LivePane, error) { return []host.LivePane{}, nil }
+	})
+	ensureReposRoot(t, env)
+	rec1 := env.do(t, "GET", "/api/mission/hub", "", nil)
+	seedAccessPane(t, env)
+	rec2 := env.do(t, "GET", "/api/mission/hub", "", nil)
+	if rec1.Code != 200 || rec2.Code != 200 {
+		t.Fatalf("status = %d, %d", rec1.Code, rec2.Code)
+	}
+	if rec1.Body.String() != rec2.Body.String() {
+		t.Fatal("second request recomputed the hub instead of sharing the first result")
+	}
+	env.srv.hubDataCache.Invalidate("hub")
+	rec3 := env.do(t, "GET", "/api/mission/hub", "", nil)
+	if rec3.Body.String() == rec1.Body.String() {
+		t.Fatal("seeded event never reached the hub: the test proves nothing")
+	}
+}
+
+// The page refetches the hub right after a preference change; a shared result
+// from before the change would flip the card back until the next poll.
+func TestHubDataIsFreshAfterPreferenceWrite(t *testing.T) {
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = &hubRunner{}
+		opts.WorkflowCodexEnabled = func() bool { return false }
+		opts.WorkflowTmuxPanes = func(context.Context) ([]host.LivePane, error) { return []host.LivePane{}, nil }
+	})
+	ensureReposRoot(t, env)
+	before := env.do(t, "GET", "/api/mission/hub", "", nil).Body.String()
+	env.do(t, "POST", "/api/mission/settings", `{"archiveAfterDays":7}`, nil)
+	after := env.do(t, "GET", "/api/mission/hub", "", nil).Body.String()
+	if !strings.Contains(after, `"archiveAfterDays":7`) {
+		t.Fatalf("hub served a result from before the write: before=%s after=%s", before, after)
+	}
+}
+
 type codexTmuxRunner struct {
 	liveLine   string
 	accessLine string
