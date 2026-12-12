@@ -291,6 +291,8 @@ func TestWorkflowAgyStatusAdmission(t *testing.T) {
 		reject(t, f, "{", nil)
 		valid, _ := json.Marshal(f.observation("app", agyTestConversation, 2, f.env.now))
 		reject(t, f, strings.Replace(string(valid), `{`, `{"extra":1,`, 1), nil)
+		reject(t, f, strings.Replace(string(valid), `"running_count":2,`, ``, 1), nil)
+		reject(t, f, strings.Replace(string(valid), `"running_count":2,`, `"running_count":null,`, 1), nil)
 	})
 
 	invalid := map[string]func(*core.AgyStatusObservation){
@@ -341,7 +343,7 @@ func TestWorkflowAgyStatusAdmission(t *testing.T) {
 			f.observation("", "", 0, f.env.now),
 		} {
 			body, _ := json.Marshal(observation)
-			answer := decodeBody(t, f.env.do(t, "POST", core.AgyStatusPath, string(body), nil))
+			answer := decodeBody(t, f.env.do(t, "POST", core.AgyStatusPath, string(body), map[string]string{"Content-Type": "application/json"}))
 			if answer["ok"] != true {
 				t.Fatalf("rejected valid observation %+v: %v", observation, answer)
 			}

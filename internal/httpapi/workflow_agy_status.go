@@ -32,14 +32,19 @@ func (s *Server) handleWorkflowAgyStatusPost(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusOK, msg)
 		return
 	}
-	if _, ok := parsePlainObject(raw); !ok {
+	fields, ok := parsePlainObject(raw)
+	if !ok || len(fields) != 8 {
 		writeErr(w, http.StatusOK, "invalid payload")
 		return
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
+	for _, key := range []string{"project", "pane", "tmux_incarnation", "pid", "start_time", "conversation_id", "running_count", "observed_at"} {
+		if value, present := fields[key]; !present || bytes.Equal(value, []byte("null")) {
+			writeErr(w, http.StatusOK, "invalid payload")
+			return
+		}
+	}
 	var observation core.AgyStatusObservation
-	if err := decoder.Decode(&observation); err != nil {
+	if err := json.Unmarshal(raw, &observation); err != nil {
 		writeErr(w, http.StatusOK, "invalid payload")
 		return
 	}
