@@ -256,6 +256,9 @@ func TestCheckDiffSecretsLexicalForms(t *testing.T) {
 		{"mapping key", `{"token": "x"}`},
 		{"subscript assignment", `d['token'] = 'x'`},
 		{"destructured default", `function connect({ key: token = "x" }) {}`},
+		// Deliberate: a literal in a credential-typed slot is refused like a
+		// placeholder is. Telling it from a destructuring rename needs a parser.
+		{"credential-typed literal", `label: AccessToken = "anonymous"`},
 	}
 	for _, tc := range positives {
 		t.Run(tc.name, func(t *testing.T) {
