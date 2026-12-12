@@ -1587,3 +1587,55 @@ describe("MOA-552 — View diff entry points on Mission Control", () => {
     expect(withoutHtml).not.toContain("actions.viewBranchDiff");
   });
 });
+
+describe("MOA-552 Slice 2 — Output Inspector entry points on Mission Control", () => {
+  it("ActiveRunLine renders a Live output link next to the history link", () => {
+    const card: MissionCard = {
+      ...base,
+      activeRuns: [{
+        runId: "0123456789ab",
+        role: "builder",
+        kind: "build",
+        runtime: "codex",
+        target: "feat/x",
+        startedAt: "2026-12-10T10:00:00.000Z",
+        destinationProject: "dest-repo",
+        stage: "build",
+        descriptionKey: "building",
+        targetKind: "branch",
+      }],
+      lastRun: null,
+    };
+    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card }));
+    expect(html).toContain("actions.liveOutput");
+    expect(html).toContain('href="/executions/output?project=dest-repo&amp;run=0123456789ab"');
+    expect(html).toContain('data-router-state="{&quot;from&quot;:&quot;/&quot;}"');
+  });
+
+  it("LastRunLine renders View output for every run kind", () => {
+    for (const kind of ["spec", "plan", "build", "diff"] as const) {
+      const card: MissionCard = {
+        ...FAILED_RUN,
+        lastRun: {
+          ...FAILED_RUN.lastRun!,
+          runId: "0123456789ab",
+          kind,
+          destinationProject: "dest-repo",
+        },
+      };
+      const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card }));
+      expect(html).toContain("actions.viewOutput");
+      expect(html).toContain('href="/executions/output?project=dest-repo&amp;run=0123456789ab"');
+      expect(html).toContain('data-router-state="{&quot;from&quot;:&quot;/&quot;}"');
+    }
+  });
+
+  it("LastRunLine falls back to the card directory when destinationProject is absent", () => {
+    const card: MissionCard = {
+      ...FAILED_RUN,
+      lastRun: { ...FAILED_RUN.lastRun!, runId: "0123456789ab", kind: "build", destinationProject: undefined },
+    };
+    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: false, onToggle: () => {}, card }));
+    expect(html).toContain('href="/executions/output?project=p1&amp;run=0123456789ab"');
+  });
+});

@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/host"
 )
 
@@ -129,8 +130,11 @@ func resolveAgainst(cwd, path string) string {
 }
 
 var (
-	projectLabelRe = regexp.MustCompile(`^[\x20-\x7e]{1,64}$`)
-	errOutsideRoot = errors.New("outside root")
+	projectLabelRe    = regexp.MustCompile(`^[\x20-\x7e]{1,64}$`)
+	errOutsideRoot    = errors.New("outside root")
+	errNotRegularFile = errors.New("not a regular file")
+	errFileTooLarge   = errors.New("too large")
+	errNotDirectory   = errors.New("not a directory")
 )
 
 func isLowerHex40(s string) bool {
@@ -158,17 +162,17 @@ func readBoundedFile(path string, cap int64) ([]byte, error) {
 		return nil, err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, errors.New("not a regular file")
+		return nil, errNotRegularFile
 	}
 	if st.Size > cap {
-		return nil, errors.New("too large")
+		return nil, errFileTooLarge
 	}
 	data, err := io.ReadAll(io.LimitReader(file, cap+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > cap {
-		return nil, errors.New("too large")
+		return nil, errFileTooLarge
 	}
 	return data, nil
 }
@@ -179,12 +183,12 @@ func resolveContainedPath(canonicalize func(string) (string, error), rootCanonic
 	}
 	canonParent, err := canonicalize(filepath.Dir(path))
 	if err != nil || !containedPath(rootCanonical, canonParent) {
-		return "", "", errors.New("outside root")
+		return "", "", errOutsideRoot
 	}
 	resolved := filepath.Join(canonParent, filepath.Base(path))
 	canonFull, err := canonicalize(resolved)
 	if err != nil || !containedPath(rootCanonical, canonFull) {
-		return "", "", errors.New("outside root")
+		return "", "", errOutsideRoot
 	}
 	return resolved, canonFull, nil
 }
@@ -231,8 +235,12 @@ func readBoundedFileInsideAllowMissing(rootCanonical string, relSegments []strin
 		}
 		if i < len(relSegments)-1 {
 			if !fi.IsDir() {
-				return nil, errors.New("not a directory")
+				return nil, errNotDirectory
 			}
+			continue
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, errNotRegularFile
 		}
 	}
 	data, err := readBoundedFile(cur, cap)
@@ -265,15 +273,20 @@ func regularFileInside(path, rootCanonical string, deps ArtifactDeps) bool {
 }
 
 type manifest struct {
-	RunID    string
-	Project  string
-	Repo     string
-	Worktree *string
-	Branch   *string
-	Kind     string
-	Role     string
-	BaseSHA  *string
-	HeadSHA  *string
+	RunID         string
+	Project       string
+	Repo          string
+	Worktree      *string
+	Branch        *string
+	Kind          string
+	Role          string
+	BaseSHA       *string
+	HeadSHA       *string
+	Runtime       *string
+	Model         *string
+	Phase         *string
+	DispatchStart *string
+	Session       *string
 }
 
 func boundedManifestString(value any, cap int) *string {
@@ -334,8 +347,14 @@ func parseManifest(raw string) *manifest {
 		s := v
 		headSHA = &s
 	}
+	runtime := boundedManifestString(obj["runtime"], 64)
+	model := boundedManifestString(obj["model"], core.WorkflowLimitModel)
+	phase := boundedManifestString(obj["phase"], 64)
+	dispatchStart := boundedManifestString(obj["dispatch_start"], 64)
+	session := boundedManifestString(obj["session"], core.WorkflowLimitSession)
 	return &manifest{
 		RunID: *runID, Project: *project, Repo: *repo, Worktree: worktree,
 		Branch: branch, Kind: kind, Role: role, BaseSHA: baseSHA, HeadSHA: headSHA,
+		Runtime: runtime, Model: model, Phase: phase, DispatchStart: dispatchStart, Session: session,
 	}
 }

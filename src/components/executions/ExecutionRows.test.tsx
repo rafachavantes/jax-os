@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("use-intl", () => ({ useTranslations: () => (key: string) => key }));
 vi.mock("react-router", () => ({
@@ -9,6 +9,8 @@ vi.mock("react-router", () => ({
 }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: ({ epochMs }: { epochMs: number }) => `RT(${epochMs})` }));
 
+import { installTestDom, type MountedHarness } from "@/spa/testDom";
+import { outputUrl } from "@/lib/outputUrl";
 import { ExecutionRows, executionRunHref, formatExecutionDuration } from "./ExecutionRows";
 import type { ExecutionRow } from "@/lib/executions";
 import type { InspectionRow } from "@/types/workflow";
@@ -201,6 +203,81 @@ describe("ExecutionRows", () => {
     expect(planHtml).not.toContain("viewDiff");
     expect(planHtml).not.toContain("/executions/diff");
   });
+});
+
+function escapedOutputHref(project: string, run: string): string {
+  return outputUrl({ project, run }).replaceAll("&", "&amp;");
+}
+
+describe("MOA-552 Slice 2 — Output Inspector entry links", () => {
+  it("renders View output in the expanded bar for every run kind and outcome", () => {
+    for (const kind of ["build", "spec", "plan", "diff"] as const) {
+      for (const outcome of ["open", "success"] as const) {
+        const open = outcome === "open";
+        const html = render(
+          [row({
+            kind,
+            role: kind === "build" ? "builder" : "reviewer",
+            outcome,
+            terminal: !open,
+            finishEventId: open ? null : 2,
+            finishedAt: open ? null : "2026-11-18T10:05:00.000Z",
+            contractStatus: open ? null : "ok",
+            durationMs: open ? null : 300_000,
+          })],
+          {},
+          `jax-os/${RUN}`,
+        );
+        expect(html).toContain("viewOutput");
+        expect(html).toContain(`href="${escapedOutputHref("jax-os", RUN)}"`);
+        expect(html).toContain('data-router-state="{&quot;from&quot;:&quot;/executions&quot;}"');
+      }
+    }
+  });
+
+  it("renders the compact Live output link only while the run is open, independent of expansion", () => {
+    const open = row({
+      outcome: "open", terminal: false, finishEventId: null, finishedAt: null,
+      contractStatus: null, durationMs: null,
+    });
+    const collapsed = render([open]);
+    expect(collapsed).toContain("liveOutput");
+    expect(collapsed).toContain(`href="${escapedOutputHref("jax-os", RUN)}"`);
+
+    const expanded = render([open], {}, `jax-os/${RUN}`);
+    expect(expanded).toContain("liveOutput");
+
+    const terminal = render([row()]);
+    expect(terminal).not.toContain("liveOutput");
+  });
+
+  it("keeps the compact link outside the details toggle and does not expand the row on click", async () => {
+    dom = installTestDom();
+    const open = row({
+      outcome: "open", terminal: false, finishEventId: null, finishedAt: null,
+      contractStatus: null, durationMs: null,
+    });
+    await dom.mountAsync(createElement(ExecutionRows, { rows: [open], initialExpanded: null }));
+    const liveLink = dom.findAll((el) => el.tagName === "A" && el.textContent === "liveOutput")[0];
+    expect(liveLink).toBeTruthy();
+    expect(liveLink.getAttribute("href")).toBe(outputUrl({ project: "jax-os", run: RUN }));
+    expect(liveLink.getAttribute("data-router-state")).toBe(JSON.stringify({ from: "/executions" }));
+    expect(liveLink.closest("button")).toBeNull();
+
+    dom.click(liveLink);
+    const toggle = dom.findButton("details");
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(dom.container.textContent).not.toContain("phase");
+  });
+});
+
+let dom: MountedHarness | null = null;
+
+afterEach(() => {
+  dom?.unmount();
+  dom = null;
+  vi.unstubAllGlobals();
 });
 
 describe("execution helpers", () => {
