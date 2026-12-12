@@ -70,6 +70,11 @@ respect to the repository.
   review unnamed evidence: review only what the handoff names, never sibling repos or
   documents outside the granted scope.
 - Report every finding numbered `F1, F2, …`: severity + location + a concrete fix.
+  In a spec or plan review the fix is the smallest one, picked in this order: remove the
+  feature or mechanism, refuse the rare state with a clear error, handle the case.
+  Propose "handle" only with one line on why refusing does not serve the owner. Ex.:
+  "restore can lose an uncommitted file" → "restore refuses a dirty worktree", not "add
+  a backup and a rollback".
   - HIGH — shipped as-is it breaks: product stops, data lost/corrupted, security hole, or
     the spec/plan cannot be implemented as written (contradiction, blocking missing piece).
     Ex.: "apply can delete someone else's file"; "migration index is wrong". → Must fix +
