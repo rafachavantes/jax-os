@@ -73,14 +73,18 @@ respect to the repository.
   - HIGH — shipped as-is it breaks: product stops, data lost/corrupted, security hole, or
     the spec/plan cannot be implemented as written (contradiction, blocking missing piece).
     Ex.: "apply can delete someone else's file"; "migration index is wrong". → Must fix +
-    new review round.
+    new review round. When the handoff carries a `threat-model:` line, a HIGH names its
+    realistic trigger inside that model (who does what, under which normal condition);
+    without one it is at most MEDIUM.
   - MEDIUM — works but wrong in a way someone will trip on: wrong HTTP status, misleading
     UI state, missing test on a risky path, requirement buildable two ways. Ex.: "empty file
     shown as missing". → Fix if cheap; else recorded as a residual with the owner.
   - LOW — style, naming, doc wording, nice-to-have test. → Fix or ignore; never blocks.
-  - Loop rules: only HIGH forces another round. Tech lead may reclassify but writes the
-    reason in the triage. A finding returning for the 3rd time = change the design, not
-    another round.
+  - Loop rules: only HIGH forces another round. The tech lead weighs every HIGH against
+    this bar and the project's threat model and may reclassify, writing the reason in the
+    triage. No convergence (a round with as many HIGH as the one before, or only new
+    findings instead of repeats) or a finding returning for the 3rd time = simplify the
+    design, not another round.
 - Location vocabulary: `path:line` for repository findings, `handoff:<field>` for
   package defects, `test-output:<line>` for evidence defects, `cross-file:<paths>` for
   contradictions. An observation without a location and a fix is not a finding.

@@ -74,6 +74,7 @@ only if they are independent of the stopped one.
 | Max rounds reached | Default 6 (the number agreed in this dialogue). Counting key: milestone + review kind (spec, plan, diff): up to three independent counters per milestone. EVERY `jaxflow review` dispatch of that kind for that milestone consumes one: correction rounds (`--since`), reruns after a crash or malformed report, reviews of a renamed/replaced document or rebuilt branch. The counter follows the milestone, never the file path or branch name, and is counted from the mission log's round list (jaxflow's own chain is keyed by path/branch). Example: P2 has spec rounds 1-2 and plan rounds 1-3; the plan is replaced by a split plan: its first review is plan round 4. A 6th review that approves still closes the phase; the limit stops dispatching a 7th of that kind. |
 | Criteria-only fix | A finding that can only be fixed by changing the acceptance criteria. |
 | Verify twice | A build fails `--verify` twice on the same plan. |
+| No convergence | Two review rounds in a row, same milestone and kind, without the HIGH count (after triage) dropping. |
 | Unlisted refusal | Any jaxflow refusal outside the routine table in 2.7. |
 | Production | Anything touching a production target. |
 
@@ -88,7 +89,7 @@ and the previous): "brake would have fired here: <finding ids, score, run ids>".
 can be absent (no previous round, no findings, classifier off, more than 100 pairs):
 absent = no note. The tally changes no behaviour; continue exactly as without it.
 Replanning (changing the approach while the baseline acceptance criteria stay locked) is
-your ordinary judgment inside the hard stops. Max rounds is the only deterministic brake.
+your ordinary judgment inside the hard stops. Max rounds and No convergence (2.3) are the deterministic brakes.
 
 **2.5 Closing report.** Written in full to the mission log BEFORE `mission done`/`cancel`,
 copied as a Linear comment on the source issue when there is one; the last `mission
@@ -126,6 +127,7 @@ autonomous-only and appended as you go. It is yours alone; jaxflow and the hub n
 | `sha-mismatch` / head moved after the pinned review | Re-pin to the reviewed head (or that head plus commits mapped to accepted LOW/MEDIUM findings); if a new review is needed it counts as a round. |
 | `github-unreachable`, `mission-hub-unreachable` | One retry after a minute; then hard stop. |
 | Mission refusals (`mission-active`, `unknown-milestone`, ...) | Never retried silently; report to the owner. |
+| A refusal from a read-only query (`jaxflow status`, `result`, `wait`) | Not a stop: nothing was changed. Read the code and correct the call (e.g. `result` on a run that has not finished = wait for the callback). |
 | Anything else | Hard stop (2.3 "Unlisted refusal"). |
 
 ## Step 3 -- confirm, then start
