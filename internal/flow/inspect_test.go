@@ -216,6 +216,20 @@ func TestRunResultRefusalsAndDiagnostics(t *testing.T) {
 	}
 }
 
+// A run with a run-started row and no terminal row is still running: result must
+// say so instead of claiming the run does not exist.
+func TestRunResultRefusesRunningRun(t *testing.T) {
+	e, _, _ := testEnv(t)
+	e.DBPath = makeLedger(t)
+	insertEvent(t, e.DBPath, "cccccccccccc", "proj", "reviewer", "run-started", map[string]any{"kind": "spec", "session": "s"})
+	for runID, want := range map[string]string{"cccccccccccc": "run-not-finished", "dddddddddddd": "unknown-run"} {
+		_, err := RunResultCmd(e, runID)
+		if r, ok := asRefusal(err); !ok || r.Code != want {
+			t.Fatalf("%s: err = %v, want %s", runID, err, want)
+		}
+	}
+}
+
 func TestRunResultCancelledInterruptedAndReport(t *testing.T) {
 	e, _, _ := testEnv(t)
 	e.DBPath = makeLedger(t)

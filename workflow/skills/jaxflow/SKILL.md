@@ -529,8 +529,9 @@ jaxflow wait <run_id> [--timeout <seconds>]   # blocks until the completion line
                           # conversation or when direct callbacks are unavailable).
 ```
 
-`wait` refuses `run-id-invalid` for a malformed id and `unknown-run` when no `run-started`
-row exists. It is read-only on the ledger and deletes only its own `.line` file; symlinked
+`result` refuses `run-not-finished` while the run has no terminal row (it is still running:
+use `status` or `wait`) and `unknown-run` when no `run-started` row exists. `wait` refuses
+`run-id-invalid` for a malformed id and `unknown-run` when no `run-started` row exists. It is read-only on the ledger and deletes only its own `.line` file; symlinked
 callback and spool paths are ignored, never followed.
 
 `result` refuses `report-path-mismatch` when the path the ledger recorded is not the exact
