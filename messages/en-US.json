@@ -332,8 +332,6 @@
       "questionFromEarlierSession": "Asked by an earlier conversation in this pane — it can no longer be answered from here."
     ,
       "viewDiff": "View diff",
-      "viewOutput": "View output",
-      "liveOutput": "Live output",
       "viewBranchDiff": "View branch diff"
     },
     "expanded": {
@@ -1534,8 +1532,6 @@
     "report": "Open report",
     "tests": "Open test output",
     "viewDiff": "View diff",
-    "viewOutput": "View output",
-    "liveOutput": "Live output",
     "reportUnavailable": "Retained report unavailable",
     "testsUnavailable": "Test output unavailable",
     "warnings": "Warnings",
@@ -1609,140 +1605,6 @@
       "notChecked": "Not checked",
       "refresh": "Updated — refresh needed",
       "lastGood": "last observed"
-    }
-  },
-  "output": {
-    "back": "Back",
-    "title": "Output",
-    "live": "Live",
-    "workerNotObserved": "Worker not observed",
-    "statusUnconfirmed": "Status unconfirmed",
-    "readOnlySealed": "Read-only · Sealed",
-    "viewDiff": "View diff",
-    "refresh": "Refresh",
-    "refreshing": "Refreshing…",
-    "retry": "Retry",
-    "backToExecutions": "Back to executions",
-    "kind": {
-      "build": "Build",
-      "spec": "Spec review",
-      "plan": "Plan review",
-      "diff": "Diff review",
-      "merge": "Merge"
-    },
-    "outcome": {
-      "open": "Open",
-      "success": "Success",
-      "failure": "Failure",
-      "blocked": "Blocked",
-      "approve": "Approved",
-      "approve-with-changes": "Approved with changes",
-      "reject": "Rejected",
-      "cancelled": "Cancelled",
-      "interrupted": "Interrupted",
-      "unknown": "Unknown"
-    },
-    "metrics": {
-      "elapsed": "Elapsed",
-      "lastOutput": "Last output",
-      "ago": "{value} ago",
-      "noOutputYet": "No output yet",
-      "silentFor": "Silent for {value}",
-      "tools": "Tools",
-      "toolErrors": "{count, plural, one {# error} other {# errors}}",
-      "messages": "Messages",
-      "tokens": "Tokens",
-      "tokensValue": "{input} in · {output} out",
-      "logSize": "Log size"
-    },
-    "view": {
-      "timeline": "Timeline",
-      "plainText": "Plain text"
-    },
-    "filters": {
-      "all": "All",
-      "tools": "Tools",
-      "messages": "Messages",
-      "thinking": "Thinking",
-      "errors": "Errors"
-    },
-    "expandAll": "Expand all",
-    "collapseAll": "Collapse all",
-    "autoFollow": "Auto-follow",
-    "jumpToLatest": "Jump to latest ↓",
-    "copy": "Copy",
-    "copied": "Copied",
-    "copyFailed": "Copy failed",
-    "card": {
-      "assistant": "Assistant",
-      "toolFallback": "tool",
-      "input": "Input",
-      "output": "Output",
-      "running": "Running",
-      "done": "Done",
-      "error": "Error",
-      "exitCode": "exit {code}",
-      "truncated": "Output truncated to 16 KiB.",
-      "detailOmitted": "Detail omitted to keep the live view fast — open the log file for full text.",
-      "showReasoning": "Show reasoning",
-      "hideReasoning": "Hide reasoning",
-      "stepStarted": "Step started",
-      "stepFinished": "Step finished",
-      "imageOmitted": "[image: {label}]",
-      "imageOmittedUnknown": "omitted",
-      "omittedLabel": "Output omitted",
-      "stderrLabel": "stderr"
-    },
-    "banners": {
-      "liveCaptureCappedTitle": "Live capture cap reached",
-      "liveCaptureCappedBody": "The live file capture reached 40 MiB. New output is buffered in memory until the run completes, and auto-refresh slows to 15s to detect completion automatically.",
-      "workerCheckingCompletionTitle": "Checking for completion",
-      "workerCheckingCompletionBody": "No active worker process is currently observed. Rechecking briefly to confirm whether the run has finished.",
-      "workerNotObservedTitle": "Worker not observed",
-      "workerNotObservedBody": "No active worker process was confirmed for this run, so auto-polling is paused. Use Refresh to check again.",
-      "workerUnconfirmedTitle": "Worker status unconfirmed",
-      "workerUnconfirmedBody": "The worker's current status could not be confirmed, so auto-polling is paused. Use Refresh to check again.",
-      "stderrOnlyTitle": "Claude writes its report at completion",
-      "stderrOnlyBody": "Claude writes its final markdown report to {runId}.md on completion and only stderr appears in child.log, so silence while running is expected.",
-      "truncatedWindow": "Showing the latest {read} of {total}.",
-      "truncatedEvents": "Showing the latest {shown} of {total} events.",
-      "jaxflowOmitted": "Middle output was omitted at the 40 MiB capture cap.",
-      "statusUnavailable": "Live status could not be confirmed."
-    },
-    "missingParams": "Missing project or run parameter. Open a run from Executions.",
-    "loading": "Loading output…",
-    "empty": {
-      "missingRunning": "No output log exists for this run yet.",
-      "missingTerminal": "Output log was not recorded or has been cleaned up.",
-      "missingUnconfirmed": "No output log found yet. Click Refresh to check again.",
-      "waitingFirstOutput": "Waiting for first output…",
-      "emptyTerminal": "Output log is empty (0 bytes).",
-      "noEventsTerminal": "No displayable events in output log.",
-      "emptyUnconfirmed": "Output log is currently empty (0 bytes). Click Refresh to check again.",
-      "noEventsUnconfirmed": "No displayable events in output log yet. Click Refresh to check again.",
-      "filteredEmpty": "No events match this filter.",
-      "showAllEvents": "Show all events"
-    },
-    "errors": {
-      "invalid-params": "The run link is invalid.",
-      "project-discovery-incomplete": "Project discovery is incomplete.",
-      "unknown-project": "Project not found.",
-      "ambiguous-project": "Project name is ambiguous.",
-      "outside-allowlist": "Path is outside the allowed workspace.",
-      "run-not-found": "Run not found.",
-      "invalid-manifest": "Run manifest is invalid.",
-      "output-read-failed": "Could not read the run output.",
-      "unavailable": "The output source is unavailable.",
-      "loadErrorTitle": "Could not load output",
-      "refetchErrorTitle": "Could not refresh output"
-    },
-    "raw": {
-      "title": "Plain text",
-      "showEarlierLines": "Show earlier lines ({remaining})",
-      "showNewerLines": "Newer lines ({count})",
-      "pageRange": "Lines {start}–{end} of {total}",
-      "detailOmittedMarker": "[detail omitted]",
-      "truncatedMarker": "[truncated]"
     }
   },
   "diff": {

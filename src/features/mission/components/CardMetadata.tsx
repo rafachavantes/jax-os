@@ -8,7 +8,6 @@ import {
   type MissionActiveRunSummary, type MissionCard, type MissionCardPr, type MissionLastRun, type MissionState,
 } from "@/lib/mission";
 import { diffUrl } from "@/lib/diffUrl";
-import { outputUrl } from "@/lib/outputUrl";
 import { useProjectPrefsMutation } from "@/lib/prefsAction";
 import { serializeFileSelection } from "@/lib/filesUrl";
 import { RelativeTime } from "@/components/RelativeTime";
@@ -64,7 +63,6 @@ export function ActiveRunLine({ run, destination }: { run: MissionActiveRunSumma
       {run.destinationProject ? <> · {t("board.destination", { project: run.destinationProject })}</> : null}
       {run.ownershipUnknown ? <> · <OwnershipUnknownBadge /></> : null}
       {destination ? <> · <ExecutionHistoryLink runId={run.runId} destination={destination} /></> : null}
-      {destination && run.runId ? <> · <Link to={outputUrl({ project: destination, run: run.runId })} state={{ from: "/" }} className="font-semibold text-brand">{t("actions.liveOutput")}</Link></> : null}
     </div>
   );
 }
@@ -377,15 +375,6 @@ export function LastRunLine({ card, run = card.lastRun }: { card: MissionCard; r
         </Link>
       ) : null}
       {lastRun.runId ? <ExecutionHistoryLink runId={lastRun.runId} destination={lastRun.destinationProject ?? card.dir} /> : null}
-      {lastRun.runId ? (
-        <Link
-          to={outputUrl({ project: lastRun.destinationProject ?? card.dir, run: lastRun.runId })}
-          state={{ from: "/" }}
-          className="font-semibold text-brand"
-        >
-          {t("actions.viewOutput")}
-        </Link>
-      ) : null}
     </div>
   );
 }

@@ -332,8 +332,6 @@
       "questionFromEarlierSession": "Feita por uma conversa anterior neste pane — não pode mais ser respondida por aqui."
     ,
       "viewDiff": "Ver diff",
-      "viewOutput": "Ver output",
-      "liveOutput": "Ver ao vivo",
       "viewBranchDiff": "Ver diff da branch"
     },
     "expanded": {
@@ -1534,8 +1532,6 @@
     "report": "Abrir relatório",
     "tests": "Abrir saída dos testes",
     "viewDiff": "Ver diff",
-    "viewOutput": "Ver output",
-    "liveOutput": "Ver ao vivo",
     "reportUnavailable": "Relatório retido indisponível",
     "testsUnavailable": "Saída dos testes indisponível",
     "warnings": "Avisos",
@@ -1609,140 +1605,6 @@
       "notChecked": "Não verificada",
       "refresh": "Atualizado — recarregue",
       "lastGood": "visto por último"
-    }
-  },
-  "output": {
-    "back": "Voltar",
-    "title": "Output",
-    "live": "Ao vivo",
-    "workerNotObserved": "Worker não observado",
-    "statusUnconfirmed": "Status não confirmado",
-    "readOnlySealed": "Somente leitura · Selado",
-    "viewDiff": "Ver diff",
-    "refresh": "Atualizar",
-    "refreshing": "Atualizando…",
-    "retry": "Tentar novamente",
-    "backToExecutions": "Voltar para execuções",
-    "kind": {
-      "build": "Build",
-      "spec": "Revisão de spec",
-      "plan": "Revisão de plano",
-      "diff": "Revisão de diff",
-      "merge": "Merge"
-    },
-    "outcome": {
-      "open": "Aberto",
-      "success": "Sucesso",
-      "failure": "Falha",
-      "blocked": "Bloqueado",
-      "approve": "Aprovado",
-      "approve-with-changes": "Aprovado com ressalvas",
-      "reject": "Rejeitado",
-      "cancelled": "Cancelado",
-      "interrupted": "Interrompido",
-      "unknown": "Desconhecido"
-    },
-    "metrics": {
-      "elapsed": "Decorrido",
-      "lastOutput": "Último output",
-      "ago": "há {value}",
-      "noOutputYet": "Sem output ainda",
-      "silentFor": "Silencioso há {value}",
-      "tools": "Ferramentas",
-      "toolErrors": "{count, plural, one {# erro} other {# erros}}",
-      "messages": "Mensagens",
-      "tokens": "Tokens",
-      "tokensValue": "{input} ent · {output} saí",
-      "logSize": "Tamanho do log"
-    },
-    "view": {
-      "timeline": "Linha do tempo",
-      "plainText": "Texto simples"
-    },
-    "filters": {
-      "all": "Todos",
-      "tools": "Ferramentas",
-      "messages": "Mensagens",
-      "thinking": "Raciocínio",
-      "errors": "Erros"
-    },
-    "expandAll": "Expandir tudo",
-    "collapseAll": "Recolher tudo",
-    "autoFollow": "Acompanhar ao vivo",
-    "jumpToLatest": "Ir para o fim ↓",
-    "copy": "Copiar",
-    "copied": "Copiado",
-    "copyFailed": "Falha ao copiar",
-    "card": {
-      "assistant": "Assistente",
-      "toolFallback": "ferramenta",
-      "input": "Entrada",
-      "output": "Saída",
-      "running": "Executando",
-      "done": "Concluído",
-      "error": "Erro",
-      "exitCode": "exit {code}",
-      "truncated": "Saída truncada em 16 KiB.",
-      "detailOmitted": "Detalhe omitido para manter a visualização rápida — abra o arquivo de log para o texto completo.",
-      "showReasoning": "Mostrar raciocínio",
-      "hideReasoning": "Ocultar raciocínio",
-      "stepStarted": "Etapa iniciada",
-      "stepFinished": "Etapa concluída",
-      "imageOmitted": "[imagem: {label}]",
-      "imageOmittedUnknown": "omitida",
-      "omittedLabel": "Output omitido",
-      "stderrLabel": "stderr"
-    },
-    "banners": {
-      "liveCaptureCappedTitle": "Limite de captura ao vivo atingido",
-      "liveCaptureCappedBody": "A captura ao vivo chegou a 40 MiB. O novo output fica em memória até a execução terminar e a atualização automática passa a 15s para detectar a conclusão.",
-      "workerCheckingCompletionTitle": "Verificando conclusão",
-      "workerCheckingCompletionBody": "Nenhum processo de worker ativo foi observado agora. Verificando novamente em breve para confirmar se a execução terminou.",
-      "workerNotObservedTitle": "Worker não observado",
-      "workerNotObservedBody": "Nenhum processo de worker ativo foi confirmado para esta execução, então a atualização automática está pausada. Use Atualizar para verificar novamente.",
-      "workerUnconfirmedTitle": "Status do worker não confirmado",
-      "workerUnconfirmedBody": "Não foi possível confirmar o status atual do worker, então a atualização automática está pausada. Use Atualizar para verificar novamente.",
-      "stderrOnlyTitle": "Claude grava o relatório ao concluir",
-      "stderrOnlyBody": "O Claude grava o relatório final em {runId}.md ao concluir e apenas o stderr aparece no child.log; silêncio durante a execução é esperado.",
-      "truncatedWindow": "Mostrando os últimos {read} de {total}.",
-      "truncatedEvents": "Mostrando os últimos {shown} de {total} eventos.",
-      "jaxflowOmitted": "O output intermediário foi omitido no limite de captura de 40 MiB.",
-      "statusUnavailable": "O status ao vivo não pôde ser confirmado."
-    },
-    "missingParams": "Parâmetro project ou run ausente. Abra uma execução em Execuções.",
-    "loading": "Carregando output…",
-    "empty": {
-      "missingRunning": "Ainda não existe log de output para esta execução.",
-      "missingTerminal": "O log de output não foi gravado ou já foi limpo.",
-      "missingUnconfirmed": "Nenhum log de output encontrado ainda. Clique em Atualizar para verificar novamente.",
-      "waitingFirstOutput": "Aguardando o primeiro output…",
-      "emptyTerminal": "O log de output está vazio (0 bytes).",
-      "noEventsTerminal": "Nenhum evento exibível no log de output.",
-      "emptyUnconfirmed": "O log de output está vazio (0 bytes). Clique em Atualizar para verificar novamente.",
-      "noEventsUnconfirmed": "Nenhum evento exibível no log de output ainda. Clique em Atualizar para verificar novamente.",
-      "filteredEmpty": "Nenhum evento corresponde a este filtro.",
-      "showAllEvents": "Mostrar todos os eventos"
-    },
-    "errors": {
-      "invalid-params": "O link da execução é inválido.",
-      "project-discovery-incomplete": "A descoberta do projeto está incompleta.",
-      "unknown-project": "Projeto não encontrado.",
-      "ambiguous-project": "O nome do projeto é ambíguo.",
-      "outside-allowlist": "O caminho está fora do workspace permitido.",
-      "run-not-found": "Execução não encontrada.",
-      "invalid-manifest": "O manifesto da execução é inválido.",
-      "output-read-failed": "Não foi possível ler o output da execução.",
-      "unavailable": "A fonte de output está indisponível.",
-      "loadErrorTitle": "Não foi possível carregar o output",
-      "refetchErrorTitle": "Não foi possível atualizar o output"
-    },
-    "raw": {
-      "title": "Texto simples",
-      "showEarlierLines": "Mostrar linhas anteriores ({remaining})",
-      "showNewerLines": "Linhas mais recentes ({count})",
-      "pageRange": "Linhas {start}–{end} de {total}",
-      "detailOmittedMarker": "[detalhe omitido]",
-      "truncatedMarker": "[truncado]"
     }
   },
   "diff": {
