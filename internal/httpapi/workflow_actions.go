@@ -331,7 +331,7 @@ func (s *Server) handleWorkflowCheckpointRestorePost(w http.ResponseWriter, r *h
 		return
 	}
 	ref, ok := decodeStrictString(obj["ref"])
-	if !ok || ref == "" || core.UTF16Len(ref) > 256 || !flow.ValidCheckpointRef(ref) {
+	if !ok || ref == "" || core.UTF16Len(ref) > 256 || !flow.ValidCheckpointCommitID(ref) {
 		writeErr(w, http.StatusOK, "invalid payload")
 		return
 	}

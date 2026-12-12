@@ -4,16 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"syscall"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
 
-// ValidCheckpointRef accepts either a bare sequence number or a full checkpoint
-// ref; the CLI and the hub share this exact syntax validator.
-func ValidCheckpointRef(ref string) bool {
-	return checkpointSeqRe.MatchString(ref) || checkpointFullRefRe.MatchString(ref)
+var checkpointCommitIDRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ValidCheckpointCommitID accepts only a full lowercase 40-hex commit ID,
+// shared by the CLI, the flow entry point and the hub.
+func ValidCheckpointCommitID(commitID string) bool {
+	return checkpointCommitIDRe.MatchString(commitID)
 }
 
 func resolveCheckpointToken(rootID, token string) (string, error) {
@@ -87,7 +90,7 @@ func RunCheckpointList(e *Env, runID string) (string, error) {
 			shortstat = "clean"
 		}
 		fmt.Fprintf(&out, "%d\t%s\t%s\t%s\t%s\trun=%s\t%s\n",
-			entry.Seq, entry.Ref, firstN(entry.CommitSHA, 12), entry.Timestamp, entry.Stage, entry.RunID, shortstat)
+			entry.Seq, entry.Ref, entry.CommitSHA, entry.Timestamp, entry.Stage, entry.RunID, shortstat)
 	}
 	return out.String(), nil
 }
@@ -170,8 +173,8 @@ func RunCheckpointRestoreCLI(e *Env, runID, ref string) (string, error) {
 	if !core.RunIDRe.MatchString(runID) {
 		return "", Refuse("run-id-invalid")
 	}
-	if !ValidCheckpointRef(ref) {
-		return "", Refuse("checkpoint-ref-invalid")
+	if !ValidCheckpointCommitID(ref) {
+		return "", Refuse("checkpoint-ref-invalid", checkpointRestoreHint)
 	}
 	status, decoded, err := e.post(e.APIBaseURL+"/api/workflow/checkpoints/restore", map[string]any{
 		"run_id": runID, "ref": ref,
@@ -250,7 +253,7 @@ func runCheckpointCLI(e *Env, args []string) int {
 		return OK
 	case "restore":
 		if len(args) != 3 {
-			return usageError(e, "checkpoint restore requires <run_id> <ref>")
+			return usageError(e, "checkpoint restore requires <run_id> <commit-id>")
 		}
 		text, err := RunCheckpointRestoreCLI(e, args[1], args[2])
 		if err != nil {

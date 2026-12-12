@@ -592,11 +592,14 @@ and all-refs push refspecs include it by design. Checkpoints never move `HEAD`,
 - `jaxflow checkpoint diff <run_id> [from..to]` — defaults to the latest change window
   (or `<ckpt1>^..<ckpt1>` with a single checkpoint); accepts integer seqs or full refs
   under the same root run id.
-- `jaxflow checkpoint restore <run_id> <ref>` — rolls the finished builder's worktree
-  back through the loopback hub (`POST /api/workflow/checkpoints/restore`, audited in
-  `mutations` as `checkpoint-restore`). It refuses while the run or any builder attempt
-  on that branch is active, and preserves `HEAD`, `.local/`, `.jax-os/`, ignored files,
-  and secret files absent from `HEAD`. A missing hub refuses `hub-unreachable` without
+- `jaxflow checkpoint restore <run_id> <commit-id>` — rolls the finished builder's
+  worktree back through the loopback hub (`POST /api/workflow/checkpoints/restore`,
+  audited in `mutations` as `checkpoint-restore`). The commit ID is the full 40-hex
+  value printed by `list`: it must match exactly, with no prefixes, and only against
+  that run's checkpoints. Restore refuses sequence numbers because they can be reused
+  after a prune or cancel. It refuses while the run or any builder attempt on that
+  branch is active, and preserves `HEAD`, `.local/`, `.jax-os/`, ignored files, and
+  secret files absent from `HEAD`. A missing hub refuses `hub-unreachable` without
   touching the worktree.
 
 Pruning is automatic: `jaxflow merge` (local and PR presets) prunes the merged branch's

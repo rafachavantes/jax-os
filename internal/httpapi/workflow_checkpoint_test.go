@@ -23,23 +23,24 @@ func ragBaseSettings(t *testing.T, jaxosHome, reposRoot string) {
 
 func TestWorkflowCheckpointRestoreInjectedOutcomes(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
+		validID := strings.Repeat("a", 40)
 		var gotRunID, gotRef string
 		env := newTestEnv(t, func(opts *Options) {
 			opts.CheckpointRestore = func(runID, ref string) (flow.CheckpointRestoreResult, error) {
 				gotRunID, gotRef = runID, ref
 				return flow.CheckpointRestoreResult{
 					RootRunID: runID, Ref: "refs/jaxos/checkpoints/" + runID + "/1",
-					CommitSHA: strings.Repeat("a", 40), Worktree: "/repos/control-feat-x", Branch: "feat/x",
+					CommitSHA: validID, Worktree: "/repos/control-feat-x", Branch: "feat/x",
 				}, nil
 			}
 		})
 		data := dataOf(t, env.do(t, "POST", "/api/workflow/checkpoints/restore",
-			`{"run_id":"aaaaaaaaaaaa","ref":"1"}`, nil))
-		if gotRunID != "aaaaaaaaaaaa" || gotRef != "1" {
+			`{"run_id":"aaaaaaaaaaaa","ref":"`+validID+`"}`, nil))
+		if gotRunID != "aaaaaaaaaaaa" || gotRef != validID {
 			t.Fatalf("effect args = %q %q", gotRunID, gotRef)
 		}
 		if data["root_run_id"] != "aaaaaaaaaaaa" || data["worktree"] != "/repos/control-feat-x" ||
-			data["commit_sha"] != strings.Repeat("a", 40) || data["branch"] != "feat/x" {
+			data["commit_sha"] != validID || data["branch"] != "feat/x" {
 			t.Fatalf("data = %v", data)
 		}
 		rows := mutationRows(t, env, "checkpoint-restore")
@@ -56,7 +57,7 @@ func TestWorkflowCheckpointRestoreInjectedOutcomes(t *testing.T) {
 			}
 		})
 		body := decodeBody(t, env.do(t, "POST", "/api/workflow/checkpoints/restore",
-			`{"run_id":"aaaaaaaaaaaa","ref":"2"}`, nil))
+			`{"run_id":"aaaaaaaaaaaa","ref":"`+strings.Repeat("a", 40)+`"}`, nil))
 		if body["ok"] != false || body["effect"] != "not-applied" || body["error"] != "checkpoint-run-active" ||
 			body["hint"] != "hint: wait for the run" {
 			t.Fatalf("body = %v", body)
@@ -75,7 +76,7 @@ func TestWorkflowCheckpointRestoreInjectedOutcomes(t *testing.T) {
 			}
 		})
 		body := decodeBody(t, env.do(t, "POST", "/api/workflow/checkpoints/restore",
-			`{"run_id":"aaaaaaaaaaaa","ref":"3"}`, nil))
+			`{"run_id":"aaaaaaaaaaaa","ref":"`+strings.Repeat("a", 40)+`"}`, nil))
 		if body["ok"] != false || body["effect"] != "unconfirmed" {
 			t.Fatalf("body = %v", body)
 		}
@@ -100,8 +101,10 @@ func TestWorkflowCheckpointRestoreInjectedOutcomes(t *testing.T) {
 		}{
 			{"non object", `[]`, nil},
 			{"bad run id", `{"run_id":"nope","ref":"1"}`, nil},
-			{"malformed ref", `{"run_id":"aaaaaaaaaaaa","ref":"1..2"}`, nil},
-			{"cross site", `{"run_id":"aaaaaaaaaaaa","ref":"1"}`, map[string]string{"Sec-Fetch-Site": "cross-site"}},
+			{"malformed ref range", `{"run_id":"aaaaaaaaaaaa","ref":"1..2"}`, nil},
+			{"malformed ref number", `{"run_id":"aaaaaaaaaaaa","ref":"1"}`, nil},
+			{"malformed ref short hex", `{"run_id":"aaaaaaaaaaaa","ref":"` + strings.Repeat("a", 12) + `"}`, nil},
+			{"cross site", `{"run_id":"aaaaaaaaaaaa","ref":"` + strings.Repeat("a", 40) + `"}`, map[string]string{"Sec-Fetch-Site": "cross-site"}},
 		}
 		for _, tc := range cases {
 			rec := env.do(t, "POST", "/api/workflow/checkpoints/restore", tc.body, tc.headers)
@@ -139,6 +142,7 @@ type checkpointHTTPFixture struct {
 	repo     string
 	worktree string
 	runID    string
+	commit   string
 }
 
 func newCheckpointHTTPFixture(t *testing.T) *checkpointHTTPFixture {
@@ -217,13 +221,13 @@ func newCheckpointHTTPFixture(t *testing.T) *checkpointHTTPFixture {
 	if err := os.WriteFile(filepath.Join(worktree, "later-only.txt"), []byte("later\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return &checkpointHTTPFixture{env: env, repo: repo, worktree: worktree, runID: runID}
+	return &checkpointHTTPFixture{env: env, repo: repo, worktree: worktree, runID: runID, commit: commit}
 }
 
 func TestWorkflowCheckpointRestoreEndToEnd(t *testing.T) {
 	fixture := newCheckpointHTTPFixture(t)
 	data := dataOf(t, fixture.env.do(t, "POST", "/api/workflow/checkpoints/restore",
-		`{"run_id":"`+fixture.runID+`","ref":"1"}`, nil))
+		`{"run_id":"`+fixture.runID+`","ref":"`+fixture.commit+`"}`, nil))
 	if data["root_run_id"] != fixture.runID || data["branch"] != "feat/x" ||
 		data["worktree"] != fixture.worktree {
 		t.Fatalf("data = %v", data)

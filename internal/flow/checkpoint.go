@@ -20,6 +20,8 @@ const checkpointRefPrefix = "refs/jaxos/checkpoints/"
 
 const checkpointMaxSeq = 999999
 
+const checkpointRestoreHint = "hint: run jaxflow checkpoint list <run_id> and copy a commit ID"
+
 var (
 	checkpointSeqRe     = regexp.MustCompile(`^[1-9][0-9]{0,5}$`)
 	checkpointFullRefRe = regexp.MustCompile(`^refs/jaxos/checkpoints/([A-Za-z0-9._-]+)/([1-9][0-9]{0,5})$`)
@@ -842,6 +844,17 @@ func removeEmptyParents(worktree, rel string) {
 	}
 }
 
+// resolveRestoreCheckpoint matches a full commit ID exactly against the run's
+// own checkpoint refs; sequence numbers and prefixes never resolve.
+func resolveRestoreCheckpoint(entries []checkpointRefMeta, id string) (checkpointRefMeta, error) {
+	for _, entry := range entries {
+		if entry.CommitSHA == id {
+			return entry, nil
+		}
+	}
+	return checkpointRefMeta{}, Refuse("checkpoint-not-found", checkpointRestoreHint)
+}
+
 // RestoreCheckpoint rewrites the registered worktree of a finished builder run
 // to the tree of one of its checkpoints without moving HEAD or the real index
 // away from HEAD. Every error before the first filesystem write is a *Refusal.
@@ -849,8 +862,8 @@ func RestoreCheckpoint(e *Env, runID, ref string) (CheckpointRestoreResult, erro
 	if !core.RunIDRe.MatchString(runID) {
 		return CheckpointRestoreResult{}, Refuse("run-id-invalid")
 	}
-	if !ValidCheckpointRef(ref) {
-		return CheckpointRestoreResult{}, Refuse("checkpoint-ref-invalid")
+	if !ValidCheckpointCommitID(ref) {
+		return CheckpointRestoreResult{}, Refuse("checkpoint-ref-invalid", checkpointRestoreHint)
 	}
 	l, err := openRO(e.DBPath)
 	if err != nil {
@@ -888,15 +901,19 @@ func RestoreCheckpoint(e *Env, runID, ref string) (CheckpointRestoreResult, erro
 	if err := ensureNoActiveBuilderRuns(e, project, controlRepo, branch, runID); err != nil {
 		return CheckpointRestoreResult{}, err
 	}
-	fullRef, err := resolveCheckpointToken(rootID, ref)
+	entries, err := listCheckpointRefs(e, controlRepo, rootID)
+	if err != nil {
+		return CheckpointRestoreResult{}, Refuse("checkpoint-list-failed")
+	}
+	entry, err := resolveRestoreCheckpoint(entries, ref)
 	if err != nil {
 		return CheckpointRestoreResult{}, err
 	}
-	commitProbe := e.run([]string{"git", "rev-parse", "--verify", fullRef + "^{commit}"}, controlRepo)
-	commitSHA := strings.TrimSpace(commitProbe.Stdout)
-	if commitProbe.Code != 0 || !isHexSHA(commitSHA) {
-		return CheckpointRestoreResult{}, Refuse("checkpoint-not-found")
+	commitProbe := e.run([]string{"git", "rev-parse", "--verify", entry.CommitSHA + "^{commit}"}, controlRepo)
+	if commitProbe.Code != 0 || !isHexSHA(strings.TrimSpace(commitProbe.Stdout)) {
+		return CheckpointRestoreResult{}, Refuse("checkpoint-not-found", checkpointRestoreHint)
 	}
+	fullRef, commitSHA := entry.Ref, entry.CommitSHA
 	if err := checkUnsupportedIndexFlags(e, worktree, "checkpoint-index-only-changes"); err != nil {
 		return CheckpointRestoreResult{}, err
 	}

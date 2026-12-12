@@ -24,7 +24,7 @@ Commands:
                            List a builder run's hidden checkpoint refs
   checkpoint diff <run_id> [from..to]
                            Diff checkpoints of a builder run
-  checkpoint restore <run_id> <ref>
+  checkpoint restore <run_id> <commit-id>
                            Restore a finished builder run's worktree
   pr open <branch>         Open a GitHub PR for a PR-preset delivery
   release                  Cut the staging -> production promotion PR
