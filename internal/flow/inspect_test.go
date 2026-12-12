@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -321,6 +322,7 @@ func TestRunCancelIgnoresSymlinkedAndFIFOSpool(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(runDir, "aaaaaaaaaaaa", "finished.json")); err != nil {
 		t.Fatal(err)
 	}
+	e.Run = func([]string, string) RunResult { return RunResult{} }
 	e.Post = func(url string, payload any) (int, map[string]any, error) {
 		return 200, map[string]any{"ok": true}, nil
 	}
@@ -366,6 +368,7 @@ func TestRunCancelSpoolRejectedPreservesSpool(t *testing.T) {
 	if err := os.WriteFile(spool, []byte(`{"type":"run-finished","payload":{"contract_status":"ok","result":"success"}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	e.Run = func([]string, string) RunResult { return RunResult{} }
 	calls := 0
 	e.Post = func(url string, payload any) (int, map[string]any, error) {
 		calls++
@@ -534,6 +537,7 @@ func TestWaitAndCancelRejectOutsideParentSymlinkSpool(t *testing.T) {
 	}
 
 	// cancel must never read or delete outside finished.json; it must post synthetic cancelled.
+	e.Run = func([]string, string) RunResult { return RunResult{} }
 	var posted []map[string]any
 	e.Post = func(url string, payload any) (int, map[string]any, error) {
 		posted = append(posted, payload.(map[string]any))
@@ -551,5 +555,38 @@ func TestWaitAndCancelRejectOutsideParentSymlinkSpool(t *testing.T) {
 	}
 	if data, err := os.ReadFile(outsideSpool); err != nil || string(data) != spoolBody {
 		t.Fatalf("outside spool altered or removed: err=%v data=%q", err, data)
+	}
+}
+
+func TestRunCancelTmuxTargetAndEmptySession(t *testing.T) {
+	e, _, _ := testEnv(t)
+	e.DBPath = makeLedger(t)
+	repo := filepath.Join(e.AllowlistRoot, "repo")
+	var runs [][]string
+	var posted []map[string]any
+	e.Run = func(argv []string, _ string) RunResult {
+		runs = append(runs, slices.Clone(argv))
+		return RunResult{}
+	}
+	e.Post = func(_ string, payload any) (int, map[string]any, error) {
+		posted = append(posted, payload.(map[string]any))
+		return 200, map[string]any{"ok": true}, nil
+	}
+
+	insertEvent(t, e.DBPath, "aaaaaaaaaaaa", "p", "builder", "run-started", map[string]any{"target": "b1", "repo": repo, "session": "s", "caller": "claude"})
+	if got, err := RunCancel(e, "aaaaaaaaaaaa"); err != nil || got != "cancelled" {
+		t.Fatalf("named session = %q %v", got, err)
+	}
+	if len(runs) != 1 || !slices.Equal(runs[0], []string{"tmux", "kill-session", "-t", "=s"}) {
+		t.Fatalf("tmux argv = %#v, want [tmux kill-session -t =s]", runs)
+	}
+
+	runs, posted = nil, nil
+	insertEvent(t, e.DBPath, "bbbbbbbbbbbb", "p", "builder", "run-started", map[string]any{"target": "b2", "repo": repo, "session": "", "caller": "claude"})
+	if got, err := RunCancel(e, "bbbbbbbbbbbb"); err != nil || got != "cancelled" {
+		t.Fatalf("empty session = %q %v", got, err)
+	}
+	if len(runs) != 0 || len(posted) != 1 || posted[0]["type"] != "run-finished" || posted[0]["payload"].(map[string]any)["contract_status"] != "cancelled" {
+		t.Fatalf("empty session runs=%#v posted=%#v", runs, posted)
 	}
 }

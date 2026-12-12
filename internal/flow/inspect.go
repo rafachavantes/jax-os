@@ -247,7 +247,9 @@ func RunCancel(e *Env, runID string) (string, error) {
 			}
 		}
 	}
-	e.run([]string{"tmux", "kill-session", "-t", strValue(payload, "session")}, "")
+	if session := strings.TrimSpace(strValue(payload, "session")); session != "" {
+		e.run([]string{"tmux", "kill-session", "-t", "=" + session}, "")
+	}
 
 	polls := int(e.CancelWait / e.CancelPoll)
 	if polls < 1 {
