@@ -28,6 +28,9 @@ var reviewSensitiveNames = []string{
 var (
 	reviewAssignRe  = regexp.MustCompile(`(?i)(?:\b([a-z0-9_-]+)|["']([a-z0-9_-]+)["']\s*\]?)(?::[ \t]*[a-z_][a-z0-9_.\[\], |]*)?[ \t]*(?::=|=|:)[ \t]*`)
 	reviewLiteralRe = regexp.MustCompile(`(?i)^(?:br|rb|fr|rf|r|u|b|f)?(?:"""[\s\S]+?"""|'''[\s\S]+?'''|"[^"\r\n]+"|'[^'\r\n]+')`)
+	// An empty triple-quoted literal: without this check its closing quotes would
+	// be read as content and the match would run on to the next docstring.
+	reviewEmptyTripleRe = regexp.MustCompile(`(?i)^(?:br|rb|fr|rf|r|u|b|f)?(?:""""""|'''''')`)
 )
 
 const zeroReviewOID = "0000000000000000000000000000000000000000"
@@ -192,19 +195,23 @@ func hasReviewSecret(text string) bool {
 	if core.HasRecognizedSecret(text) {
 		return true
 	}
-	for _, match := range reviewAssignRe.FindAllStringSubmatchIndex(text, -1) {
-		name := ""
-		if match[2] >= 0 {
-			name = text[match[2]:match[3]]
-		} else if match[4] >= 0 {
-			name = text[match[4]:match[5]]
+	for pos := 0; pos < len(text); {
+		match := reviewAssignRe.FindStringSubmatchIndex(text[pos:])
+		if match == nil {
+			return false
 		}
-		if !sensitiveReviewName(name) {
-			continue
+		nameStart, nameEnd := match[2], match[3]
+		if nameStart < 0 {
+			nameStart, nameEnd = match[4], match[5]
 		}
-		if reviewLiteralRe.MatchString(text[match[1]:]) {
+		value := text[pos+match[1]:]
+		if sensitiveReviewName(text[pos+nameStart:pos+nameEnd]) &&
+			!reviewEmptyTripleRe.MatchString(value) && reviewLiteralRe.MatchString(value) {
 			return true
 		}
+		// Resume right after the name, not after the whole match: the optional
+		// annotation can swallow the next candidate (`{ key: token = "x" }`).
+		pos += nameEnd
 	}
 	return false
 }

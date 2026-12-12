@@ -209,20 +209,21 @@ func TestCheckDiffSecretsRecognizedMaterial(t *testing.T) {
 	cases := []struct {
 		name    string
 		content string
+		secret  string // must never appear in the refusal code or hint
 	}{
-		{"raw provider key", "value = \"" + "sk-" + "abcdefghijklmnopqrst" + "\"\n"},
-		{"jwt", "value = \"eyJ0123456789.eyJ0123456789.sig0123456789\"\n"},
-		{"authenticated url", "value = \"https://user:pass@example.com/path\"\n"},
-		{"provider token", "value = \"ghp_" + "abcdefghijklmnopqrst\"\n"},
-		{"private key block", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n"},
-		{"assignment", "password = \"x\"\n"},
+		{"raw provider key", "value = \"" + "sk-" + "abcdefghijklmnopqrst" + "\"\n", "abcdefghijklmnopqrst"},
+		{"jwt", "value = \"eyJ0123456789.eyJ0123456789.sig0123456789\"\n", "sig0123456789"},
+		{"authenticated url", "value = \"https://user:pass@example.com/path\"\n", "user:pass"},
+		{"provider token", "value = \"ghp_" + "abcdefghijklmnopqrst\"\n", "abcdefghijklmnopqrst"},
+		{"private key block", "-----BEGIN RSA PRIVATE KEY-----\nsynthetic-key-body-0451\n-----END RSA PRIVATE KEY-----\n", "synthetic-key-body-0451"},
+		{"assignment", "password = \"synthetic-credential-0451\"\n", "synthetic-credential-0451"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e, repo := newReviewRepo(t)
 			base := commitReviewFiles(t, repo, "base", map[string]string{"README.md": "base\n"})
 			head := commitReviewFiles(t, repo, "material", map[string]string{"src/credentials.py": tc.content})
-			assertDiffRefusal(t, e, repo, base, head, "secret-detected", "")
+			assertDiffRefusal(t, e, repo, base, head, "secret-detected", tc.secret)
 		})
 	}
 }
@@ -254,6 +255,7 @@ func TestCheckDiffSecretsLexicalForms(t *testing.T) {
 		{"typed assignment", `api_token: str = 'x'`},
 		{"mapping key", `{"token": "x"}`},
 		{"subscript assignment", `d['token'] = 'x'`},
+		{"destructured default", `function connect({ key: token = "x" }) {}`},
 	}
 	for _, tc := range positives {
 		t.Run(tc.name, func(t *testing.T) {
@@ -271,6 +273,8 @@ func TestCheckDiffSecretsLexicalForms(t *testing.T) {
 		content string
 	}{
 		{"empty literal", `password = ""`},
+		{"empty triple then docstring", "password = \"\"\"\"\"\"\n\ndef f():\n    \"\"\"doc\"\"\"\n"},
+		{"empty triple single then docstring", "password = ''''''\n\ndef f():\n    '''doc'''\n"},
 		{"call", `token = read_token()`},
 		{"reference", `token = other`},
 		{"pure type annotation", `token: str`},

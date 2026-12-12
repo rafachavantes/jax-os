@@ -670,8 +670,22 @@ func writeDiffWorkerManifest(t *testing.T, f *diffFixture, runID string, manifes
 }
 
 func TestDiffReviewerWorkerRefusesSecretInRange(t *testing.T) {
+	cases := []struct {
+		name, path, content, wantCause, forbidden string
+	}{
+		{"unsupported extension", "credentials.json", "{}\n", "unsupported (non-source) extension", "credentials.json"},
+		{"recognized material", "src/credentials.py", "password = \"synthetic-credential-0451\"\n", "recognized credential material", "synthetic-credential-0451"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			testDiffReviewerWorkerRefusal(t, tc.path, tc.content, tc.wantCause, tc.forbidden)
+		})
+	}
+}
+
+func testDiffReviewerWorkerRefusal(t *testing.T, path, content, wantCause, forbidden string) {
 	f := newDiffFixture(t)
-	head := f.commit(t, map[string]string{"credentials.json": "{}\n"})
+	head := f.commit(t, map[string]string{path: content})
 	f.addBuilder(t, "bbbbbbbbbbbb", head)
 	manifestPath := writeDiffWorkerManifest(t, f, "aaaaaaaaaaaa", map[string]any{
 		"base_sha": f.baseSHA, "head_sha": head,
@@ -693,7 +707,7 @@ func TestDiffReviewerWorkerRefusesSecretInRange(t *testing.T) {
 	if !strings.HasPrefix(stderr, "secret-detected\n") {
 		t.Fatalf("stderr = %q", stderr)
 	}
-	if !strings.Contains(stderr, "unsupported (non-source) extension") || strings.Contains(stderr, "credentials.json") {
+	if !strings.Contains(stderr, wantCause) || strings.Contains(stderr, forbidden) {
 		t.Fatalf("stderr leaked or lost the cause: %q", stderr)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -705,7 +719,7 @@ func TestDiffReviewerWorkerRefusesSecretInRange(t *testing.T) {
 	}
 	payload, _ := finished["payload"].(map[string]any)
 	summary := strValue(payload, "summary")
-	if !strings.Contains(summary, "secret-detected") || strings.Contains(summary, "credentials.json") {
+	if !strings.Contains(summary, "secret-detected") || strings.Contains(summary, forbidden) {
 		t.Fatalf("recorded summary = %q", summary)
 	}
 }
