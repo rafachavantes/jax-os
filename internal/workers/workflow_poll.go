@@ -20,11 +20,17 @@ import (
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/files"
+	"github.com/rafachavantes/jax-os/internal/flow"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 const reapGrace = 30 * time.Second
+
+const (
+	checkpointPruneInterval = time.Hour
+	checkpointTTL           = 14 * 24 * time.Hour
+)
 
 // WorkflowPollOptions carries every dependency the five poll phases need.
 type WorkflowPollOptions struct {
@@ -44,7 +50,8 @@ type WorkflowPollOptions struct {
 }
 
 type workflowPoll struct {
-	opts WorkflowPollOptions
+	opts                WorkflowPollOptions
+	lastCheckpointPrune time.Time
 }
 
 // WorkflowPollWorker builds the 2m workflow poll spec (2m boot delay).
@@ -95,7 +102,7 @@ func (w *workflowPoll) httpClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout}
 }
 
-// run executes all five phases with independent error boundaries.
+// run executes all six phases with independent error boundaries.
 func (w *workflowPoll) run(ctx context.Context) error {
 	settings, err := w.settings()
 	if err != nil {
@@ -110,6 +117,7 @@ func (w *workflowPoll) run(ctx context.Context) error {
 		{"reap", w.reapStaleRuns},
 		{"replay", w.replayLaunchSpools},
 		{"drain", w.drainDeferred},
+		{"prune_checkpoints", w.pruneCheckpoints},
 	}
 	for _, phase := range phases {
 		if err := ctx.Err(); err != nil {
@@ -208,6 +216,50 @@ func (w *workflowPoll) stalenessCheck(ctx context.Context, settings core.General
 		if _, err := db.MaybeInsertStalenessAlert(ctx, w.opts.DB.Writer(), candidate, w.now(),
 			settings.Integrations.Webhook, settings.Integrations.Classifier); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// pruneCheckpoints delegates hourly 14-day checkpoint TTL pruning to the flow
+// package, one direct child control repo at a time.
+func (w *workflowPoll) pruneCheckpoints(ctx context.Context, settings core.GeneralSettings) error {
+	now := w.now()
+	if !w.lastCheckpointPrune.IsZero() && now.Sub(w.lastCheckpointPrune) < checkpointPruneInterval {
+		return nil
+	}
+	w.lastCheckpointPrune = now
+	if w.opts.DB == nil || w.opts.DB.Path() == "" || strings.TrimSpace(settings.ReposRoot) == "" {
+		return nil
+	}
+	root, ok := canonicalizeWithin(settings.ReposRoot, settings.ReposRoot)
+	if !ok {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		repoDir, ok := childDirNoSymlink(root, root, entry.Name())
+		if !ok {
+			continue
+		}
+		gitInfo, statErr := os.Lstat(filepath.Join(repoDir, ".git"))
+		if statErr != nil || !gitInfo.IsDir() {
+			continue
+		}
+		env := flow.DefaultEnv()
+		env.DBPath = w.opts.DB.Path()
+		env.AllowlistRoot = root
+		env.JaxosHome = w.opts.JaxosHome
+		env.UserHome = w.opts.UserHome
+		env.Now = w.now
+		if err := flow.PruneExpiredCheckpoints(env, repoDir, checkpointTTL); err != nil {
+			w.logger().Error("checkpoint prune failed", "repo", repoDir, "error", err)
 		}
 	}
 	return nil
