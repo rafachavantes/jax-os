@@ -184,7 +184,7 @@ function KanbanPageInner() {
           <FilterBar
             issues={data.issues}
             filters={filters}
-            onFilters={(next) => replaceUrl({ q: next.query, project: next.project, priority: next.priority, label: next.label, assignee: next.assignee })}
+            onFilters={({ query, ...rest }) => replaceUrl(query === undefined ? rest : { ...rest, q: query })}
             sort={sort}
             onSort={(next) => replaceUrl({ sort: next })}
             view={view}

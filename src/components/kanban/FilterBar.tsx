@@ -35,7 +35,9 @@ export function FilterBar({
 }: {
   issues: KanbanIssue[];
   filters: Filters;
-  onFilters: (f: Filters) => void;
+  // KB-1: a patch of only the changed field, so two changes before the parent
+  // re-renders never resend stale values from the `filters` prop
+  onFilters: (patch: Partial<Filters>) => void;
   sort: SortKey;
   onSort: (s: SortKey) => void;
   view: "board" | "list";
@@ -57,14 +59,14 @@ export function FilterBar({
       <input
         type="search"
         value={filters.query}
-        onChange={(e) => onFilters({ ...filters, query: e.target.value })}
+        onChange={(e) => onFilters({ query: e.target.value })}
         aria-label={t("searchPlaceholder")}
         placeholder={t("searchPlaceholder")}
         className={`${CONTROL} w-40 placeholder:text-muted`}
       />
       <select
         value={filters.project ?? ""}
-        onChange={(e) => onFilters({ ...filters, project: e.target.value || null })}
+        onChange={(e) => onFilters({ project: e.target.value || null })}
         aria-label={`${t("filterProject")}: ${t("filterAll")}`}
         className={CONTROL}
       >
@@ -77,7 +79,7 @@ export function FilterBar({
       </select>
       <select
         value={filters.assignee ?? ""}
-        onChange={(e) => onFilters({ ...filters, assignee: e.target.value || null })}
+        onChange={(e) => onFilters({ assignee: e.target.value || null })}
         aria-label={`${t("filterAssignee")}: ${t("filterAll")}`}
         className={CONTROL}
       >
@@ -91,7 +93,7 @@ export function FilterBar({
       <select
         value={filters.priority ?? ""}
         onChange={(e) =>
-          onFilters({ ...filters, priority: e.target.value === "" ? null : Number(e.target.value) })
+          onFilters({ priority: e.target.value === "" ? null : Number(e.target.value) })
         }
         aria-label={`${t("filterPriority")}: ${t("filterAll")}`}
         className={CONTROL}
@@ -105,7 +107,7 @@ export function FilterBar({
       </select>
       <select
         value={filters.label ?? ""}
-        onChange={(e) => onFilters({ ...filters, label: e.target.value || null })}
+        onChange={(e) => onFilters({ label: e.target.value || null })}
         aria-label={`${t("filterLabel")}: ${t("filterAll")}`}
         className={CONTROL}
       >
