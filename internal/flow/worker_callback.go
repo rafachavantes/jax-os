@@ -238,6 +238,7 @@ func refuseBuilderRun(e *Env, message string, manifest map[string]any, controlRe
 	}
 	if ownsReservation {
 		cleanupWorktree(e, worktree, branch, controlRepo)
+		pruneCheckpointsByPrefix(e, controlRepo, runID)
 		_ = os.RemoveAll(manifestDir(controlRepo, runID))
 	}
 	return REFUSED

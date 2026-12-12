@@ -99,6 +99,7 @@ type workerSignalContext struct {
 	worktree  string
 	baseSHA   string
 	persist   bool
+	claimHeld bool
 }
 
 type childSpec struct {

@@ -330,6 +330,7 @@ func runMergeLocal(e *Env, args MergeArgs, repo, project, caller, target string,
 		}
 		cleanupMergedWorktree(e, repo, worktree, args.Branch, squashSHA)
 	}
+	pruneCheckpointsForBranch(e, repo, args.Branch)
 	outcome := "merged " + mergeSHA + " — no remote delivery configured"
 	if pushed {
 		outcome = "merged " + mergeSHA + " pushed origin/" + target

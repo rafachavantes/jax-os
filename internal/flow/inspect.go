@@ -215,6 +215,37 @@ func branchWorktreePath(allowlistRoot, project, branch string, resolve bool) str
 	return path
 }
 
+// pruneCancelledBuilderCheckpoints prunes the checkpoint refs owned by a
+// cancelled builder attempt, best-effort under the worktree claim.
+func pruneCancelledBuilderCheckpoints(e *Env, started *startedRow, runID string) {
+	if started == nil || started.Role != "builder" {
+		return
+	}
+	repo := strValue(started.Payload, "repo")
+	branch := strValue(started.Payload, "target")
+	if branch == "" {
+		branch = strValue(started.Payload, "branch")
+	}
+	rootID := strValue(started.Payload, "root_build_run_id")
+	if rootID == "" {
+		rootID = runID
+	}
+	if repo == "" || branch == "" {
+		return
+	}
+	if !checkpointPruneValidated(e, repo, true) {
+		return
+	}
+	worktree := branchWorktreePath(e.AllowlistRoot, started.Project, branch, true)
+	claim, err := worktreeClaimRetry(e, repo, worktree)
+	if err != nil {
+		e.printErr("checkpoint-ref: cancel prune skipped (lock busy)\n")
+		return
+	}
+	defer func() { _ = claim.Close() }()
+	pruneCheckpointsForRun(e, repo, rootID, runID)
+}
+
 // RunCancel kills a run's tmux session, waits for the worker's own terminal row,
 // then replays the spool or posts a synthetic cancelled row.
 func RunCancel(e *Env, runID string) (string, error) {
@@ -264,6 +295,7 @@ func RunCancel(e *Env, runID string) (string, error) {
 			won, err := l2.LoadFinished(runID)
 			_ = l2.Close()
 			if err == nil && won != nil {
+				pruneCancelledBuilderCheckpoints(e, started, runID)
 				outcome := "no verdict"
 				if started.Role == "builder" {
 					outcome = strValue(won, "result")
@@ -288,6 +320,7 @@ func RunCancel(e *Env, runID string) (string, error) {
 						return "", Refuse(hubRejectedCode(status, decoded))
 					}
 					_ = os.Remove(spoolPath)
+					pruneCancelledBuilderCheckpoints(e, started, runID)
 					spooled, _ := event["payload"].(map[string]any)
 					outcome := "no verdict"
 					if started.Role == "builder" {
@@ -315,11 +348,13 @@ func RunCancel(e *Env, runID string) (string, error) {
 		return "", Refuse("hub-unreachable")
 	}
 	if status == 409 {
+		pruneCancelledBuilderCheckpoints(e, started, runID)
 		return "", Refuse("already-finished")
 	}
 	if status < 200 || status >= 300 || decoded == nil || decoded["ok"] != true {
 		return "", Refuse(hubRejectedCode(status, decoded))
 	}
+	pruneCancelledBuilderCheckpoints(e, started, runID)
 	return "cancelled", nil
 }
 

@@ -224,6 +224,7 @@ func handleWorkerSignal(e *Env, ctx *workerSignalContext, signalName, logText st
 	payload := interruptedPayload(e, ctx, signalName, lastLine)
 	if ctx.persist {
 		persistResumeCheckpoint(e, ctx.manifest, ctx.spoolRepo, ctx.worktree, payload)
+		captureCheckpointBestEffort(e, ctx.manifest, ctx.spoolRepo, ctx.worktree, ctx.claimHeld)
 	}
 	event := map[string]any{
 		"run_id": ctx.runID, "project": ctx.project, "role": ctx.role,

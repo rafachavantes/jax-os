@@ -275,6 +275,7 @@ func runBuilderWorker(e *Env, manifest map[string]any, manifestPath string) int 
 		return refuseUnvalidatedBuilderRun(e, identity, manifest, manifestPath)
 	}
 	branch := strValue(manifest, "target")
+	claimHeld := treatsAsManaged(manifest)
 	if treatsAsManaged(manifest) {
 		started := builderStartedPayload(e, runID)
 		if !managedLineageAgrees(manifest, started) {
@@ -306,6 +307,7 @@ func runBuilderWorker(e *Env, manifest map[string]any, manifestPath string) int 
 		e: e, manifest: manifest, role: "builder", kind: "build", outcome: "failure",
 		phase: phase, runID: runID, project: project, spoolRepo: controlRepo,
 		logPath: logPath, worktree: worktree, baseSHA: strValue(manifest, "base_sha"), persist: true,
+		claimHeld: claimHeld,
 	}
 	spec := childSpec{
 		argv: launch.argv, cwd: worktree, env: launch.childEnv, promptPath: launch.promptPath,
@@ -330,6 +332,7 @@ func runBuilderWorker(e *Env, manifest map[string]any, manifestPath string) int 
 		"source": "deterministic", "emitter": "wrapper", "payload": payload,
 	}
 	persistResumeCheckpoint(e, manifest, controlRepo, worktree, payload)
+	captureCheckpointBestEffort(e, manifest, controlRepo, worktree, claimHeld)
 	delivered := deliverTerminalEvent(e, controlRepo, runID, event)
 	manifest["worker_summary"] = summary
 	manifest["worker_contract_status"] = status

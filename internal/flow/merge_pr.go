@@ -245,6 +245,21 @@ func syncLocalTarget(e *Env, repo, target string) {
 	e.printLine("local %s not synced (tracked tree not clean)\n", target)
 }
 
+// pruneReleaseBranchCheckpoints validates containment before taking the
+// per-worktree claim that release merges otherwise skip.
+func pruneReleaseBranchCheckpoints(e *Env, repo, project, branch string) {
+	if !checkpointPruneValidated(e, repo, true) {
+		return
+	}
+	worktree := branchWorktreePath(e.AllowlistRoot, project, branch, true)
+	claim, err := worktreeClaim(repo, worktree)
+	if err != nil {
+		return
+	}
+	defer func() { _ = claim.Close() }()
+	pruneCheckpointsForBranch(e, repo, branch)
+}
+
 func runMergePR(e *Env, args MergeArgs, repo, project, caller, target, phase string, startedAt time.Time) (int, error) {
 	method, subjectMode, err := mergeConventions(e, repo)
 	if err != nil {
@@ -354,6 +369,11 @@ func runMergePR(e *Env, args MergeArgs, repo, project, caller, target, phase str
 	syncLocalTarget(e, repo, target)
 	if !strings.HasPrefix(args.Branch, "release/") {
 		cleanupMergedWorktree(e, repo, branchWorktreePath(e.AllowlistRoot, project, args.Branch, true), args.Branch, "")
+	}
+	if strings.HasPrefix(args.Branch, "release/") {
+		pruneReleaseBranchCheckpoints(e, repo, project, args.Branch)
+	} else {
+		pruneCheckpointsForBranch(e, repo, args.Branch)
 	}
 	outcome := fmt.Sprintf("merged %s via PR #%d (%s)", mergeSHA, number, strValue(view, "url"))
 	return recordMergeStatus(e, repo, caller, target, startedAt, outcome, audit, args.Checks, ""), nil
