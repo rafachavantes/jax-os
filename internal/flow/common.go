@@ -76,6 +76,7 @@ type RunResult struct {
 type Env struct {
 	LookupEnv     func(string) string
 	Run           func(argv []string, cwd string) RunResult
+	RunWithEnv    func(argv []string, cwd string, extraEnv []string, stdin []byte) RunResult
 	Post          func(url string, payload any) (int, map[string]any, error)
 	Get           func(url string) (int, map[string]any, error)
 	Now           func() time.Time
@@ -136,6 +137,7 @@ func DefaultEnv() *Env {
 	e := &Env{
 		LookupEnv:     lookup,
 		Run:           defaultRun,
+		RunWithEnv:    defaultRunWithEnv,
 		Post:          defaultPost,
 		Get:           defaultGet,
 		Now:           time.Now,
@@ -206,6 +208,13 @@ func (e *Env) run(argv []string, cwd string) RunResult {
 	return e.Run(argv, cwd)
 }
 
+func (e *Env) runWithEnv(argv []string, cwd string, extraEnv []string, stdin []byte) RunResult {
+	if e.RunWithEnv != nil {
+		return e.RunWithEnv(argv, cwd, extraEnv, stdin)
+	}
+	return defaultRunWithEnv(argv, cwd, extraEnv, stdin)
+}
+
 func (e *Env) now() time.Time {
 	if e.Now == nil {
 		return time.Now()
@@ -265,6 +274,37 @@ func defaultRun(argv []string, cwd string) RunResult {
 		}
 	}
 	return RunResult{Stdout: out.String(), Stderr: errb.String(), Code: code}
+}
+
+func defaultRunWithEnv(argv []string, cwd string, extraEnv []string, stdin []byte) RunResult {
+	if len(argv) == 0 {
+		return RunResult{Code: -1, Stderr: "empty command"}
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	if cwd != "" {
+		cmd.Dir = cwd
+	}
+	cmd.Env = append(filterEnvPrefix(os.Environ(), "ANTIGRAVITY_"), extraEnv...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		} else {
+			code = -1
+			if stderr.Len() == 0 {
+				stderr.WriteString(err.Error())
+			}
+		}
+	}
+	return RunResult{Stdout: stdout.String(), Stderr: stderr.String(), Code: code}
 }
 
 func bound(s string, limit int) string {
