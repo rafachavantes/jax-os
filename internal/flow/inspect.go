@@ -103,8 +103,11 @@ func RunResultCmd(e *Env, runID string) (string, error) {
 		return "", Refuse("unknown-run")
 	}
 	finished, err := l.LoadFinished(runID)
-	if err != nil || finished == nil {
+	if err != nil {
 		return "", Refuse("unknown-run")
+	}
+	if finished == nil {
+		return "", Refuse("run-not-finished", "hint: run "+runID+" has no terminal row yet; use jaxflow status or jaxflow wait")
 	}
 	if started.Role == "reviewer" {
 		if runtime := strValue(started.Payload, "runtime"); runtime != "" {
