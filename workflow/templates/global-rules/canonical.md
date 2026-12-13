@@ -14,6 +14,13 @@ post-build verification finding, or a LOW/MEDIUM review finding) that stays with
 same thresholds. TDD is the default. Read the repo's AGENTS.md for the
 project-specific way to run this (deploy preset, verification policy).
 
+Projects declaring `**Preset: `direct`**` in `AGENTS.md` follow
+`workflow/contracts/direct-workflow-contract.md` (and any local profile named by
+`- Profile: `<name>``, resolved from `$JAXOS_HOME/profiles/<name>.md`, defaulting to
+`~/.jax-os`) instead of the Git/builder/cold-review pipeline. They execute changes
+directly and track progress with `jaxflow record`; publishing or deploying to
+Production / Live still requires the owner's explicit approval.
+
 Review loop. Severity per the reviewer contract. HIGH = shipped as-is it breaks:
 product stops, data lost/corrupted, security hole, or the spec/plan cannot be
 implemented as written. Only HIGH forces another cold review. The tech lead may
@@ -46,7 +53,8 @@ committed template such as `.env.example`.
 ## Project status file (global rule)
 
 `.jax-os/status.md` is written by `jaxflow` as a by-product of every run (`build`,
-`review`, `merge`) — never hand-edit it outside a jaxflow run. Keep `.jax-os/`
+`review`, `merge`) and by `jaxflow record` (for `Preset: direct` projects) — never
+hand-edit it outside a jaxflow run. Keep `.jax-os/`
 gitignored (`jax-init` does it). Schema: `workflow/contracts/status-report-contract.md`.
 
 ## Delegation and parallelism (global rule)

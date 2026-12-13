@@ -130,6 +130,13 @@ promotions always keep the legacy `--merge` format and generated
   ```
 - Verification deployment target: none.
 
+**Preset: `direct`** — external-platform or direct-execution project (with optional local Git or `--no-git`).
+- Profile: `<name>`  <!-- OPTIONAL: remove if unused; resolved at load time from $JAXOS_HOME/profiles/<name>.md (default ~/.jax-os) -->
+- Authorized non-production environment / branch: `<env-or-branch>`.
+- Execution follows `workflow/contracts/direct-workflow-contract.md` (no `jaxflow build`, worktree, or Git merge pipeline).
+- Production / Live deploy gate: ALWAYS requires explicit owner approval separate from dev/test work.
+- Tracking: record progress, verification evidence, pending items, and outcomes via `jaxflow record`; rewrite `.local/handoff.md` at session end.
+
 ## Threat model  <!-- CHOOSE ONE MODE -->
 mode: internal-single-user
 <!-- internal-single-user: a single user on a VPS behind Tailscale. Only the owner or the

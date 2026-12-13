@@ -20,12 +20,16 @@ inline. Pre-fill whatever the docs already answer.
 
 Also read, without writing:
 
-- An existing `<path>/AGENTS.md` and any repository contribution instructions.
-- The project's existing branches and remotes (`git branch -a`, `git remote -v`), so an
-  adopted repo's base/delivery/production mappings can be confirmed rather than invented.
-- Its hook configuration WITHOUT executing any hook: `git config --get core.hooksPath`,
-  `git rev-parse --git-path hooks`, the files there, and a `.githooks/` directory if one
-  exists. Note which hooks are non-sample.
+- An existing `<path>/AGENTS.md` and any repository contribution instructions. Before
+  reading or patching it, verify it is a regular file (NOT a symlink) residing inside
+  `<path>`; refuse and stop if it is a symlink or non-regular file.
+- If `<path>` already contains `.git`: the project's existing branches and remotes
+  (`git branch -a`, `git remote -v`), so an adopted repo's base/delivery/production
+  mappings can be confirmed rather than invented; and its hook configuration WITHOUT
+  executing any hook: `git config --get core.hooksPath`, `git rev-parse --git-path
+  hooks`, the files there, and a `.githooks/` directory if one exists. Note which hooks
+  are non-sample. Skip this Git-only inventory for a directory without `.git` until Step
+  2 confirms a Git preset or `direct` with local Git.
 
 GitHub method capabilities may be shown as optional candidates; unavailable GitHub access
 never blocks local setup and never authorizes a guess about company style.
@@ -46,6 +50,24 @@ silently adopted. Fixed order:
    - `dual-branch` = environment branches: `staging` + `main`, local merge into `staging` + push.
    - `dual-branch-pr` = GitLab Flow with PRs: `staging` + `main`, feature PR into `staging`,
      `jaxflow release` promotes to `main` under a separate approval.
+   - `direct` = external-platform or direct-execution project: the responsible agent
+     implements and verifies changes directly, optionally with a lightweight local Git
+     repo or with `--no-git`.
+
+   For `direct`, also ask/confirm:
+   1. Whether to keep a lightweight local Git repo or pass `--no-git`.
+   2. The **authorized non-production environment / branch** — fills
+      `- Authorized non-production environment / branch: `<env-or-branch>`.` in the
+      template's `direct` block.
+   3. Optional local profile (`--profile <name>`): list available local profiles in
+      `$JAXOS_HOME/profiles/*.md` (default `~/.jax-os/profiles/*.md`), applying the same
+      strict `$JAXOS_HOME` containment rule as runtime profile loading (resolve
+      `$JAXOS_HOME` first, verify `profiles/` resolves strictly inside `$JAXOS_HOME`, and
+      verify `<name>.md` resolves strictly inside `profiles/` as a regular file).
+
+   Skip the Git-only questions for a `direct` project (commit convention, PR title,
+   implementation branch, merge method/subject, and remote unless a local Git repo is
+   kept).
 4. **Stack** -- `nextjs` / `python` / `other`; show these defaults for
    confirmation:
 
@@ -159,7 +181,11 @@ whether `<path>/AGENTS.md` already exists (check now, before anything runs).
   `info/exclude` and never edits `.gitignore`; fresh setup keeps the normal `.gitignore`
   behavior.
 - Hook disposition: installed vs preserved, the exact path/configuration change, and
-  whether any approved Git operation will execute hooks. For a fresh target without Git
+  whether any approved Git operation will execute hooks. For `--no-git`, omit hook
+  disposition, Git refs / bootstrap subject / `--remote`, and `.gitignore` /
+  `info/exclude` lines; show only the proposed `AGENTS.md` contents/patch, the non-Git
+  baseline directories, `CLAUDE.md`, `.local/handoff.md`, `.jax-os/status.md` (without
+  `branch:`), and the chosen profile if any. For a fresh target without Git
   metadata, describe installation as conditional on the post-init revalidation and the
   absence of template-supplied hooks; inherited routing, when already known, is reported
   as preserved. State that preserved company hooks do NOT gain Jax `Co-Authored-By`
@@ -181,7 +207,7 @@ Run:
 ```
 jax-init --path <path> --name "<name>" \
   --preset <preset> --stack <stack> --threat-model <mode> \
-  [--remote] [--hooks auto|preserve] \
+  [--profile <name>] [--remote] [--hooks auto|preserve] \
   [--initial-commit-subject "<complete subject>"] [--dry-run]
 ```
 
@@ -193,16 +219,36 @@ default common-metadata hooks directory and never set `core.hooksPath` or create
 routing and the native destination are revalidated before the hook write, and any hook
 supplied by a Git template is preserved.
 
+For a `direct` target without Git, run instead:
+
+```
+jax-init --path <path> --name "<name>" --preset direct --no-git \
+  --stack <stack> --threat-model <mode> [--profile <name>] [--dry-run]
+```
+
+`--no-git` skips Git init, `.gitignore` / `info/exclude`, the `commit-msg` hook,
+`--remote`, `--hooks`, and `--initial-commit-subject`; it creates/keeps the baseline
+`.local/` directories, `.local/handoff.md`, `CLAUDE.md`, and a `.jax-os/status.md`
+without `branch:`, preserving existing files in a non-empty non-Git directory. When a
+local Git repo is kept for a `direct` project, keep the Git CLI block above, adding
+`[--profile <name>]` when chosen.
+
+When `--dry-run` is passed (for either Git or `--no-git` targets), relay the dry-run JSON
+summary and stderr preview verbatim and STOP without writing `<path>/AGENTS.md` — writing
+it happens only after a non-dry-run exit 0.
+
 Relay its JSON summary and stderr lines verbatim. A refusal (exit 2) stops the flow
 and shows the one-line reason -- no partial `AGENTS.md` write, no invented retry loop.
 
 On success, fill `workflow/templates/AGENTS-template.md` with the answers and write
 `<path>/AGENTS.md`: resolve every `<PLACEHOLDER>`. In a PR preset block, replace
 `<owner>/<repo>` with the repo slug when the remote is known and `<ci-check>` with
-the CI job id; leave them as written when unknown. Keep only the chosen preset and
-verification policy (delete the other four presets and two policies), set the
-`## Threat model` block's `mode:` line to the chosen `--threat-model` value, remove
-every HTML comment. `## Layout`: fresh repo -> "Not yet -- fill after the first
+the CI job id; leave them as written when unknown. For a `direct` project fill
+`<env-or-branch>` with the confirmed authorized non-production environment/branch and
+write `- Profile: `<name>`` (profile name only, never a hardcoded path) when a profile
+was chosen. Keep only the chosen preset and verification policy (delete the unused
+presets and two policies), set the `## Threat model` block's `mode:` line to the chosen
+`--threat-model` value, remove every HTML comment. `## Layout`: fresh repo -> "Not yet -- fill after the first
 implementation phase."; adopted repo -> list the top-level directories the skill can
 see, one line each, no invented purpose.
 
