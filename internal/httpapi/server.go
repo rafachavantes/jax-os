@@ -82,6 +82,7 @@ type Server struct {
 	hubLiveCache          *core.SingleFlightCache[string, hubLiveSources]
 	hubDataCache          *core.SingleFlightCache[string, db.HubEnvelopeData]
 	worktreesCache        *core.SingleFlightCache[string, map[string]host.WorktreeResult]
+	prsCache              *core.SingleFlightCache[string, map[string]integrations.PrResult]
 	inspectionCoordinator *executions.Coordinator
 	diffService           *executions.DiffService
 	hostRunner            host.CmdRunner
@@ -148,6 +149,7 @@ func New(opts Options) *Server {
 		hubLiveCache:          core.NewSingleFlightCache[string, hubLiveSources](2*time.Second, 2),
 		hubDataCache:          core.NewSingleFlightCache[string, db.HubEnvelopeData](2*time.Second, 2),
 		worktreesCache:        core.NewSingleFlightCacheWithClock[string, map[string]host.WorktreeResult](30*time.Second, 8, opts.Now),
+		prsCache:              core.NewSingleFlightCacheWithClock[string, map[string]integrations.PrResult](60*time.Second, 8, opts.Now),
 		inspectionCoordinator: executions.NewCoordinator(),
 		diffService:           executions.NewDiffService(opts.Runner),
 		hostRunner:            opts.Runner,
