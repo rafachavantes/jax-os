@@ -68,7 +68,7 @@ work on a bare branch name.
 The `jaxos` binary is one Go program: `cmd/jaxos/` holds the thin command
 entry points, and the work lives in `internal/httpapi/` (HTTP API routes and
 embedded SPA serving), `internal/setup/` (`jaxos setup`, `jaxos uninstall`),
-`internal/jinit/` (`jaxos init`), `internal/flow/` (dispatch, review, merge,
+`internal/jinit/` (`jaxos init`), `internal/flow/` (dispatch, review, merge, record,
 ledger, worker), `internal/hook/` (harness hook translation), `internal/workflow/`
 (native session and webhook ingress), and `internal/db/` (SQLite state). It
 also responds to the `jaxflow`, `jaxflow-hook` and `jax-init` names. Run

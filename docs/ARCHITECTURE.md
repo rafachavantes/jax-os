@@ -13,7 +13,9 @@ Python runtime dependency in production:
   host/integration collectors, CLI subcommands (`jaxos`, `jaxflow`,
   `jaxflow-hook`, `jax-init`), pure-Go SQLite (`modernc.org/sqlite`) in
   `internal/db/`, and in-process background workers started by
-  `jaxos serve --workers`.
+  `jaxos serve --workers`. `jaxflow` covers both the Git-preset pipeline and the
+  `direct` preset (`jaxflow record`,
+  [`workflow/contracts/direct-workflow-contract.md`](../workflow/contracts/direct-workflow-contract.md)).
 - **Embedded SPA (`src/`, `index.html`):** **Vite 8**, **React 19**,
   **React Router 7**, **`use-intl`**, **Tailwind v4**, and self-hosted **Monaco
   ESM workers**, compiled via `pnpm build:web:embed` and embedded into the Go
@@ -83,7 +85,7 @@ not.
 
 ## Config surfaces
 
-Three files, each with one writer:
+Four surfaces, each with one owner:
 
 - **`$JAXOS_HOME/settings.json`** — general settings (`ownerName`, `locale`,
   `reposRoot`, `vaultPath`, `monitoredUnits`, `integrations.agents`), written by the app when the
@@ -99,3 +101,6 @@ Three files, each with one writer:
   model and profile each agent CLI runs with), published only via
   `/settings` → Agents. Its schema is defined in
   [`workflow/contracts/agent-settings-contract.md`](../workflow/contracts/agent-settings-contract.md).
+- **`$JAXOS_HOME/profiles/<name>.md`** — optional owner-authored local project
+  profiles referenced by `Preset: direct` projects, validated for name token,
+  regular-file type, and symlink containment at load time.

@@ -58,6 +58,8 @@ Jax OS turns a dedicated Linux devbox into a **governed 24/7 engineering cockpit
 2. **Build in isolation:** `jaxflow build` reserves its own git worktree, hands the plan to an OpenCode builder profile (Default or Fallback), and verifies the result itself with your `--verify` and `--build` commands.
 3. **Approve from anywhere:** Review status, pending questions, and ready-to-ship branches from your desktop or phone. Approve a merge with one explicit confirmation; every decision is audited locally.
 
+Projects whose work lives in an external platform, or that execute directly without a Git builder pipeline, can use the `direct` deploy preset instead: `jax-init --preset direct [--no-git] [--profile <name>]` bootstraps the project, reusable local project profiles live in `$JAXOS_HOME/profiles/` (defaulting to `~/.jax-os/profiles/`), execution follows [`direct-workflow-contract.md`](workflow/contracts/direct-workflow-contract.md), and progress is tracked honestly with `jaxflow record`. Publishing or deploying to Production/Live still requires explicit owner approval.
+
 ---
 
 ## Inside the cockpit
