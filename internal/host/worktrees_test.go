@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -153,10 +154,13 @@ func TestCollectWorktreesSkipsConfirmedNonGitDirectProject(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(reposRoot, "parent-git", ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	var callMu sync.Mutex
 	calls := map[string]int{}
 	runner := &fakeRunner{respond: func(cmd Command) (CommandResult, error) {
 		path := cmd.Args[1]
+		callMu.Lock()
 		calls[path]++
+		callMu.Unlock()
 		if strings.Contains(path, "direct-corrupt") {
 			return CommandResult{}, errors.New("fatal: not a git repository")
 		}
