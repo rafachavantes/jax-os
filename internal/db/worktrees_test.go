@@ -1,6 +1,8 @@
 package db
 
 import (
+	"database/sql"
+	"strings"
 	"testing"
 )
 
@@ -78,5 +80,56 @@ func TestQueryBuildRunSessions(t *testing.T) {
 	}
 	if len(got) != 1 || got["run-1"] == nil || *got["run-1"] != "ses-latest" {
 		t.Fatalf("sessions = %v", got)
+	}
+}
+
+func explainQueryPlan(t *testing.T, h *DbHandle, query string, args ...any) []string {
+	t.Helper()
+	var lines []string
+	err := h.Reader().query(testCtx(), func(conn *sql.Conn) error {
+		rows, err := conn.QueryContext(testCtx(), "EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				return err
+			}
+			lines = append(lines, detail)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+func TestWorktreeQueriesUsePartialExecutionIndex(t *testing.T) {
+	h := openMemory(t)
+
+	ledgerPlan := strings.Join(explainQueryPlan(t, h, worktreeLedgerQuery, "demo"), "\n")
+	if !strings.Contains(ledgerPlan, "SEARCH s USING INDEX workflow_events_executions") {
+		t.Fatalf("worktreeLedgerQuery s must use workflow_events_executions:\n%s", ledgerPlan)
+	}
+	if !strings.Contains(ledgerPlan, "SEARCH f USING INDEX workflow_events_executions") {
+		t.Fatalf("worktreeLedgerQuery f must use workflow_events_executions:\n%s", ledgerPlan)
+	}
+	if strings.Contains(ledgerPlan, "SCAN workflow_events") {
+		t.Fatalf("worktreeLedgerQuery must not scan workflow_events:\n%s", ledgerPlan)
+	}
+
+	sessionsPlan := strings.Join(explainQueryPlan(t, h, buildRunSessionsQuery, "demo"), "\n")
+	if !strings.Contains(sessionsPlan, "USING INDEX workflow_events_executions") {
+		t.Fatalf("buildRunSessionsQuery must use workflow_events_executions:\n%s", sessionsPlan)
+	}
+	if strings.Contains(sessionsPlan, "SCAN workflow_events") {
+		t.Fatalf("buildRunSessionsQuery must not scan workflow_events:\n%s", sessionsPlan)
+	}
+	if strings.Contains(sessionsPlan, "TEMP B-TREE") {
+		t.Fatalf("buildRunSessionsQuery must not use TEMP B-TREE:\n%s", sessionsPlan)
 	}
 }

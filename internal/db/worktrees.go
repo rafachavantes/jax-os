@@ -19,9 +19,18 @@ type WorktreeLedgerRow struct {
 const worktreeLedgerQuery = `SELECT s.id AS id, s.run_id AS runId, s.payload AS startedPayload, s.ts AS startedAt,
        f.payload AS finishedPayload, f.ts AS finishedAt
   FROM workflow_events s
-  LEFT JOIN workflow_events f ON f.run_id = s.run_id AND f.type = 'run-finished'
-  WHERE s.project = ? AND s.type = 'run-started' AND s.role = 'builder'
-  ORDER BY s.id`
+  LEFT JOIN workflow_events f
+    ON f.project = s.project
+   AND f.run_id = s.run_id
+   AND f.run_id IS NOT NULL
+   AND f.type = 'run-finished'
+   AND f.type IN ('run-started', 'run-finished')
+ WHERE s.project = ?
+   AND s.run_id IS NOT NULL
+   AND s.type = 'run-started'
+   AND s.type IN ('run-started', 'run-finished')
+   AND s.role = 'builder'
+ ORDER BY s.id`
 
 // QueryWorktreeLedgerRows returns every builder run-started row for a project,
 // with its finished event when present.
@@ -60,7 +69,12 @@ func QueryWorktreeLedgerRows(ctx context.Context, reader *DbReader, project stri
 
 const buildRunSessionsQuery = `SELECT s.run_id AS runId, s.harness_session AS session FROM workflow_events s
   WHERE s.id IN (SELECT MAX(id) FROM workflow_events
-      WHERE project = ? AND type = 'run-started' AND emitter != 'jaxos' AND run_id IS NOT NULL GROUP BY run_id)
+      WHERE project = ?
+        AND type = 'run-started'
+        AND type IN ('run-started', 'run-finished')
+        AND emitter != 'jaxos'
+        AND run_id IS NOT NULL
+      GROUP BY run_id)
     AND s.role = 'builder'`
 
 // QueryBuildRunSessions maps each builder run_id to its latest recorded
