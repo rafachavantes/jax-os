@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/rafachavantes/jax-os/internal/configedit"
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 // StatusManifest is the subset of a run manifest that owns the project card.
@@ -109,7 +110,14 @@ func UpdateStatusMD(e *Env, m StatusManifest) {
 		}
 		updates["branch"] = branch
 	default:
-		updates["branch"] = currentBranch(e, owner)
+		branch := currentBranch(e, owner)
+		isDirect := false
+		if text, found, readErr := readSafeAgentsPolicy(e, owner); readErr == nil && found {
+			isDirect = core.IsActiveDirectPreset(text)
+		}
+		if !isDirect || branch != "" {
+			updates["branch"] = branch
+		}
 	}
 	updates["updated"] = ISO8601(e.now())
 
@@ -362,6 +370,9 @@ func replaceNowSection(body, paragraph, eol string) string {
 	sectionStart := loc[1]
 	rest := body[sectionStart:]
 	replacement := paragraph + eol
+	if strings.HasPrefix(rest, "## ") || strings.HasPrefix(rest, "##\t") {
+		return body[:sectionStart] + replacement + eol + rest
+	}
 	if next := statusNextSectionRe.FindStringIndex(rest); next != nil {
 		return body[:sectionStart] + replacement + body[sectionStart+next[0]:]
 	}

@@ -185,7 +185,7 @@ func RunMerge(e *Env, args MergeArgs) (int, error) {
 	if err != nil {
 		return 0, Refuse("not-a-git-toplevel")
 	}
-	repo, err := requireToplevel(e, cwd, true)
+	repo, err := requireGitRepoAndPreset(e, cwd, true)
 	if err != nil {
 		return 0, err
 	}

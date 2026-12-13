@@ -52,6 +52,7 @@ type PreflightOptions struct {
 	AllowTrackedDirty bool
 	RequireFeatBranch bool
 	SkipHandoff       bool
+	SkipGit           bool
 	DBPath            string
 }
 
@@ -99,43 +100,45 @@ func Preflight(e *Env, args PreflightArgs, opts PreflightOptions) error {
 		return Refuse("role-not-allowed")
 	}
 
-	top := e.run([]string{"git", "rev-parse", "--show-toplevel"}, repo)
-	if top.Code != 0 || ResolveLoose(strings.TrimSpace(top.Stdout)) != repo {
-		return Refuse("repo-not-git-toplevel")
-	}
-	status := e.run([]string{"git", "status", "--porcelain", "--untracked-files=all"}, repo)
-	if status.Code != 0 {
-		return Refuse("dirty-tree")
-	}
-	dirtyLines := nonEmptyLines(status.Stdout)
-	if opts.AllowTrackedDirty {
-		// Validated resume: tracked and untracked changes match the checkpoint fingerprint.
-	} else if opts.AllowUntracked {
-		for _, line := range dirtyLines {
-			if !strings.HasPrefix(line, "??") {
-				return Refuse("dirty-tracked-tree")
+	if !opts.SkipGit {
+		top := e.run([]string{"git", "rev-parse", "--show-toplevel"}, repo)
+		if top.Code != 0 || ResolveLoose(strings.TrimSpace(top.Stdout)) != repo {
+			return Refuse("repo-not-git-toplevel")
+		}
+		status := e.run([]string{"git", "status", "--porcelain", "--untracked-files=all"}, repo)
+		if status.Code != 0 {
+			return Refuse("dirty-tree")
+		}
+		dirtyLines := nonEmptyLines(status.Stdout)
+		if opts.AllowTrackedDirty {
+			// Validated resume: tracked and untracked changes match the checkpoint fingerprint.
+		} else if opts.AllowUntracked {
+			for _, line := range dirtyLines {
+				if !strings.HasPrefix(line, "??") {
+					return Refuse("dirty-tracked-tree")
+				}
+			}
+		} else if len(dirtyLines) > 0 {
+			return Refuse("dirty-tree")
+		}
+		branch := strings.TrimSpace(e.run([]string{"git", "branch", "--show-current"}, repo).Stdout)
+		if branch == "" {
+			return Refuse("detached-head")
+		}
+		mainBranch := DefaultBranch(e, repo)
+		if args.Role == "builder" {
+			if branch == mainBranch || branch == "main" || branch == "master" {
+				return Refuse("builder-on-default-branch")
+			}
+			if opts.RequireFeatBranch && branch != "feat/"+args.Phase {
+				return Refuse("builder-branch-must-be-feat-phase")
 			}
 		}
-	} else if len(dirtyLines) > 0 {
-		return Refuse("dirty-tree")
-	}
-	branch := strings.TrimSpace(e.run([]string{"git", "branch", "--show-current"}, repo).Stdout)
-	if branch == "" {
-		return Refuse("detached-head")
-	}
-	mainBranch := DefaultBranch(e, repo)
-	if args.Role == "builder" {
-		if branch == mainBranch || branch == "main" || branch == "master" {
-			return Refuse("builder-on-default-branch")
-		}
-		if opts.RequireFeatBranch && branch != "feat/"+args.Phase {
-			return Refuse("builder-branch-must-be-feat-phase")
-		}
-	}
 
-	ignore := e.run([]string{"git", "check-ignore", "-q", ".local/probe"}, repo)
-	if ignore.Code != 0 {
-		e.printErr("warning: .local/ is not gitignored\n")
+		ignore := e.run([]string{"git", "check-ignore", "-q", ".local/probe"}, repo)
+		if ignore.Code != 0 {
+			e.printErr("warning: .local/ is not gitignored\n")
+		}
 	}
 
 	if args.Callback != "" {

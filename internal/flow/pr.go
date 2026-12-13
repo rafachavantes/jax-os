@@ -194,7 +194,7 @@ func RunPROpen(e *Env, args PROpenArgs) (map[string]any, error) {
 	if err != nil {
 		return nil, Refuse("not-a-git-toplevel")
 	}
-	repo, err := requireToplevel(e, cwd, true)
+	repo, err := requireGitRepoAndPreset(e, cwd, true)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +249,7 @@ func RunRelease(e *Env, args ReleaseArgs) (map[string]any, error) {
 	if err != nil {
 		return nil, Refuse("not-a-git-toplevel")
 	}
-	repo, err := requireToplevel(e, cwd, true)
+	repo, err := requireGitRepoAndPreset(e, cwd, true)
 	if err != nil {
 		return nil, err
 	}
