@@ -246,7 +246,6 @@ func TestRecordOutcomeDefaults(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, _, _ := testEnv(t)
 			setupRecordProject(t, e)
-			tc.args.Stage = tc.args.Stage
 			reportPath, err := RunRecord(e, tc.args)
 			if err != nil {
 				t.Fatal(err)
