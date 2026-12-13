@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 // WorktreeEntry is one `git worktree list --porcelain` record.
@@ -181,8 +183,9 @@ func CollectWorktrees(
 	now time.Time,
 ) (map[string]WorktreeResult, error) {
 	type probe struct {
-		entries []WorktreeEntry
-		err     error
+		entries          []WorktreeEntry
+		skipNonGitDirect bool
+		err              error
 	}
 	probes := make([]probe, len(projects))
 	sem := make(chan struct{}, 8)
@@ -198,6 +201,10 @@ func CollectWorktrees(
 				rel = project.Path
 			}
 			abs := filepath.Join(reposRoot, rel)
+			if core.IsNonGitDirectProject(abs, reposRoot) {
+				probes[i] = probe{skipNonGitDirect: true}
+				return
+			}
 			result, err := runner.Run(ctx, Command{
 				Name: "git", Args: []string{"-C", abs, "worktree", "list", "--porcelain"},
 				Timeout: 5 * time.Second, MaxBytes: 1 << 20,
@@ -213,6 +220,12 @@ func CollectWorktrees(
 
 	out := make(map[string]WorktreeResult, len(projects))
 	for i, project := range projects {
+		if probes[i].skipNonGitDirect {
+			zero := 0
+			empty := make([]RetainedWorktreeSession, 0)
+			out[project.Dir] = WorktreeResult{OK: true, Count: &zero, OldestAgeDays: &zero, Sessions: &empty}
+			continue
+		}
 		if probes[i].err != nil {
 			out[project.Dir] = WorktreeResult{OK: false, Error: probes[i].err.Error()}
 			continue

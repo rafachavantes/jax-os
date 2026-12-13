@@ -93,7 +93,10 @@ func resolveViewerLogin(ctx context.Context, runner host.CmdRunner) (string, err
 	return login, nil
 }
 
-func fetchProjectPrs(ctx context.Context, runner host.CmdRunner, repoPath string, scope PrScope, resolveViewer func() (string, error)) PrResult {
+func fetchProjectPrs(ctx context.Context, runner host.CmdRunner, repoPath, allowlistRoot string, scope PrScope, resolveViewer func() (string, error)) PrResult {
+	if core.IsNonGitDirectProject(repoPath, allowlistRoot) {
+		return prOK(nil, false)
+	}
 	result, err := runner.Run(ctx, host.Command{
 		Name: "git", Args: []string{"-C", repoPath, "remote", "get-url", "origin"},
 		Timeout: 5 * time.Second, MaxBytes: 1024 * 1024,
@@ -164,7 +167,7 @@ func GetPrsForProjects(ctx context.Context, runner host.CmdRunner, reposRoot str
 			if rel == "" {
 				rel = p.Dir
 			}
-			res := fetchProjectPrs(ctx, runner, filepath.Join(reposRoot, rel), scope, resolveViewer)
+			res := fetchProjectPrs(ctx, runner, filepath.Join(reposRoot, rel), reposRoot, scope, resolveViewer)
 			mu.Lock()
 			out[p.Dir] = res
 			mu.Unlock()
