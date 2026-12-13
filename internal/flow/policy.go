@@ -107,16 +107,21 @@ func presetBlockDetails(e *Env, repo string) (presetDetails, error) {
 		return presetDetails{}, nil
 	}
 	matches := presetLineRe.FindAllStringSubmatchIndex(body, -1)
-	maskedLines := core.MaskedPolicyLines(body)
-	maskedAt := make(map[int]core.MaskedLine, len(maskedLines))
-	for _, ml := range maskedLines {
-		maskedAt[ml.Offset] = ml
-	}
+	var maskedAt map[int]core.MaskedLine
 	active := matches[:0]
 	for _, m := range matches {
-		ml, ok := maskedAt[m[0]]
-		if !ok || !ml.Active || !presetLineRe.MatchString(ml.Line) {
-			continue
+		if body[m[2]:m[3]] == directPreset {
+			if maskedAt == nil {
+				maskedLines := core.MaskedPolicyLines(body)
+				maskedAt = make(map[int]core.MaskedLine, len(maskedLines))
+				for _, ml := range maskedLines {
+					maskedAt[ml.Offset] = ml
+				}
+			}
+			ml, ok := maskedAt[m[0]]
+			if !ok || !ml.Active || !presetLineRe.MatchString(ml.Line) {
+				continue
+			}
 		}
 		active = append(active, m)
 	}

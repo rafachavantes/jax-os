@@ -249,6 +249,47 @@ func TestDirectPresetFencedExampleStillResolvesGitDelivery(t *testing.T) {
 	}
 }
 
+func TestLegacyGitPresetInFencedOrCommentedBlockStillMatches(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy string
+		want   string
+		target string
+	}{
+		{
+			name:   "fenced legacy git preset",
+			policy: "## Deploy policy\n\n```markdown\n**Preset: `single-branch`**\n- Delivery target: `main`\n```\n",
+			want:   "single-branch",
+			target: "main",
+		},
+		{
+			name:   "commented legacy git preset",
+			policy: "## Deploy policy\n\n<!--\n**Preset: `dual-branch-pr`**\n- Delivery target: `develop`\n-->\n",
+			want:   "dual-branch-pr",
+			target: "develop",
+		},
+		{
+			name: "fenced direct example alongside valid git preset",
+			policy: "## Deploy policy\n\n**Preset: `single-branch-pr`**\n- Delivery target: `main`\n\n" +
+				"```markdown\n**Preset: `direct`**\n```\n",
+			want:   "single-branch-pr",
+			target: "main",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, _ := testEnv(t)
+			repo := filepath.Join(e.AllowlistRoot, strings.ReplaceAll(tc.name, " ", "-"))
+			newFlowGitRepo(t, repo)
+			writeFlowAgents(t, repo, tc.policy)
+			target, noPreset, preset, err := resolveDeliveryTarget(e, repo)
+			if err != nil || noPreset || preset != tc.want || target != tc.target {
+				t.Fatalf("got (%q, %v, %q, %v), want (%q, false, %q, nil)", target, noPreset, preset, err, tc.target, tc.want)
+			}
+		})
+	}
+}
+
 func TestDirectPresetEntrypointRefusals(t *testing.T) {
 	type entrypoint struct {
 		name string
