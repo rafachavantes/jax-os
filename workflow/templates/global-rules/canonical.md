@@ -14,7 +14,8 @@ post-build verification finding, or a LOW/MEDIUM review finding) that stays with
 same thresholds. TDD is the default. Read the repo's AGENTS.md for the
 project-specific way to run this (deploy preset, verification policy).
 
-Projects declaring `**Preset: `direct`**` in `AGENTS.md` follow
+Projects declaring `**Preset: `direct`**` as the sole active preset under
+`## Deploy policy` in `AGENTS.md` follow
 `workflow/contracts/direct-workflow-contract.md` (and any local profile named by
 `- Profile: `<name>``, resolved from `$JAXOS_HOME/profiles/<name>.md`, defaulting to
 `~/.jax-os`) instead of the Git/builder/cold-review pipeline. They execute changes

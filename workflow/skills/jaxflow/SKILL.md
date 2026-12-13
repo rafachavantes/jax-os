@@ -65,10 +65,12 @@ caller identity and writes `.local/reports/` plus the project's `.jax-os/status.
   and directly by `jaxflow record` (for `Preset: direct` projects) — always in the
   CONTROL repo — a run dispatched from inside a linked worktree updates the control repo's
   card, never the worktree's (`build`, `review`, `merge` and `record` all share this).
-  Best-effort: a repo with no such file, or one whose frontmatter does not parse, is
-  skipped with a note, and a newer run's write is never overwritten by an older one.
-  Never hand-edit it, and never instruct a builder to touch one — the wrapper is the
-  only writer.
+  Run-driven updates (`build`, `review`, `merge`, `pr open`) are best-effort: a repo with
+  no such file, or one whose frontmatter does not parse, is skipped with a note, and a
+  newer run's write is never overwritten by an older one. `jaxflow record` is NOT
+  best-effort: it fails explicitly (`status-missing` or `status-invalid`) on a missing or
+  unparseable status file. Never hand-edit it, and never instruct a builder to touch one —
+  the wrapper is the only writer.
 - **Runtime capability coverage** (which signals each runtime actually delivers — run
   started/finished, turn-stopped, questions, callbacks, last-tool-used, subagent
   start/stop) is a committed reference table, not a guess:
