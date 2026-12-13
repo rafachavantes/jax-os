@@ -311,7 +311,7 @@ func (s *Server) Handler() http.Handler {
 	if s.opts.WebFS != nil {
 		rootMux.Handle("/", newSPAHandler(s.opts.WebFS))
 	}
-	return pathHygieneMiddleware(rootMux)
+	return pathHygieneMiddleware(gzipMiddleware(rootMux))
 }
 
 // webhookEnabled is fail-closed and must be read before taking the DbWriter
