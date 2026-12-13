@@ -105,15 +105,20 @@ func normalizeRecordArgs(args RecordArgs) (RecordArgs, error) {
 	if !recordStages[args.Stage] {
 		return out, Refuse("record-invalid-stage")
 	}
+	if !utf8.ValidString(args.Summary) || hasControlChars(args.Summary) {
+		return out, Refuse("record-invalid-summary")
+	}
 	summary := strings.TrimSpace(args.Summary)
-	if summary == "" || !utf8.ValidString(summary) || hasControlChars(summary) ||
-		len([]rune(summary)) > 300 || strings.HasPrefix(summary, "#") {
+	if summary == "" || len([]rune(summary)) > 300 || strings.HasPrefix(summary, "#") {
 		return out, Refuse("record-invalid-summary")
 	}
 	out.Summary = summary
 	if args.BranchSet {
+		if !utf8.ValidString(args.Branch) || hasControlChars(args.Branch) {
+			return out, Refuse("record-invalid-branch")
+		}
 		branch := strings.TrimSpace(args.Branch)
-		if branch == "" || !utf8.ValidString(branch) || hasControlChars(branch) || len([]rune(branch)) > 128 {
+		if branch == "" || len([]rune(branch)) > 128 {
 			return out, Refuse("record-invalid-branch")
 		}
 		out.Branch = branch
@@ -142,12 +147,15 @@ func normalizeRecordArgs(args RecordArgs) (RecordArgs, error) {
 		return out, Refuse("record-invalid-outcome")
 	}
 	out.Outcome = outcome
+	total := 0
 	normalizeList := func(items []string, invalidCode string) ([]string, error) {
 		norm := make([]string, 0, len(items))
-		total := 0
 		for _, item := range items {
+			if !utf8.ValidString(item) || hasControlChars(item) {
+				return nil, Refuse(invalidCode)
+			}
 			value := strings.TrimSpace(item)
-			if value == "" || !utf8.ValidString(value) || hasControlChars(value) {
+			if value == "" {
 				return nil, Refuse(invalidCode)
 			}
 			length := len([]rune(value))

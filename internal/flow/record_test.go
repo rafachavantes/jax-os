@@ -304,6 +304,16 @@ func TestRecordFlagRefusals(t *testing.T) {
 	for i := range tooLongEvidence {
 		tooLongEvidence[i] = strings.Repeat("e", 4000)
 	}
+	combinedEvidence := []string{
+		strings.Repeat("e", 3500),
+		strings.Repeat("e", 3500),
+		strings.Repeat("e", 3000),
+	}
+	combinedPending := []string{
+		strings.Repeat("p", 3500),
+		strings.Repeat("p", 3500),
+		strings.Repeat("p", 3000),
+	}
 	cases := []struct {
 		name string
 		args RecordArgs
@@ -314,19 +324,28 @@ func TestRecordFlagRefusals(t *testing.T) {
 		{"missing summary", RecordArgs{Stage: "build"}, "record-invalid-summary"},
 		{"blank summary", RecordArgs{Stage: "build", Summary: "   "}, "record-invalid-summary"},
 		{"newline summary", RecordArgs{Stage: "build", Summary: "a\nb"}, "record-invalid-summary"},
+		{"trailing newline summary", RecordArgs{Stage: "build", Summary: "ok\n"}, "record-invalid-summary"},
+		{"leading tab summary", RecordArgs{Stage: "build", Summary: "\tok"}, "record-invalid-summary"},
 		{"long summary", RecordArgs{Stage: "build", Summary: strings.Repeat("x", 301)}, "record-invalid-summary"},
 		{"heading summary", RecordArgs{Stage: "build", Summary: "  ## Heading"}, "record-invalid-summary"},
 		{"blank branch", RecordArgs{Stage: "build", Summary: "x", Branch: " ", BranchSet: true}, "record-invalid-branch"},
 		{"newline branch", RecordArgs{Stage: "build", Summary: "x", Branch: "a\nb", BranchSet: true}, "record-invalid-branch"},
+		{"trailing newline branch", RecordArgs{Stage: "build", Summary: "x", Branch: "dev\n", BranchSet: true}, "record-invalid-branch"},
+		{"leading tab branch", RecordArgs{Stage: "build", Summary: "x", Branch: "\tdev", BranchSet: true}, "record-invalid-branch"},
 		{"long branch", RecordArgs{Stage: "build", Summary: "x", Branch: strings.Repeat("b", 129), BranchSet: true}, "record-invalid-branch"},
 		{"bad gate", RecordArgs{Stage: "build", Summary: "x", Gate: "review", GateSet: true}, "record-invalid-gate"},
 		{"bad outcome", RecordArgs{Stage: "build", Summary: "x", Outcome: "weird", OutcomeSet: true}, "record-invalid-outcome"},
 		{"done with gate", RecordArgs{Stage: "build", Summary: "x", Outcome: "done", OutcomeSet: true, Gate: "awaiting-approval", GateSet: true}, "record-invalid-outcome"},
 		{"blank evidence", RecordArgs{Stage: "build", Summary: "x", Evidence: []string{" "}}, "record-invalid-evidence"},
 		{"newline evidence", RecordArgs{Stage: "build", Summary: "x", Evidence: []string{"a\nb"}}, "record-invalid-evidence"},
+		{"trailing newline evidence", RecordArgs{Stage: "build", Summary: "x", Evidence: []string{"ok\n"}}, "record-invalid-evidence"},
+		{"leading tab evidence", RecordArgs{Stage: "build", Summary: "x", Evidence: []string{"\tok"}}, "record-invalid-evidence"},
 		{"blank pending", RecordArgs{Stage: "build", Summary: "x", Pending: []string{""}}, "record-invalid-pending"},
+		{"trailing newline pending", RecordArgs{Stage: "build", Summary: "x", Pending: []string{"ok\n"}}, "record-invalid-pending"},
+		{"leading tab pending", RecordArgs{Stage: "build", Summary: "x", Pending: []string{"\tok"}}, "record-invalid-pending"},
 		{"long evidence", RecordArgs{Stage: "build", Summary: "x", Evidence: []string{strings.Repeat("e", 4001)}}, "record-field-too-long"},
 		{"total too long", RecordArgs{Stage: "build", Summary: "x", Evidence: tooLongEvidence}, "record-field-too-long"},
+		{"combined evidence and pending too long", RecordArgs{Stage: "build", Summary: "x", Evidence: combinedEvidence, Pending: combinedPending}, "record-field-too-long"},
 		{"no-report evidence", RecordArgs{Stage: "build", Summary: "x", NoReport: true, Evidence: []string{"a"}}, "record-no-report-conflict"},
 		{"no-report pending", RecordArgs{Stage: "build", Summary: "x", NoReport: true, Pending: []string{"a"}}, "record-no-report-conflict"},
 		{"no-report outcome", RecordArgs{Stage: "build", Summary: "x", NoReport: true, Outcome: "done", OutcomeSet: true}, "record-no-report-conflict"},
