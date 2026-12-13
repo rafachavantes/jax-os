@@ -1668,5 +1668,10 @@
       "repo-attributes-unsupported": "Este repositório define regras ativas em .git/info/attributes não suportadas pelo visualizador somente leitura.",
       "unknown": "O diff não está disponível para este alvo."
     }
+  },
+  "routeError": {
+    "title": "Não foi possível carregar esta página",
+    "body": "O aplicativo pode ter sido atualizado enquanto esta aba estava aberta. Recarregue para carregar a versão mais recente.",
+    "reload": "Recarregar"
   }
 }

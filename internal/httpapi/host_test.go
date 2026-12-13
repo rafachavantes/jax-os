@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -301,5 +303,112 @@ func TestHostRoutesErrorContracts(t *testing.T) {
 	body := decodeBody(t, env.do(t, "GET", "/api/mission/projects", "", nil))
 	if body["ok"] != false || body["error"] == nil {
 		t.Fatalf("projects = %v", body)
+	}
+}
+
+func TestMissionWorktreesCache(t *testing.T) {
+	var runs atomic.Int32
+	var mu sync.Mutex
+	var cancelNext func()
+	runner := &hostFakeRunner{respond: func(cmd host.Command) (host.CommandResult, error) {
+		runs.Add(1)
+		mu.Lock()
+		fn := cancelNext
+		cancelNext = nil
+		mu.Unlock()
+		if fn != nil {
+			fn()
+			return host.CommandResult{}, context.Canceled
+		}
+		return host.CommandResult{Stdout: "worktree /repos/demo\nbranch refs/heads/main\n"}, nil
+	}}
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+	})
+	rootA := filepath.Join(env.userHome, "reposA")
+	rootB := filepath.Join(env.userHome, "reposB")
+	writeProjectStatus(t, rootA, "alpha")
+	writeProjectStatus(t, rootB, "beta")
+	writeSettingsFile(t, env.jaxosHome, `{"reposRoot":"`+rootA+`"}`)
+
+	// 1. Cold call populates cache.
+	body := decodeBody(t, env.do(t, "GET", "/api/mission/worktrees", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("cold = %v", body)
+	}
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("cold runs = %d, want 1", got)
+	}
+
+	// 2. Repeat within 30s hits cache.
+	env.now = env.now.Add(29 * time.Second)
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/worktrees", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("warm = %v", body)
+	}
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("warm runs = %d, want 1", got)
+	}
+
+	// 3. Past 30s TTL expires and recomputes.
+	env.now = env.now.Add(2 * time.Second)
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/worktrees", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("expired = %v", body)
+	}
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("expired runs = %d, want 2", got)
+	}
+
+	// 4. Changing reposRoot misses immediately (separate cache key).
+	writeSettingsFile(t, env.jaxosHome, `{"reposRoot":"`+rootB+`"}`)
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/worktrees", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("rootB = %v", body)
+	}
+	if _, hasBeta := body["data"].(map[string]any)["beta"]; !hasBeta {
+		t.Fatalf("rootB data = %v", body)
+	}
+	if got := runs.Load(); got != 3 {
+		t.Fatalf("rootB runs = %d, want 3", got)
+	}
+
+	// 5. Adding a project under unchanged reposRoot misses once projectsCache refreshes.
+	writeProjectStatus(t, rootB, "gamma")
+	env.srv.projectsCache.Clear()
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/worktrees", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("rootB+gamma = %v", body)
+	}
+	data := body["data"].(map[string]any)
+	if _, hasGamma := data["gamma"]; !hasGamma {
+		t.Fatalf("missing gamma after project-set change: %v", data)
+	}
+	if got := runs.Load(); got != 5 {
+		t.Fatalf("rootB+gamma runs = %d, want 5 (2 projects)", got)
+	}
+
+	// 6. Cancelled compute inside GetOrCompute is never cached.
+	env.now = env.now.Add(31 * time.Second)
+	reqCtx, cancel := context.WithCancel(context.Background())
+	mu.Lock()
+	cancelNext = cancel
+	mu.Unlock()
+	req := request("GET", "/api/mission/worktrees", "").WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+	env.srv.Handler().ServeHTTP(rec, req)
+	cancelledBody := decodeBody(t, rec)
+	if cancelledBody["ok"] != false {
+		t.Fatalf("cancelled response = %v, want ok:false", cancelledBody)
+	}
+	runsAfterCancel := runs.Load()
+
+	// Immediate retry with live context must recompute (not hit cache) and succeed.
+	retryBody := decodeBody(t, env.do(t, "GET", "/api/mission/worktrees", "", nil))
+	if retryBody["ok"] != true {
+		t.Fatalf("retry after cancel = %v", retryBody)
+	}
+	if runs.Load() <= runsAfterCancel {
+		t.Fatalf("cancelled computation was cached: runs stayed at %d", runsAfterCancel)
 	}
 }

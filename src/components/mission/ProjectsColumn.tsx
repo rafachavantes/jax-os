@@ -233,19 +233,13 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     }
   }
 
-  // `projects` is the one source that gates whether `model.cards` means anything at all (Task 7's
-  // buildModel falls back to an empty scan when `projects` hasn't resolved) — `hub`/`prs` failing
-  // or still loading never blanks this column, only individual card fields (Finding 5's principle,
-  // applied here too).
-  // Post-merge cold review, Finding 4 (MEDIUM): a failed BACKBONE source that ISN'T `projects`
-  // (e.g. `hub` down while `projects` is still in flight, `pending` now names it — Task 7) used
-  // to match neither branch below and fall through to `model.cards.length === 0`, which reads as
-  // a genuine "no projects" empty state. `projects` unresolved — pending in either the `loading`
-  // or the `failed` readiness — keeps the skeleton up regardless of which other source failed;
-  // the empty state is reachable only once `projects` itself has actually resolved ok.
+  // Both `projects` and `hub` must settle before showing cards or empty/disclosure state:
+  // `projects` defines the card list, and `hub` supplies visibility preferences (pin/hide) and live
+  // session state. Once `hub` fails (no longer pending), the column exits the skeleton so cards
+  // still render with degraded status; `prs` never gates this column.
   const projectsUnresolved =
-    (readiness.kind === "loading" && readiness.pending.includes("projects")) ||
-    (readiness.kind === "failed" && readiness.pending.includes("projects"));
+    (readiness.kind === "loading" || readiness.kind === "failed") &&
+    (readiness.pending.includes("projects") || readiness.pending.includes("hub"));
 
   // Phase 3 §10: non-visible cards never render in the main grid — each gets a per-project
   // management row below instead. Declared here (not in the else branch that builds `body`)
@@ -347,13 +341,13 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
         ) : null}
       >
         <span className="break-all font-mono text-[11px] text-muted">{reposRoot}</span>
-        {(() => {
+        {!projectsUnresolved ? (() => {
           const summary = hiddenAutoHiddenSummary(hiddenCards.length, autoHiddenCards.length, t as (key: string, values?: Record<string, unknown>) => string);
           if (!summary.hidden && !summary.autoHidden) return null;
           return (
             <ProjectVisibilityDisclosure autoHiddenText={summary.autoHidden} hiddenText={summary.hidden} autoHiddenCards={autoHiddenCards} hiddenCards={hiddenCards} />
           );
-        })()}
+        })() : null}
         {model.uncardedProjectNames.length > 0 ? (
           <>
             <details className="group text-[11px] text-muted">

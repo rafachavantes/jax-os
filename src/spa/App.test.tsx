@@ -44,9 +44,13 @@ vi.mock("@/lib/settingsQuery", async (importOriginal) => {
   return { ...actual, useGeneralSettings: () => ({ data: harness.settings }) };
 });
 
-vi.mock("@/lib/useMission", () => ({
-  useMission: () => ({ data: undefined }),
-}));
+vi.mock("@/lib/useMission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/useMission")>();
+  return {
+    ...actual,
+    useMission: () => ({ data: undefined }),
+  };
+});
 
 vi.mock("@/lib/useTokensApi", () => ({
   useTokensApi: () => ({ data: undefined }),
@@ -65,12 +69,43 @@ import { AppContent, settingsLocaleFor } from "./App";
 
 let dom: MountedHarness | null = null;
 
-function mountApp(
+const ROUTE_TESTID: Record<string, string> = {
+  "/": "route-home",
+  "/kanban": "route-kanban",
+  "/tmux": "route-tmux",
+  "/executions": "route-executions",
+  "/executions/diff": "route-executions-diff",
+  "/files": "route-files",
+  "/tokens": "route-tokens",
+  "/health": "route-health",
+  "/audit": "route-audit",
+  "/settings": "route-settings",
+};
+
+async function waitForRoute(ready: () => boolean): Promise<void> {
+  await vi.waitFor(() => {
+    expect(ready()).toBe(true);
+  });
+}
+
+async function mountApp(
   path: string,
-  options: { storage?: Record<string, string>; cookie?: string } = {},
-): MountedHarness {
+  options: { storage?: Record<string, string>; cookie?: string; onRouteErrorReload?: () => void } = {},
+): Promise<MountedHarness> {
   dom = installTestDom({ storage: options.storage, cookie: options.cookie });
-  dom.mount(createElement(MemoryRouter, { initialEntries: [path] }, createElement(AppContent)));
+  await dom.mountAsync(
+    createElement(
+      MemoryRouter,
+      { initialEntries: [path] },
+      createElement(AppContent, { onRouteErrorReload: options.onRouteErrorReload }),
+    ),
+  );
+  const expectedTestId = ROUTE_TESTID[path];
+  if (expectedTestId) {
+    await waitForRoute(
+      () => dom!.findByTestId(expectedTestId) !== null || dom!.findByTestId("route-error-fallback") !== null,
+    );
+  }
   return dom;
 }
 
@@ -89,38 +124,38 @@ afterEach(() => {
 });
 
 describe("AppContent first render", () => {
-  it("initializes ThemeToggle and Sidebar from persisted localStorage", () => {
-    const env = mountApp("/kanban", {
+  it("initializes ThemeToggle and Sidebar from persisted localStorage", async () => {
+    const env = await mountApp("/kanban", {
       storage: { "jax-os.theme": "light", "jax-os.sidebar": "collapsed" },
     });
     expect(hasSvgClass(env, "lucide-moon")).toBe(true);
     expect(env.container.textContent).not.toContain(en.shell.tagline);
   });
 
-  it("falls back to the cookies when localStorage is empty, and migrates them", () => {
-    const env = mountApp("/kanban", { cookie: "theme=light; sidebar=collapsed" });
+  it("falls back to the cookies when localStorage is empty, and migrates them", async () => {
+    const env = await mountApp("/kanban", { cookie: "theme=light; sidebar=collapsed" });
     expect(hasSvgClass(env, "lucide-moon")).toBe(true);
     expect(env.container.textContent).not.toContain(en.shell.tagline);
     expect(env.storage.data.get("jax-os.theme")).toBe("light");
     expect(env.storage.data.get("jax-os.sidebar")).toBe("collapsed");
   });
 
-  it("defaults to dark + expanded with no stored preferences", () => {
-    const env = mountApp("/kanban");
+  it("defaults to dark + expanded with no stored preferences", async () => {
+    const env = await mountApp("/kanban");
     expect(hasSvgClass(env, "lucide-sun")).toBe(true);
     expect(env.container.textContent).toContain(en.shell.tagline);
   });
 });
 
 describe("locale switching (mounted)", () => {
-  it("renders the stored pt-BR locale immediately and mirrors documentElement.lang", () => {
-    const env = mountApp("/kanban", { storage: { "jax-os.locale": "pt-BR" } });
+  it("renders the stored pt-BR locale immediately and mirrors documentElement.lang", async () => {
+    const env = await mountApp("/kanban", { storage: { "jax-os.locale": "pt-BR" } });
     expect(env.container.textContent).toContain(pt.shell.skipToContent);
     expect(env.document.documentElement.lang).toBe("pt-BR");
   });
 
-  it("clicking PT and EN in LanguageSelector updates rendered text and documentElement.lang reactively", () => {
-    const env = mountApp("/kanban");
+  it("clicking PT and EN in LanguageSelector updates rendered text and documentElement.lang reactively", async () => {
+    const env = await mountApp("/kanban");
     expect(env.container.textContent).toContain(en.shell.skipToContent);
     expect(env.container.textContent).toContain(en.shell.tagline);
     expect(env.document.documentElement.lang).toBe("en-US");
@@ -145,23 +180,24 @@ describe("locale switching (mounted)", () => {
     expect(env.storage.data.get("jax-os.locale")).toBe("en-US");
   });
 
-  it("a fresh AppContent remount reads the persisted preference and restores the selected locale", () => {
-    const env = mountApp("/kanban");
+  it("a fresh AppContent remount reads the persisted preference and restores the selected locale", async () => {
+    const env = await mountApp("/kanban");
     env.click(env.findButton("PT")!);
     expect(env.storage.data.get("jax-os.locale")).toBe("pt-BR");
     expect(env.document.cookie).toContain("locale=pt-BR");
 
     // Simulate a reload: fresh mount, same persisted storage.
     env.unmount();
-    env.mount(createElement(MemoryRouter, { initialEntries: ["/kanban"] }, createElement(AppContent)));
+    await env.mountAsync(createElement(MemoryRouter, { initialEntries: ["/kanban"] }, createElement(AppContent)));
+    await waitForRoute(() => env.findByTestId("route-kanban") !== null);
 
     expect(env.container.textContent).toContain(pt.shell.skipToContent);
     expect(env.document.documentElement.lang).toBe("pt-BR");
     expect(env.findButton("PT")).not.toBeNull();
   });
 
-  it("SettingsLocaleSync adopts settings.locale while explicit locale is unset and never overrides an explicit choice", () => {
-    const env = mountApp("/kanban");
+  it("SettingsLocaleSync adopts settings.locale while explicit locale is unset and never overrides an explicit choice", async () => {
+    const env = await mountApp("/kanban");
     expect(env.container.textContent).toContain(en.shell.skipToContent);
     expect(env.document.documentElement.lang).toBe("en-US");
 
@@ -209,15 +245,15 @@ describe("locale switching (mounted)", () => {
 });
 
 describe("SettingsErrorBanner", () => {
-  it("renders the warning on a malformed settings payload", () => {
+  it("renders the warning on a malformed settings payload", async () => {
     harness.settings = { ok: false, error: "settings-malformed" };
-    const env = mountApp("/kanban");
+    const env = await mountApp("/kanban");
     expect(env.container.textContent).toContain(en.settings.malformed);
   });
 
-  it("renders nothing on an unrecognized error string", () => {
+  it("renders nothing on an unrecognized error string", async () => {
     harness.settings = { ok: false, error: "network-error" };
-    const env = mountApp("/kanban");
+    const env = await mountApp("/kanban");
     expect(env.container.textContent).not.toContain(en.settings.malformed);
     expect(env.container.textContent).not.toContain(en.settings.unreadable);
   });
@@ -235,21 +271,53 @@ describe("route wiring", () => {
     ["/health", "route-health"],
     ["/audit", "route-audit"],
     ["/settings", "route-settings"],
-  ])("renders %s", (path, testid) => {
-    const env = mountApp(path);
+  ])("renders %s", async (path, testid) => {
+    const env = await mountApp(path);
     expect(env.findByTestId(testid)).not.toBeNull();
   });
 
-  it("renders the localized 404 with a link home for an unknown path", () => {
-    const env = mountApp("/no-such-route");
+  it("renders the localized 404 with a link home for an unknown path", async () => {
+    const env = await mountApp("/no-such-route");
     expect(env.container.textContent).toContain(en.shell.notFoundTitle);
     expect(env.container.textContent).toContain(en.shell.notFoundBack);
     expect(env.findAll((el) => el.tagName === "A" && el.getAttribute("href") === "/").length).toBeGreaterThan(0);
   });
 
-  it("NotFoundPage renders in the active locale", () => {
-    const env = mountApp("/no-such-route", { storage: { "jax-os.locale": "pt-BR" } });
+  it("NotFoundPage renders in the active locale", async () => {
+    const env = await mountApp("/no-such-route", { storage: { "jax-os.locale": "pt-BR" } });
     expect(env.container.textContent).toContain(pt.shell.notFoundTitle);
     expect(env.container.textContent).toContain(pt.shell.notFoundBack);
+  });
+
+  it("renders the localized RouteErrorBoundary fallback on a rejected lazy route import and invokes reload", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onReload = vi.fn();
+    vi.resetModules();
+    vi.doMock("@/app/audit/page", () => {
+      throw new Error("Failed to fetch dynamically imported module");
+    });
+    try {
+      const { AppContent: FreshAppContent } = await import("./App");
+      dom = installTestDom();
+      await dom.mountAsync(
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/audit"] },
+          createElement(FreshAppContent, { onRouteErrorReload: onReload }),
+        ),
+      );
+      await waitForRoute(() => dom!.findByTestId("route-error-fallback") !== null);
+
+      expect(dom.container.textContent).toContain(en.routeError.title);
+      expect(dom.container.textContent).toContain(en.routeError.body);
+      const reloadBtn = dom.findButton(en.routeError.reload);
+      expect(reloadBtn).not.toBeNull();
+      dom.click(reloadBtn!);
+      expect(onReload).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doMock("@/app/audit/page", pages.audit);
+      vi.resetModules();
+      errSpy.mockRestore();
+    }
   });
 });

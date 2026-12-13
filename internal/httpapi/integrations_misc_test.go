@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -368,5 +369,146 @@ func TestSettingsSubscriptionsRoundTripMeterOffAgentOn(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&subs.requests); got != 0 {
 		t.Fatalf("a disabled meter made %d upstream requests", got)
+	}
+}
+
+func TestMissionPrsCache(t *testing.T) {
+	rootA := filepath.Join(t.TempDir(), "reposA")
+	rootB := filepath.Join(t.TempDir(), "reposB")
+	writeProjectStatus(t, rootA, "alpha")
+	writeProjectStatus(t, rootB, "beta")
+
+	var mu sync.Mutex
+	var prListCalls int
+	var cancelNext func()
+	runner := &hostFakeRunner{respond: func(cmd host.Command) (host.CommandResult, error) {
+		mu.Lock()
+		fn := cancelNext
+		cancelNext = nil
+		mu.Unlock()
+		if fn != nil {
+			fn()
+			return host.CommandResult{}, context.Canceled
+		}
+		switch {
+		case cmd.Name == "git":
+			return host.CommandResult{Stdout: "git@github.com:o/r.git"}, nil
+		case hasArg(cmd.Args, "api"):
+			return host.CommandResult{Stdout: "viewer\n"}, nil
+		default:
+			mu.Lock()
+			prListCalls++
+			mu.Unlock()
+			return host.CommandResult{Stdout: onePrJSON}, nil
+		}
+	}}
+	getPrCalls := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return prListCalls
+	}
+
+	env := newTestEnv(t, func(opts *Options) { opts.Runner = runner })
+	writeSettingsFile(t, env.jaxosHome, fmt.Sprintf(`{"reposRoot":%q,"integrations":{"github":true}}`, rootA))
+
+	// 1. Cold call populates mine cache.
+	body := decodeBody(t, env.do(t, "GET", "/api/mission/prs", "", nil))
+	if body["ok"] != true || len(body["data"].(map[string]any)) != 1 {
+		t.Fatalf("cold mine = %v", body)
+	}
+	if got := getPrCalls(); got != 1 {
+		t.Fatalf("cold mine prListCalls = %d, want 1", got)
+	}
+
+	// 2. Repeat within 60s hits cache.
+	env.now = env.now.Add(59 * time.Second)
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/prs", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("warm mine = %v", body)
+	}
+	if got := getPrCalls(); got != 1 {
+		t.Fatalf("warm mine prListCalls = %d, want 1", got)
+	}
+
+	// 3. scope=all uses a distinct key and misses.
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/prs?scope=all", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("cold all = %v", body)
+	}
+	if got := getPrCalls(); got != 2 {
+		t.Fatalf("cold all prListCalls = %d, want 2", got)
+	}
+
+	// 4. Disabling GitHub takes effect immediately before cache lookup.
+	writeSettingsFile(t, env.jaxosHome, fmt.Sprintf(`{"reposRoot":%q,"integrations":{"github":false}}`, rootA))
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/prs", "", nil))
+	if body["ok"] != true || len(body["data"].(map[string]any)) != 0 {
+		t.Fatalf("github off = %v", body)
+	}
+	if got := getPrCalls(); got != 2 {
+		t.Fatalf("github off must not invoke gh: %d", got)
+	}
+
+	// 5. Re-enabling GitHub and expiring past 60s recomputes.
+	writeSettingsFile(t, env.jaxosHome, fmt.Sprintf(`{"reposRoot":%q,"integrations":{"github":true}}`, rootA))
+	env.now = env.now.Add(2 * time.Second)
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/prs", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("expired mine = %v", body)
+	}
+	if got := getPrCalls(); got != 3 {
+		t.Fatalf("expired mine prListCalls = %d, want 3", got)
+	}
+
+	// 6. Changing reposRoot misses immediately.
+	writeSettingsFile(t, env.jaxosHome, fmt.Sprintf(`{"reposRoot":%q,"integrations":{"github":true}}`, rootB))
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/prs?scope=all", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("rootB = %v", body)
+	}
+	if _, hasBeta := body["data"].(map[string]any)["beta"]; !hasBeta {
+		t.Fatalf("rootB data = %v", body)
+	}
+	if got := getPrCalls(); got != 4 {
+		t.Fatalf("rootB prListCalls = %d, want 4", got)
+	}
+
+	// 7. Adding a project under unchanged reposRoot misses once projectsCache refreshes.
+	writeProjectStatus(t, rootB, "gamma")
+	env.srv.projectsCache.Clear()
+	body = decodeBody(t, env.do(t, "GET", "/api/mission/prs?scope=all", "", nil))
+	if body["ok"] != true {
+		t.Fatalf("rootB+gamma = %v", body)
+	}
+	data := body["data"].(map[string]any)
+	if _, hasGamma := data["gamma"]; !hasGamma {
+		t.Fatalf("missing gamma after project-set change: %v", data)
+	}
+	if got := getPrCalls(); got != 6 {
+		t.Fatalf("rootB+gamma prListCalls = %d, want 6 (2 projects)", got)
+	}
+
+	// 8. Cancelled compute inside GetOrCompute is never cached.
+	env.now = env.now.Add(61 * time.Second)
+	reqCtx, cancel := context.WithCancel(context.Background())
+	mu.Lock()
+	cancelNext = cancel
+	mu.Unlock()
+	req := request("GET", "/api/mission/prs?scope=all", "").WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+	env.srv.Handler().ServeHTTP(rec, req)
+	cancelledBody := decodeBody(t, rec)
+	if cancelledBody["ok"] != false {
+		t.Fatalf("cancelled prs response = %v, want ok:false", cancelledBody)
+	}
+	callsAfterCancel := getPrCalls()
+
+	// Immediate retry with live context must recompute and succeed.
+	retryBody := decodeBody(t, env.do(t, "GET", "/api/mission/prs?scope=all", "", nil))
+	if retryBody["ok"] != true || len(retryBody["data"].(map[string]any)) != 2 {
+		t.Fatalf("retry after cancel = %v", retryBody)
+	}
+	if getPrCalls() <= callsAfterCancel {
+		t.Fatalf("cancelled prs computation was cached: calls stayed at %d", callsAfterCancel)
 	}
 }

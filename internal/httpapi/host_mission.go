@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
@@ -78,30 +80,55 @@ func (s *Server) handleMissionAlerts(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, alerts)
 }
 
+// projectSetFingerprint is a deterministic key for the scanned project set, so
+// caches keyed by reposRoot also miss immediately when a project is added,
+// removed, or moved under an unchanged root.
+func projectSetFingerprint(projects []host.Project) string {
+	if len(projects) == 0 {
+		return ""
+	}
+	pairs := make([]string, len(projects))
+	for i, p := range projects {
+		pairs[i] = p.Dir + "\x00" + p.Path
+	}
+	sort.Strings(pairs)
+	return strings.Join(pairs, "\x00")
+}
+
 func (s *Server) handleMissionWorktrees(w http.ResponseWriter, r *http.Request) {
 	scan, root, err := s.scanProjects(r.Context())
 	if err != nil {
 		writeCollectorErr(w, err)
 		return
 	}
-	ledgerFn := func(project string) ([]host.WorktreeLedgerRow, error) {
-		rows, err := db.QueryWorktreeLedgerRows(r.Context(), s.opts.DB.Reader(), project)
+	cacheKey := root + "\x00" + projectSetFingerprint(scan.Projects)
+	results, err := s.worktreesCache.GetOrCompute(r.Context(), cacheKey, func(ctx context.Context) (map[string]host.WorktreeResult, error) {
+		ledgerFn := func(project string) ([]host.WorktreeLedgerRow, error) {
+			rows, err := db.QueryWorktreeLedgerRows(ctx, s.opts.DB.Reader(), project)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]host.WorktreeLedgerRow, 0, len(rows))
+			for _, row := range rows {
+				out = append(out, host.WorktreeLedgerRow{
+					ID: row.ID, RunID: row.RunID, StartedPayload: row.StartedPayload,
+					StartedAt: row.StartedAt, FinishedPayload: row.FinishedPayload, FinishedAt: row.FinishedAt,
+				})
+			}
+			return out, nil
+		}
+		sessionsFn := func(project string) (map[string]*string, error) {
+			return db.QueryBuildRunSessions(ctx, s.opts.DB.Reader(), project)
+		}
+		res, err := host.CollectWorktrees(ctx, s.hostRunner, root, scan.Projects, ledgerFn, sessionsFn, s.opts.Now())
 		if err != nil {
 			return nil, err
 		}
-		out := make([]host.WorktreeLedgerRow, 0, len(rows))
-		for _, row := range rows {
-			out = append(out, host.WorktreeLedgerRow{
-				ID: row.ID, RunID: row.RunID, StartedPayload: row.StartedPayload,
-				StartedAt: row.StartedAt, FinishedPayload: row.FinishedPayload, FinishedAt: row.FinishedAt,
-			})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-		return out, nil
-	}
-	sessionsFn := func(project string) (map[string]*string, error) {
-		return db.QueryBuildRunSessions(r.Context(), s.opts.DB.Reader(), project)
-	}
-	results, err := host.CollectWorktrees(r.Context(), s.hostRunner, root, scan.Projects, ledgerFn, sessionsFn, s.opts.Now())
+		return res, nil
+	})
 	if err != nil {
 		writeCollectorErr(w, err)
 		return

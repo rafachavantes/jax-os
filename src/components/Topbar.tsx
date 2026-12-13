@@ -6,7 +6,7 @@ import { useLocale, useTranslations } from "use-intl";
 import { useEffect, useMemo, useState } from "react";
 import { navItemFor } from "@/lib/nav";
 import type { SidebarMode } from "@/lib/nav";
-import { useMission } from "@/lib/useMission";
+import { missionEnvelope, useMission } from "@/lib/useMission";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 import { effectiveSubscriptions, type SubscriptionIntegrations } from "@/types/settings";
 import { useTokensApi } from "@/lib/useTokensApi";
@@ -132,14 +132,26 @@ export function Topbar({
   const [mountNow] = useState(() => Date.now());
   const dataStamp = Math.max(projects.dataUpdatedAt, hub.dataUpdatedAt) || mountNow;
 
-  const mission = useMemo(
-    () => buildMission(projects.data, hub.data, undefined, dataStamp),
-    [projects.data, hub.data, dataStamp],
+  const projectsEnvelope = useMemo(
+    () => missionEnvelope(projects),
+    [projects.data, projects.isError, projects.error, projects.errorUpdatedAt],
   );
-  const liveCount = liveSourceCount(projects.data?.ok, hub.data?.ok, mission.model.tmuxSource, mission.model.codexSource);
+  const hubEnvelope = useMemo(
+    () => missionEnvelope(hub),
+    [hub.data, hub.isError, hub.error, hub.errorUpdatedAt],
+  );
+  const mission = useMemo(
+    () => buildMission(projectsEnvelope, hubEnvelope, undefined, dataStamp),
+    [projectsEnvelope, hubEnvelope, dataStamp],
+  );
+  const liveCount = liveSourceCount(projectsEnvelope?.ok, hubEnvelope?.ok, mission.model.tmuxSource, mission.model.codexSource);
+  const pillReadiness = useMemo(
+    () => pillReadinessOf(projectsEnvelope, hubEnvelope),
+    [projectsEnvelope, hubEnvelope],
+  );
   const summary = useMemo(
-    () => summarizeBuckets(pillReadinessOf(projects.data, hub.data), boardCards(mission.model.cards)),
-    [projects.data, hub.data, mission],
+    () => summarizeBuckets(pillReadiness, boardCards(mission.model.cards)),
+    [pillReadiness, mission],
   );
 
   return (
@@ -158,7 +170,7 @@ export function Topbar({
         <span className="truncate text-[17px] font-semibold text-ink">{tTitle(item.key)}</span>
         {item.key === "mission" ? (
           <span className="hidden truncate text-xs text-muted sm:block">
-            <MissionClock /> · {tMission(hubStatusKey(hub.data, liveCount))} · {tMission("topbar.liveSources", { count: liveCount })}
+            <MissionClock /> · {tMission(hubStatusKey(hubEnvelope, liveCount))} · {tMission("topbar.liveSources", { count: liveCount })}
           </span>
         ) : (
           <span className="hidden truncate text-xs text-muted sm:block">{tSub(item.key)}</span>
@@ -173,9 +185,9 @@ export function Topbar({
           <span className="h-[7px] w-[7px] rounded-full bg-current [animation:jax-pulse_1.6s_infinite]" />
           {summary.counts[summary.worst]} {tMission(`states.${summary.worst}`)}
         </Link>
-      ) : (
+      ) : (pillReadiness.kind === "loading" || pillReadiness.kind === "failed") && pillReadiness.pending.length > 0 ? (
         <div className="hidden h-9 w-28 flex-none animate-pulse rounded-full bg-surface-2 sm:block" />
-      )}
+      ) : null}
 
       <div className="ml-auto flex items-center gap-4">
         {/* only enabled agents with a credential get a slot. */}

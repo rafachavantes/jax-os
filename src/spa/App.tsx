@@ -1,20 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import { BrowserRouter, Link, Route, Routes } from "react-router";
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router";
 import { IntlProvider, useTranslations } from "use-intl";
 import { Providers } from "@/app/Providers";
 import { Shell } from "@/components/Shell";
 import { AgentsBanner } from "@/components/AgentsBanner";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import HomePage from "@/app/page";
-import KanbanPage from "@/app/kanban/page";
-import TmuxPage from "@/app/tmux/page";
-import ExecutionsPage from "@/app/executions/page";
-import ExecutionDiffPage from "@/features/diff/ExecutionDiffPage";
-import FilesPage from "@/app/files/page";
-import TokensPage from "@/app/tokens/page";
-import HealthPage from "@/app/health/page";
-import AuditPage from "@/app/audit/page";
-import SettingsPage from "@/app/settings/page";
 import { readLocalePref, readSidebarPref, readThemePref, resolveEffectiveLocale } from "@/lib/preferences";
 import { bannerLabelKey } from "@/lib/settingsBanner";
 import { useGeneralSettings, type GeneralSettingsResult } from "@/lib/settingsQuery";
@@ -22,6 +13,16 @@ import type { Locale } from "@/types/settings";
 import en from "../../messages/en-US.json";
 import pt from "../../messages/pt-BR.json";
 import { SpaLocaleContext } from "./SpaLocaleContext";
+
+const KanbanPage = lazy(() => import("@/app/kanban/page"));
+const TmuxPage = lazy(() => import("@/app/tmux/page"));
+const ExecutionsPage = lazy(() => import("@/app/executions/page"));
+const ExecutionDiffPage = lazy(() => import("@/features/diff/ExecutionDiffPage"));
+const FilesPage = lazy(() => import("@/app/files/page"));
+const TokensPage = lazy(() => import("@/app/tokens/page"));
+const HealthPage = lazy(() => import("@/app/health/page"));
+const AuditPage = lazy(() => import("@/app/audit/page"));
+const SettingsPage = lazy(() => import("@/app/settings/page"));
 
 const MESSAGES = { "en-US": en, "pt-BR": pt } as const;
 
@@ -85,7 +86,50 @@ export function NotFoundPage() {
   );
 }
 
-export function AppContent() {
+function RouteErrorFallback({ onReload }: { onReload?: () => void }) {
+  const t = useTranslations("routeError");
+  const handleReload = onReload ?? (() => window.location.reload());
+  return (
+    <div
+      data-testid="route-error-fallback"
+      role="alert"
+      className="flex min-h-[50vh] flex-col items-center justify-center gap-4 px-6 text-center"
+    >
+      <div className="max-w-md rounded-lg border border-line bg-surface px-6 py-5">
+        <h1 className="font-display text-[20px] font-bold text-ink">{t("title")}</h1>
+        <p className="mt-2 text-[13px] text-muted">{t("body")}</p>
+        <button
+          type="button"
+          onClick={handleReload}
+          className="mt-4 rounded-md border border-line bg-surface-2 px-3.5 py-1.5 text-[12px] font-semibold text-ink hover:bg-surface-3"
+        >
+          {t("reload")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export class RouteErrorBoundary extends Component<
+  { children: ReactNode; onReload?: () => void },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return <RouteErrorFallback onReload={this.props.onReload} />;
+    }
+    return this.props.children;
+  }
+}
+
+export function AppContent({ onRouteErrorReload }: { onRouteErrorReload?: () => void }) {
+  const { pathname } = useLocation();
   const [initialTheme] = useState(() => readThemePref());
   const [initialSidebar] = useState(() => readSidebarPref());
   const [explicitLocale, setExplicitLocale] = useState<Locale | undefined>(() => readLocalePref());
@@ -115,19 +159,23 @@ export function AppContent() {
           <Shell initialSidebar={initialSidebar} initialTheme={initialTheme}>
             <SettingsErrorBanner />
             <AgentsBanner />
-            <Routes>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/kanban" element={<KanbanPage />} />
-              <Route path="/tmux" element={<TmuxPage />} />
-              <Route path="/executions" element={<ExecutionsPage />} />
-              <Route path="/executions/diff" element={<ExecutionDiffPage />} />
-              <Route path="/files" element={<FilesPage />} />
-              <Route path="/tokens" element={<TokensPage />} />
-              <Route path="/health" element={<HealthPage />} />
-              <Route path="/audit" element={<AuditPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route path="*" element={<NotFoundPage />} />
-            </Routes>
+            <RouteErrorBoundary key={pathname} onReload={onRouteErrorReload}>
+              <Suspense fallback={null}>
+                <Routes>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/kanban" element={<KanbanPage />} />
+                  <Route path="/tmux" element={<TmuxPage />} />
+                  <Route path="/executions" element={<ExecutionsPage />} />
+                  <Route path="/executions/diff" element={<ExecutionDiffPage />} />
+                  <Route path="/files" element={<FilesPage />} />
+                  <Route path="/tokens" element={<TokensPage />} />
+                  <Route path="/health" element={<HealthPage />} />
+                  <Route path="/audit" element={<AuditPage />} />
+                  <Route path="/settings" element={<SettingsPage />} />
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
+              </Suspense>
+            </RouteErrorBoundary>
           </Shell>
         </Providers>
       </IntlProvider>

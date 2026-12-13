@@ -1,9 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installTestDom } from "@/spa/testDom";
 
 const harness = vi.hoisted(() => ({
-  results: new Map<string, { data: unknown; isError: boolean }>(),
+  results: new Map<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number; errorUpdatedAt?: number }>(),
   calls: [] as { key: string; enabled?: boolean }[],
 }));
 
@@ -19,7 +20,10 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: (opts: { queryKey: unknown[]; enabled?: boolean }) => {
     const key = opts.queryKey.join(":");
     harness.calls.push({ key, enabled: opts.enabled });
-    return harness.results.get(key) ?? { data: undefined, isError: false, dataUpdatedAt: 0 };
+    const entry = harness.results.get(key);
+    return entry
+      ? { dataUpdatedAt: 0, errorUpdatedAt: 0, error: undefined, ...entry }
+      : { data: undefined, isError: false, error: undefined, dataUpdatedAt: 0, errorUpdatedAt: 0 };
   },
 }));
 
@@ -37,10 +41,10 @@ const HUB = {
 };
 const COCKPIT = { ok: true, data: { revision: 1, layout: null, prScope: "mine" } };
 
-function seed(over: Record<string, { data: unknown; isError: boolean }> = {}) {
+function seed(over: Record<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number; errorUpdatedAt?: number }> = {}) {
   harness.results.clear();
   harness.calls.length = 0;
-  const base: Record<string, { data: unknown; isError: boolean }> = {
+  const base: Record<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number; errorUpdatedAt?: number }> = {
     "mission:cockpit-prefs": { data: COCKPIT, isError: false },
     "mission:projects:": { data: { ok: true, data: { projects: [PROJECT], skipped: 0, reposRoot: "/repos" } }, isError: false },
     "mission:hub:": { data: { ok: true, data: HUB }, isError: false },
@@ -228,5 +232,120 @@ describe("Home view navigation keeps the mounted board (M2 plan Task 2)", () => 
     expect(readHomeLocation({ pathname: "/", search: "?view=activity&foo=1" }))
       .toEqual({ view: "activity", location: { path: "/", search: "?view=activity&foo=1" } });
     expect(readHomeLocation({ pathname: "/", search: "" }).view).toBe("projects");
+  });
+});
+
+describe("Home cockpit — hub readiness and initial error transitions", () => {
+  // Pin projects.dataUpdatedAt inside PROJECT's 14-day visibility window (PROJECT.updated is
+  // 2026-11-18T10:00:00.000Z) so `dataStamp` in page.tsx stays deterministic and `Alpha` stays
+  // "visible" even when `hub` (which carries HUB.prefs.Alpha.pinned) is pending or failed.
+  const PROJECTS_FRESH = {
+    data: { ok: true, data: { projects: [PROJECT], skipped: 0, reposRoot: "/repos" } },
+    isError: false,
+    dataUpdatedAt: Date.parse("2026-11-19T00:00:00.000Z"),
+  };
+
+  // Seed environment:resources so ServerPanel does not keep its own tmpPending animate-pulse
+  // placeholder while these tests assert ProjectsColumn/InboxStrip skeleton settlement.
+  const ENV_SETTLED = { data: { ok: true, data: { tmp: null, stale: false } }, isError: false };
+  // A settled PR source keeps CardMetadata's own pr-loading placeholder out of the page: these
+  // tests assert skeleton settlement, not PR state.
+  const PRS_SETTLED = { data: { ok: true, data: { Alpha: { ok: true, prs: [], truncated: false } } }, isError: false };
+
+  it("initial hub query failure (data undefined, isError true) exits skeleton and renders cards with warning", () => {
+    seed({
+      "mission:projects:": PROJECTS_FRESH,
+      "mission:hub:": { data: undefined, isError: true, error: new Error("hub down"), dataUpdatedAt: 0 },
+      "mission:prs:scope=mine": PRS_SETTLED,
+      "environment:resources": ENV_SETTLED,
+    });
+    const html = render();
+    expect(html).not.toContain("animate-pulse");
+    expect(html).toContain('data-card-dir="Alpha"');
+    expect(html).toContain("titleUnknown");
+    expect(html).toContain("inbox.unavailable");
+  });
+
+  it("in-place loading -> isError transition on mounted MissionPage recomputes mission and exits skeleton", () => {
+    seed({
+      "mission:projects:": PROJECTS_FRESH,
+      "mission:hub:": { data: undefined, isError: false, error: undefined, dataUpdatedAt: 0 },
+      "mission:prs:scope=mine": PRS_SETTLED,
+      "environment:resources": ENV_SETTLED,
+    });
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(MissionPage));
+      expect(dom.findAll((el) => el.className.includes("animate-pulse")).length).toBeGreaterThan(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
+
+      harness.results.set("mission:hub:", {
+        data: undefined,
+        isError: true,
+        error: new Error("hub down"),
+        dataUpdatedAt: 0,
+      });
+      dom.rerender(createElement(MissionPage));
+
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.container.textContent).toContain("titleUnknown");
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stays out of skeleton during refetch retry after initial failure and renders live hub data on recovery", () => {
+    seed({
+      "mission:projects:": PROJECTS_FRESH,
+      "mission:hub:": {
+        data: undefined,
+        isError: true,
+        error: new Error("hub down"),
+        dataUpdatedAt: 0,
+        errorUpdatedAt: 1000,
+      },
+      "mission:prs:scope=mine": PRS_SETTLED,
+      "environment:resources": ENV_SETTLED,
+    });
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(MissionPage));
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.container.textContent).toContain("titleUnknown");
+
+      harness.results.set("mission:hub:", {
+        data: undefined,
+        isError: false,
+        error: null,
+        dataUpdatedAt: 0,
+        errorUpdatedAt: 1000,
+      });
+      dom.rerender(createElement(MissionPage));
+
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.container.textContent).toContain("titleUnknown");
+
+      harness.results.set("mission:hub:", {
+        data: { ok: true, data: HUB_WITH_REQUESTS },
+        isError: false,
+        error: null,
+        dataUpdatedAt: Date.parse("2026-11-19T00:00:10.000Z"),
+        errorUpdatedAt: 1000,
+      });
+      dom.rerender(createElement(MissionPage));
+
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.container.textContent).toContain("title:5");
+      expect(dom.container.textContent).toContain("Pergunta 1?");
+      expect(dom.container.textContent).not.toContain("titleUnknown");
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 });

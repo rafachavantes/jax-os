@@ -1668,5 +1668,10 @@
       "repo-attributes-unsupported": "This repository defines active .git/info/attributes rules that are unsupported by the read-only diff viewer.",
       "unknown": "Diff is not available for this target."
     }
+  },
+  "routeError": {
+    "title": "Could not load this view",
+    "body": "The app may have been updated while this tab was open. Reload to fetch the latest version.",
+    "reload": "Reload"
   }
 }

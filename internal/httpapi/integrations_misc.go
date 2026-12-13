@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/rafachavantes/jax-os/internal/core"
@@ -24,7 +25,19 @@ func (s *Server) handleMissionPrs(w http.ResponseWriter, r *http.Request) {
 		writeCollectorErr(w, err)
 		return
 	}
-	writeOK(w, integrations.GetPrsForProjects(r.Context(), s.hostRunner, root, scan.Projects, scope))
+	cacheKey := root + "\x00" + string(scope) + "\x00" + projectSetFingerprint(scan.Projects)
+	results, err := s.prsCache.GetOrCompute(r.Context(), cacheKey, func(ctx context.Context) (map[string]integrations.PrResult, error) {
+		res := integrations.GetPrsForProjects(ctx, s.hostRunner, root, scan.Projects, scope)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return res, nil
+	})
+	if err != nil {
+		writeCollectorErr(w, err)
+		return
+	}
+	writeOK(w, results)
 }
 
 func (s *Server) handleTokensSubscriptions(w http.ResponseWriter, r *http.Request) {
