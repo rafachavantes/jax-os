@@ -20,12 +20,16 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: () => harness.mission,
 }));
 const useMissionSpy = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/useMission", () => ({
-  useMission: (...args: unknown[]) => {
-    useMissionSpy(...args);
-    return harness.perEndpoint[args[0] as string] ?? harness.mission;
-  },
-}));
+vi.mock("@/lib/useMission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/useMission")>();
+  return {
+    ...actual,
+    useMission: (...args: unknown[]) => {
+      useMissionSpy(...args);
+      return harness.perEndpoint[args[0] as string] ?? harness.mission;
+    },
+  };
+});
 const summarizeBucketsSpy = vi.hoisted(() => vi.fn((_readiness: unknown, _cards: unknown[]) => ({ counts: { "needs-you": 0, stuck: 0, working: 0, idle: 0 }, worst: "idle" })));
 const buildMissionSpy = vi.hoisted(() => vi.fn(() => ({
   readiness: { kind: "ready" },

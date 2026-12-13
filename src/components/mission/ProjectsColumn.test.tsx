@@ -464,3 +464,50 @@ describe("announceDrop — pointer drop uses the same live-region announcement a
     expect(announceDrop(saving, cards, "c", "a", t)).toEqual({ next: saving, announcement: null });
   });
 });
+
+describe("ProjectsColumn — hub readiness guard (no idle-card flash)", () => {
+  it("keeps the skeleton and hides ProjectVisibilityDisclosure while hub is still pending even after projects resolved", () => {
+    const mission: Mission = {
+      ...missionWithVisibility(
+        [
+          { dir: "v", visibility: "visible" as const },
+          { dir: "h", visibility: "hidden" as const, prefs: { pinned: false, hiddenAt: "2026-09-19T00:00:00.000Z" } },
+          { dir: "a", visibility: "autoHidden" as const },
+        ],
+        { hiddenCount: 1, autoHiddenCount: 1 },
+      ),
+      readiness: { kind: "loading", pending: ["hub", "prs"] },
+    };
+    const html = renderToStaticMarkup(createElement(ProjectsColumn, {
+      reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {},
+    }));
+    expect(html).toContain("animate-pulse");
+    expect(html).not.toContain('data-card-dir="v"');
+    expect(html).not.toContain("hiddenBar");
+    expect(html).not.toContain("autoHiddenBar");
+  });
+
+  it("exits skeleton and renders cards when hub failed (not pending)", () => {
+    const mission: Mission = {
+      ...missionWithVisibility([{ dir: "v", visibility: "visible" as const }]),
+      readiness: { kind: "failed", failed: ["hub"], pending: ["prs"] },
+    };
+    const html = renderToStaticMarkup(createElement(ProjectsColumn, {
+      reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {},
+    }));
+    expect(html).not.toContain("animate-pulse");
+    expect(html).toContain('data-card-dir="v"');
+  });
+
+  it("exits skeleton and renders cards when only prs is pending", () => {
+    const mission: Mission = {
+      ...missionWithVisibility([{ dir: "v", visibility: "visible" as const }]),
+      readiness: { kind: "loading", pending: ["prs"] },
+    };
+    const html = renderToStaticMarkup(createElement(ProjectsColumn, {
+      reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {},
+    }));
+    expect(html).not.toContain("animate-pulse");
+    expect(html).toContain('data-card-dir="v"');
+  });
+});

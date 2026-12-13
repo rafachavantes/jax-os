@@ -14,6 +14,21 @@ export function missionQueryKey(endpoint: MissionEndpoint, query: string | null 
   return ["mission", endpoint, query] as const;
 }
 
+export function missionEnvelope<T>(query: {
+  data: Envelope<T> | undefined;
+  isError?: boolean;
+  error?: unknown;
+}): Envelope<T> | undefined {
+  if (query.data !== undefined) return query.data;
+  if (query.isError) {
+    return {
+      ok: false as const,
+      error: query.error instanceof Error ? query.error.message : "unavailable",
+    };
+  }
+  return undefined;
+}
+
 export function useMission<T>(endpoint: MissionEndpoint, refetchInterval: number, enabled = true, query: string | null = null) {
   const queryClient = useQueryClient();
   return useQuery({

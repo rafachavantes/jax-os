@@ -44,9 +44,13 @@ vi.mock("@/lib/settingsQuery", async (importOriginal) => {
   return { ...actual, useGeneralSettings: () => ({ data: harness.settings }) };
 });
 
-vi.mock("@/lib/useMission", () => ({
-  useMission: () => ({ data: undefined }),
-}));
+vi.mock("@/lib/useMission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/useMission")>();
+  return {
+    ...actual,
+    useMission: () => ({ data: undefined }),
+  };
+});
 
 vi.mock("@/lib/useTokensApi", () => ({
   useTokensApi: () => ({ data: undefined }),

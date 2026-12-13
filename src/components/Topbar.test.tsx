@@ -1,9 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { installTestDom } from "@/spa/testDom";
 
 const harness = vi.hoisted(() => ({
-  mission: new Map<string, { data: unknown }>(),
+  mission: new Map<string, { data: unknown; isError?: boolean; error?: unknown; dataUpdatedAt?: number }>(),
   subscriptions: { data: undefined as unknown },
   settings: {
     ok: true as const,
@@ -22,9 +23,14 @@ vi.mock("./MobileNav", () => ({ MobileNav: () => null }));
 vi.mock("./LanguageSelector", () => ({ LanguageSelector: () => null }));
 vi.mock("./ThemeToggle", () => ({ ThemeToggle: () => null }));
 vi.mock("./mission/AfkToggle", () => ({ AfkToggle: () => createElement("div", { "data-testid": "afk-toggle" }) }));
-vi.mock("@/lib/useMission", () => ({
-  useMission: (endpoint: string) => harness.mission.get(endpoint) ?? { data: undefined },
-}));
+vi.mock("@/lib/useMission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/useMission")>();
+  return {
+    ...actual,
+    useMission: (endpoint: string) =>
+      harness.mission.get(endpoint) ?? { data: undefined, isError: false, error: undefined, dataUpdatedAt: 0 },
+  };
+});
 vi.mock("@/lib/useTokensApi", () => ({
   useTokensApi: (...args: unknown[]) => {
     tokensSpy(...args);
@@ -265,6 +271,85 @@ describe("Topbar — experimental subscriptions gate", () => {
     const html = renderWith(fourResults());
     for (const label of ["Anthropic", "OpenAI Codex", "OpenCode GO", "Google Gemini"]) {
       expect(html).not.toContain(`aria-label="${label}"`);
+    }
+  });
+});
+
+describe("Topbar — initial query failure and in-place loading -> isError transitions", () => {
+  afterEach(() => {
+    harness.mission.clear();
+  });
+
+  it("initial hub query failure (data undefined, isError true) renders hubDegraded and drops the pulsing placeholder", () => {
+    harness.mission.set("projects", {
+      data: { ok: true, data: { projects: [], skipped: 0 } },
+      isError: false,
+      dataUpdatedAt: 1,
+    });
+    harness.mission.set("hub", {
+      data: undefined,
+      isError: true,
+      error: new Error("hub down"),
+      dataUpdatedAt: 0,
+    });
+    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    expect(html).toContain("topbar.hubDegraded");
+    expect(html).not.toContain("topbar.hubLoading");
+    expect(html).not.toContain("animate-pulse");
+  });
+
+  it("initial failure of both projects and hub renders noSources without a pulsing placeholder", () => {
+    harness.mission.set("projects", { data: undefined, isError: true, error: new Error("projects down"), dataUpdatedAt: 0 });
+    harness.mission.set("hub", { data: undefined, isError: true, error: new Error("hub down"), dataUpdatedAt: 0 });
+    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    expect(html).toContain("topbar.noSources");
+    expect(html).not.toContain("animate-pulse");
+  });
+
+  it("in-place loading -> isError transition on mounted Topbar recomputes hubStatusKey, liveCount, pillReadiness and drops animate-pulse", () => {
+    harness.mission.set("projects", {
+      data: { ok: true, data: { projects: [], skipped: 0 } },
+      isError: false,
+      dataUpdatedAt: 1,
+    });
+    harness.mission.set("hub", {
+      data: undefined,
+      isError: false,
+      error: undefined,
+      dataUpdatedAt: 0,
+    });
+
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+      expect(dom.container.textContent).toContain("topbar.hubLoading");
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(1);
+
+      harness.mission.set("hub", {
+        data: undefined,
+        isError: true,
+        error: new Error("hub down"),
+        dataUpdatedAt: 0,
+      });
+      dom.rerender(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+
+      expect(dom.container.textContent).toContain("topbar.hubDegraded");
+      expect(dom.container.textContent).not.toContain("topbar.hubLoading");
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+
+      // Failing projects as well drops liveCount from 1 to 0 -> topbar.noSources on the same mounted Topbar.
+      harness.mission.set("projects", {
+        data: undefined,
+        isError: true,
+        error: new Error("projects down"),
+        dataUpdatedAt: 0,
+      });
+      dom.rerender(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+      expect(dom.container.textContent).toContain("topbar.noSources");
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
     }
   });
 });

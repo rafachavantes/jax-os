@@ -13,12 +13,16 @@ vi.mock("./MobileNav", () => ({ MobileNav: () => null }));
 vi.mock("./LanguageSelector", () => ({ LanguageSelector: () => null }));
 vi.mock("./ThemeToggle", () => ({ ThemeToggle: () => null }));
 vi.mock("./mission/AfkToggle", () => ({ AfkToggle: () => null }));
-vi.mock("@/lib/useMission", () => ({
-  useMission: (endpoint: string) => {
-    harness.calls.push(endpoint);
-    return harness.mission.get(endpoint) ?? { data: undefined };
-  },
-}));
+vi.mock("@/lib/useMission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/useMission")>();
+  return {
+    ...actual,
+    useMission: (endpoint: string) => {
+      harness.calls.push(endpoint);
+      return harness.mission.get(endpoint) ?? { data: undefined };
+    },
+  };
+});
 vi.mock("@/lib/useTokensApi", () => ({ useTokensApi: () => ({ data: undefined }) }));
 vi.mock("@/lib/settingsQuery", () => ({
   useGeneralSettings: () => ({ data: { ok: true, data: { integrations: { subscriptions: { claude: true, codex: true, opencodeGo: true, agy: true } } } } }),

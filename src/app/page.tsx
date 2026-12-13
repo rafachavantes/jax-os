@@ -4,7 +4,7 @@ import { useTranslations } from "use-intl";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { useMission } from "@/lib/useMission";
+import { missionEnvelope, useMission } from "@/lib/useMission";
 import { useCockpitSnapshot } from "@/lib/cockpitPrefsQuery";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 import { fetchEnvelope } from "@/lib/api";
@@ -227,9 +227,17 @@ function HomeCockpit() {
     projects.dataUpdatedAt, hub.dataUpdatedAt, prs.dataUpdatedAt, worktrees.dataUpdatedAt,
   ) || mountNow;
   // F2: worktrees is a TRAILING argument (after nowMs), never inserted before it.
+  const projectsEnvelope = useMemo(
+    () => missionEnvelope(projects),
+    [projects.data, projects.isError, projects.error],
+  );
+  const hubEnvelope = useMemo(
+    () => missionEnvelope(hub),
+    [hub.data, hub.isError, hub.error],
+  );
   const mission: Mission = useMemo(
-    () => buildMission(projects.data, hub.data, prsEnvelope, dataStamp, worktrees.data, githubEnabled),
-    [projects.data, hub.data, prsEnvelope, dataStamp, worktrees.data, githubEnabled],
+    () => buildMission(projectsEnvelope, hubEnvelope, prsEnvelope, dataStamp, worktrees.data, githubEnabled),
+    [projectsEnvelope, hubEnvelope, prsEnvelope, dataStamp, worktrees.data, githubEnabled],
   );
   // Restore the saved #main-content offset ONCE, only when the real board is committed: both
   // projects and hub succeeded and readiness is no longer loading. At most three animation frames
