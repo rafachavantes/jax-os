@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func (o *options) classifyTarget(canonical string) (string, error) {
+func (o *options) classifyTarget(canonical string, noGit bool) (string, error) {
 	exists := false
 	if _, err := os.Lstat(canonical); err == nil {
 		exists = true
@@ -41,11 +41,14 @@ func (o *options) classifyTarget(canonical string) (string, error) {
 			return "", err
 		}
 	}
-	if exists && !isEmpty {
+	if exists && !isEmpty && !noGit {
 		return "D", nil
 	}
 	if toplevel != "" {
 		return "B", nil
+	}
+	if exists && !isEmpty {
+		return "D", nil
 	}
 	return "A", nil
 }
@@ -90,7 +93,7 @@ func (o *options) readBranch(canonical string) (string, error) {
 	return strings.TrimSpace(result.Stdout), nil
 }
 
-func (o *options) bootstrapBaseline(canonical, name, stack, branch string, dryRun bool, st *state, hooksMode string, adopted bool) error {
+func (o *options) bootstrapBaseline(canonical, name, stack, branch, preset string, dryRun bool, st *state, hooksMode string, adopted bool) error {
 	if adopted {
 		if err := o.bootstrapAdoptionExcludes(canonical, dryRun, st); err != nil {
 			return err
@@ -113,8 +116,30 @@ func (o *options) bootstrapBaseline(canonical, name, stack, branch string, dryRu
 	if err := o.createOnly(canonical, "CLAUDE.md", []byte("@AGENTS.md\n"), st, dryRun); err != nil {
 		return err
 	}
-	seed := statusSeed(name, branch, detectBuilder(o.lookup), o.now())
+	seed := statusSeed(name, branch, preset, detectBuilder(o.lookup), o.now())
 	return o.writeStatusSeed(canonical, seed, st, dryRun)
+}
+
+func (o *options) executeNoGit(canonical, class string, p *parsed, st *state) error {
+	if err := o.validateNoGitPaths(canonical); err != nil {
+		return err
+	}
+	if class == "A" && !p.dryRun {
+		if err := os.MkdirAll(canonical, 0o755); err != nil {
+			return &refusal{code: "command-failed: mkdir"}
+		}
+	}
+	if err := o.bootstrapDirs(canonical, p.dryRun, st); err != nil {
+		return err
+	}
+	if err := o.createOnly(canonical, ".local/handoff.md", []byte{}, st, p.dryRun); err != nil {
+		return err
+	}
+	if err := o.createOnly(canonical, "CLAUDE.md", []byte("@AGENTS.md\n"), st, p.dryRun); err != nil {
+		return err
+	}
+	seed := statusSeed(p.name, "", p.preset, detectBuilder(o.lookup), o.now())
+	return o.writeStatusSeed(canonical, seed, st, p.dryRun)
 }
 
 func (o *options) bootstrapGitignore(canonical, stack string, dryRun bool, st *state) error {

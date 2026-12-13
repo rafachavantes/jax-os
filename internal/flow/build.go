@@ -94,6 +94,9 @@ func agentsPolicyPreflight(e *Env, repo, baseSHA string) (string, string, error)
 		return "absent", baseSHA, nil
 	}
 	if !controlAgentsTracked(e, repo) {
+		if _, _, err := readSafeAgentsPolicy(e, repo); err != nil {
+			return "", "", err
+		}
 		return "local-only", baseSHA, nil
 	}
 	baseSHA, err := baseSHAForPolicy(e, repo, baseSHA)
@@ -146,9 +149,11 @@ func reserveBuildWorktree(e *Env, repo, worktree, branch string, baseSHA string)
 }
 
 func copyAgentsMD(e *Env, repo, worktree string) error {
-	control := filepath.Join(repo, "AGENTS.md")
-	info, err := os.Stat(control)
-	if err != nil || !info.Mode().IsRegular() {
+	content, found, err := readSafeAgentsPolicy(e, repo)
+	if err != nil {
+		return err
+	}
+	if !found {
 		return nil
 	}
 	dest := filepath.Join(worktree, "AGENTS.md")
@@ -165,10 +170,6 @@ func copyAgentsMD(e *Env, repo, worktree string) error {
 		return Refuse("agents-copy-not-ignored",
 			"hint: the local-only AGENTS.md copy would not be ignored in the build worktree; add it to the shared exclude before dispatching")
 	}
-	content, readErr := os.ReadFile(control)
-	if readErr != nil {
-		return Refuse("build failed: " + bound(readErr.Error(), 200))
-	}
 	fd, createErr := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if createErr != nil {
 		if os.IsExist(createErr) {
@@ -177,7 +178,7 @@ func copyAgentsMD(e *Env, repo, worktree string) error {
 		return Refuse("build failed: " + bound(createErr.Error(), 200))
 	}
 	defer func() { _ = fd.Close() }()
-	if _, writeErr := fd.Write(content); writeErr != nil {
+	if _, writeErr := fd.Write([]byte(content)); writeErr != nil {
 		return Refuse("build failed: " + bound(writeErr.Error(), 200))
 	}
 	return nil
@@ -209,7 +210,7 @@ func DispatchBuild(e *Env, args BuildArgs) (string, error) {
 	if err != nil {
 		return "", Refuse("not-a-git-toplevel")
 	}
-	repo, err := requireToplevel(e, cwd, false)
+	repo, err := requireGitRepoAndPreset(e, cwd, false)
 	if err != nil {
 		return "", err
 	}

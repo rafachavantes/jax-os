@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 // DocReviewTestMarker is the evidence-of-is written for a doc review.
@@ -49,16 +51,72 @@ func ParseThreatModel(text string) string {
 }
 
 func threatModelFor(e *Env, repo string) string {
-	raw, err := os.ReadFile(filepath.Join(repo, "AGENTS.md"))
+	text, found, err := readSafeAgentsPolicy(e, repo)
 	if err != nil {
 		e.printErr("jaxflow: no threat model in AGENTS.md — reviewer gets no threat-model line\n")
 		return ""
 	}
-	mode := ParseThreatModel(string(raw))
+	if !found {
+		if owner, resolved := controlOwner(e, repo); resolved && owner != repo && Contained(owner, e.AllowlistRoot) {
+			text, found, err = readSafeAgentsPolicy(e, owner)
+			if err != nil {
+				found = false
+			}
+		}
+	}
+	return threatModelFromPolicy(e, text, found)
+}
+
+func threatModelFromPolicy(e *Env, text string, found bool) string {
+	if !found {
+		e.printErr("jaxflow: no threat model in AGENTS.md — reviewer gets no threat-model line\n")
+		return ""
+	}
+	mode := ParseThreatModel(text)
 	if mode == "" {
 		e.printErr("jaxflow: no threat model in AGENTS.md — reviewer gets no threat-model line\n")
 	}
 	return mode
+}
+
+// resolveDocReviewRoot resolves a document-review root, allowing a non-Git
+// project whose AGENTS.md declares the `direct` preset.
+func resolveDocReviewRoot(e *Env, cwd string) (string, bool, string, bool, error) {
+	repo, err := requireToplevel(e, cwd, false)
+	if err == nil {
+		text, found, readErr := readSafeAgentsPolicy(e, repo)
+		if readErr != nil {
+			return "", false, "", false, readErr
+		}
+		if !found {
+			owner, resolved := controlOwner(e, repo)
+			if !resolved || !Contained(owner, e.AllowlistRoot) {
+				return "", false, "", false, Refuse("path-outside-allowlist")
+			}
+			if owner != repo {
+				text, found, readErr = readSafeAgentsPolicy(e, owner)
+				if readErr != nil {
+					return "", false, "", false, readErr
+				}
+			}
+		}
+		return repo, true, text, found, nil
+	}
+	canonical := ResolveLoose(cwd)
+	if !Contained(canonical, e.AllowlistRoot) {
+		return "", false, "", false, Refuse("not-a-git-toplevel")
+	}
+	if hasGit, markerErr := core.HasGitAncestor(canonical); markerErr != nil || hasGit {
+		return "", false, "", false, Refuse("not-a-git-toplevel")
+	}
+	text, found, readErr := readSafeAgentsPolicy(e, canonical)
+	if readErr != nil {
+		return "", false, "", false, readErr
+	}
+	if found && core.IsActiveDirectPreset(text) {
+		return canonical, false, text, true, nil
+	}
+	return "", false, "", false, Refuse("not-a-git-toplevel")
 }
 
 // ReviewArgs carries every `review` flag.
@@ -91,7 +149,7 @@ func DispatchReview(e *Env, args ReviewArgs) (string, error) {
 	if err != nil {
 		return "", Refuse("not-a-git-toplevel")
 	}
-	repo, err := requireToplevel(e, cwd, false)
+	repo, isGit, policyText, policyFound, err := resolveDocReviewRoot(e, cwd)
 	if err != nil {
 		return "", err
 	}
@@ -129,7 +187,7 @@ func DispatchReview(e *Env, args ReviewArgs) (string, error) {
 	}
 	preflightErr := Preflight(e, PreflightArgs{
 		Role: "reviewer", Project: project, Phase: phase, Repo: repo, Runtime: selected.Runtime,
-	}, PreflightOptions{AllowUntracked: true, SkipHandoff: true})
+	}, PreflightOptions{AllowUntracked: true, SkipHandoff: true, SkipGit: !isGit})
 	if preflightErr != nil {
 		return "", mapPreflightRefusal(preflightErr)
 	}
@@ -162,7 +220,7 @@ func DispatchReview(e *Env, args ReviewArgs) (string, error) {
 		"caller_session": callerSession, "model": selected.Model, "effort": selected.Effort,
 		"runtime": selected.Runtime, "run_id": runID, "session": session,
 		"no_callback": noCallback(args.NoCallback, caller), "focus": args.Focus,
-		"threat_model":   threatModelFor(e, repo),
+		"threat_model":   threatModelFromPolicy(e, policyText, policyFound),
 		"dispatch_start": ISO8601(e.now()),
 	}
 	if selected.Fallback != "" {

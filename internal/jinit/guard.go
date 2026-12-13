@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 func containsPath(path, root string) bool {
@@ -220,14 +222,127 @@ func isoTimestamp(t time.Time) string {
 	return t.Format("2006-01-02T15:04:05-07:00")
 }
 
-func statusSeed(name, branch, builder string, now time.Time) []byte {
+func statusSeed(name, branch, preset, builder string, now time.Time) []byte {
+	branchLine := ""
+	if branch != "" {
+		branchLine = "branch: " + branch + "\n"
+	}
+	nowText := "Initialised by jax-init; first spec pending."
+	if preset == "direct" {
+		nowText = "Initialised by jax-init (direct); ready for work."
+	}
 	return []byte("---\n" +
 		"project: " + name + "\n" +
 		"stage: spec\n" +
 		"builder: " + builder + "\n" +
-		"branch: " + branch + "\n" +
+		branchLine +
 		"updated: " + isoTimestamp(now) + "\n" +
 		"---\n\n" +
-		"## Now\n" +
-		"Initialised by jax-init; first spec pending.\n")
+		"## Now\n" + nowText + "\n")
+}
+
+func (o *options) validateProfile(name string) error {
+	if !core.ValidProfileName(name) {
+		return &refusal{code: "invalid-profile"}
+	}
+	realJaxosHome, err := filepath.EvalSymlinks(o.jaxosHome)
+	if errors.Is(err, os.ErrNotExist) {
+		return &refusal{code: "profile-not-found"}
+	}
+	if err != nil {
+		return &refusal{code: "profile-invalid"}
+	}
+	profilesDir := filepath.Join(realJaxosHome, "profiles")
+	if _, err := os.Lstat(profilesDir); errors.Is(err, os.ErrNotExist) {
+		return &refusal{code: "profile-not-found"}
+	} else if err != nil {
+		return &refusal{code: "profile-invalid"}
+	}
+	looseProfiles := core.ResolveLoosePath(profilesDir)
+	if looseProfiles == realJaxosHome || !containsPath(looseProfiles, realJaxosHome) {
+		return &refusal{code: "profile-outside-allowlist"}
+	}
+	realProfilesDir, err := filepath.EvalSymlinks(profilesDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return &refusal{code: "profile-not-found"}
+	}
+	if err != nil {
+		return &refusal{code: "profile-invalid"}
+	}
+	if realProfilesDir == realJaxosHome || !containsPath(realProfilesDir, realJaxosHome) {
+		return &refusal{code: "profile-outside-allowlist"}
+	}
+	info, err := os.Stat(realProfilesDir)
+	if err != nil || !info.IsDir() {
+		return &refusal{code: "profile-invalid"}
+	}
+	candidate := filepath.Join(realProfilesDir, name+".md")
+	if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
+		return &refusal{code: "profile-not-found"}
+	} else if err != nil {
+		return &refusal{code: "profile-invalid"}
+	}
+	looseCandidate := core.ResolveLoosePath(candidate)
+	if looseCandidate == realProfilesDir || !containsPath(looseCandidate, realProfilesDir) {
+		return &refusal{code: "profile-outside-allowlist"}
+	}
+	realCandidate, evalErr := filepath.EvalSymlinks(candidate)
+	if errors.Is(evalErr, os.ErrNotExist) {
+		return &refusal{code: "profile-not-found"}
+	}
+	if evalErr != nil {
+		return &refusal{code: "profile-invalid"}
+	}
+	if realCandidate == realProfilesDir || !containsPath(realCandidate, realProfilesDir) {
+		return &refusal{code: "profile-outside-allowlist"}
+	}
+	info, err = os.Stat(realCandidate)
+	if err != nil || !info.Mode().IsRegular() {
+		return &refusal{code: "profile-invalid"}
+	}
+	return nil
+}
+
+func (o *options) validateNoGitPaths(canonical string) error {
+	dirs := []string{
+		".local", ".local/docs", ".local/docs/specs", ".local/docs/plans",
+		".local/reports", ".local/scratch", ".jax-os",
+	}
+	files := []string{".local/handoff.md", "CLAUDE.md", ".jax-os/status.md"}
+	check := func(rel string, leafIsDir bool) error {
+		current := canonical
+		parts := strings.Split(rel, "/")
+		for i, part := range parts {
+			current = filepath.Join(current, part)
+			info, err := os.Lstat(current)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return &refusal{code: "command-failed: " + rel}
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return &refusal{code: "path-outside-allowlist"}
+			}
+			if i < len(parts)-1 || leafIsDir {
+				if !info.IsDir() {
+					return &refusal{code: "command-failed: " + rel}
+				}
+			} else if !info.Mode().IsRegular() {
+				return &refusal{code: "command-failed: " + rel}
+			}
+		}
+		return nil
+	}
+	for _, rel := range dirs {
+		if err := check(rel, true); err != nil {
+			return err
+		}
+	}
+	for _, rel := range files {
+		if err := check(rel, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }

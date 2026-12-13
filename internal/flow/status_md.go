@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/rafachavantes/jax-os/internal/configedit"
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 // StatusManifest is the subset of a run manifest that owns the project card.
@@ -109,7 +110,14 @@ func UpdateStatusMD(e *Env, m StatusManifest) {
 		}
 		updates["branch"] = branch
 	default:
-		updates["branch"] = currentBranch(e, owner)
+		branch := currentBranch(e, owner)
+		isDirect := false
+		if text, found, readErr := readSafeAgentsPolicy(e, owner); readErr == nil && found {
+			isDirect = core.IsActiveDirectPreset(text)
+		}
+		if !isDirect || branch != "" {
+			updates["branch"] = branch
+		}
 	}
 	updates["updated"] = ISO8601(e.now())
 
@@ -362,6 +370,9 @@ func replaceNowSection(body, paragraph, eol string) string {
 	sectionStart := loc[1]
 	rest := body[sectionStart:]
 	replacement := paragraph + eol
+	if strings.HasPrefix(rest, "## ") || strings.HasPrefix(rest, "##\t") {
+		return body[:sectionStart] + replacement + eol + rest
+	}
 	if next := statusNextSectionRe.FindStringIndex(rest); next != nil {
 		return body[:sectionStart] + replacement + body[sectionStart+next[0]:]
 	}
@@ -383,4 +394,50 @@ func parseISOTime(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+type statusUpdateOpts struct {
+	Updates    map[string]string
+	RemoveKeys []string
+	Now        string
+	StaleAfter time.Time
+	CheckStale bool
+}
+
+var (
+	errStatusMissing = errors.New("status missing")
+	errStatusInvalid = errors.New("status invalid")
+	errStatusStale   = errors.New("status stale")
+	errStatusWrite   = errors.New("status write failed")
+)
+
+// writeStatusMDFD applies a validated update to an already-open `.jax-os`
+// directory, shared by jaxflow record.
+func writeStatusMDFD(dirFD int, opts statusUpdateOpts) error {
+	raw, err := readStatusFile(dirFD)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errStatusMissing
+		}
+		return errStatusInvalid
+	}
+	text := string(raw)
+	fields, frontmatter, body, ok := parseStatusFrontmatter(text)
+	if !ok {
+		return errStatusInvalid
+	}
+	if opts.CheckStale && !opts.StaleAfter.IsZero() {
+		if existing := fields["updated"]; existing != "" {
+			if parsed, ok := parseISOTime(existing); ok && !parsed.Before(opts.StaleAfter) {
+				return errStatusStale
+			}
+		}
+	}
+	eol := detectLineEnding(text)
+	newBody := replaceNowSection(body, opts.Now, eol)
+	newFrontmatter := spliceStatusFrontmatter(frontmatter, opts.Updates, opts.RemoveKeys, eol)
+	if err := atomicWriteStatus(dirFD, newFrontmatter+newBody); err != nil {
+		return errStatusWrite
+	}
+	return nil
 }

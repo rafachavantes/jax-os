@@ -11,6 +11,13 @@ wait for confirmation before dispatching. The short path defined in the global
 Workflow rule is the one exception: it is executed by the tech lead, never dispatched
 as a build.
 
+The mandatory `jaxflow build` / `jaxflow review --diff` dispatch requirement above applies
+to Git-preset projects. Projects declaring `**Preset: `direct`**` as the sole active
+preset under `## Deploy policy` in `AGENTS.md` execute directly per
+`workflow/contracts/direct-workflow-contract.md` and their declared local profile (not a
+bypass); publishing or deploying to Production / Live still requires the owner's explicit
+approval.
+
 `jaxflow build` reserves its OWN worktree at `~/repos/<project>-<branch-slug>` — never
 create one by hand or through a worktree skill before dispatching a build; the two do
 not know about each other and would fight over the same reservation.

@@ -11,10 +11,12 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 var (
-	presets        = []string{"single-branch", "single-branch-pr", "dual-branch", "dual-branch-pr"}
+	presets        = []string{"single-branch", "single-branch-pr", "dual-branch", "dual-branch-pr", "direct"}
 	stagingPresets = map[string]struct{}{"dual-branch": {}, "dual-branch-pr": {}}
 	stacks         = []string{"nextjs", "python", "other"}
 	hookModes      = []string{"auto", "preserve"}
@@ -86,7 +88,7 @@ func Run(args []string, opts Options) int {
 	if runErr != nil {
 		created, ran := renderPlan(st.plan, p.dryRun)
 		var head any
-		if canonical != "" {
+		if canonical != "" && !p.noGit {
 			if value, ok := o.currentHead(canonical, p.dryRun); ok {
 				head = value
 			}
@@ -98,8 +100,10 @@ func Run(args []string, opts Options) int {
 	}
 	created, ran := renderPlan(st.plan, p.dryRun)
 	var head any
-	if value, ok := o.currentHead(canonical, p.dryRun); ok {
-		head = value
+	if !p.noGit {
+		if value, ok := o.currentHead(canonical, p.dryRun); ok {
+			head = value
+		}
 	}
 	emit(o.stdout, envelope{Path: pathStr, Created: created, Kept: st.kept, Ran: ran, Refused: nil, Head: head})
 	return 0
@@ -112,13 +116,59 @@ func (o *options) execute(p *parsed, st *state, pathStr, canonical *string) erro
 	if !validCommitSubject(p.subject) {
 		return &refusal{code: "invalid-commit-subject"}
 	}
+	if p.profileSet || p.profile != "" {
+		if p.preset != "direct" {
+			return &refusal{code: "profile-requires-direct"}
+		}
+		if strings.TrimSpace(p.profile) == "" {
+			return &refusal{code: "invalid-profile"}
+		}
+		if err := o.validateProfile(p.profile); err != nil {
+			return err
+		}
+	}
+	if p.noGit {
+		if p.preset != "direct" {
+			return &refusal{code: "no-git-requires-direct"}
+		}
+		if p.remote {
+			return &refusal{code: "no-git-remote-conflict"}
+		}
+		if p.hooksSet || p.subjectSet {
+			return &refusal{code: "no-git-git-flag-conflict"}
+		}
+	}
 	resolved, err := resolvePath(p.path)
 	if err != nil || !containsPath(resolved, o.allowlistRoot) {
 		return &refusal{code: "path-outside-allowlist"}
 	}
 	*canonical = resolved
 	*pathStr = resolved
-	class, err := o.classifyTarget(resolved)
+	if p.noGit {
+		if info, statErr := os.Lstat(resolved); statErr == nil && info.IsDir() {
+			if _, err := os.Lstat(filepath.Join(resolved, ".git")); err == nil || !errors.Is(err, os.ErrNotExist) {
+				return &refusal{code: "path-is-git-repo"}
+			}
+		}
+		if hasGit, err := core.HasGitAncestor(filepath.Dir(resolved)); err != nil || hasGit {
+			return &refusal{code: "path-nested-in-repo"}
+		}
+		class, err := o.classifyTarget(resolved, true)
+		if err != nil {
+			return err
+		}
+		switch class {
+		case "B":
+			return &refusal{code: "path-nested-in-repo"}
+		case "C":
+			return &refusal{code: "path-is-git-repo"}
+		case "A", "D":
+			return o.executeNoGit(resolved, class, p, st)
+		default:
+			return &refusal{code: "command-failed"}
+		}
+	}
+	class, err := o.classifyTarget(resolved, false)
 	if err != nil {
 		return err
 	}
@@ -199,7 +249,7 @@ func (o *options) execute(p *parsed, st *state, pathStr, canonical *string) erro
 			return err
 		}
 	}
-	if err := o.bootstrapBaseline(resolved, p.name, p.stack, branch, p.dryRun, st, p.hooks, adopted); err != nil {
+	if err := o.bootstrapBaseline(resolved, p.name, p.stack, branch, p.preset, p.dryRun, st, p.hooks, adopted); err != nil {
 		return err
 	}
 	if adopted {

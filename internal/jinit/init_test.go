@@ -807,7 +807,7 @@ func TestAllowlistRootFallsBackToHomeRepos(t *testing.T) {
 }
 
 func TestWriteStatusSeedAtomicConcurrency(t *testing.T) {
-	wantSeed := statusSeed("Atomic App", "main", "tech-lead", fixedNow())
+	wantSeed := statusSeed("Atomic App", "main", "single-branch", "tech-lead", fixedNow())
 	for round := 0; round < 30; round++ {
 		root := t.TempDir()
 		target := filepath.Join(root, "app")

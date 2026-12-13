@@ -29,6 +29,7 @@ Commands:
   pr open <branch>         Open a GitHub PR for a PR-preset delivery
   release                  Cut the staging -> production promotion PR
   merge <branch>           Merge an owner-approved branch
+  record                   Record direct-workflow progress in status/report
 `
 
 func usageError(e *Env, message string) int {
@@ -117,6 +118,8 @@ func RunCLI(argv []string, e *Env) int {
 		return runReviewCLI(e, argv[1:])
 	case "build":
 		return runBuildCLI(e, argv[1:])
+	case "record":
+		return runRecordCLI(e, argv[1:])
 	default:
 		return usageError(e, "unknown command: "+argv[0])
 	}

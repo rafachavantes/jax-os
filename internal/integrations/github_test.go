@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -331,5 +332,70 @@ func TestGetPrsForProjectsViewerFailureIsShared(t *testing.T) {
 	}
 	if got := len(runner.callsNamed("gh")); got != 1 {
 		t.Fatalf("viewer failures must be memoized: %d calls", got)
+	}
+}
+
+func TestGetPrsForProjectsSkipsConfirmedNonGitDirectProject(t *testing.T) {
+	reposRoot := t.TempDir()
+	const directPolicy = "## Deploy policy\n\n**Preset: `direct`**\n"
+	for _, path := range []string{
+		filepath.Join(reposRoot, "direct-nogit", "AGENTS.md"),
+		filepath.Join(reposRoot, "direct-corrupt", "AGENTS.md"),
+		filepath.Join(reposRoot, "parent-git", "nested-direct", "AGENTS.md"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(directPolicy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(reposRoot, "direct-corrupt", ".git"), []byte("not a gitdir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(reposRoot, "parent-git", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeCmdRunner{respond: func(cmd host.Command) (host.CommandResult, error) {
+		path := ""
+		for i, arg := range cmd.Args {
+			if arg == "-C" && i+1 < len(cmd.Args) {
+				path = cmd.Args[i+1]
+			}
+		}
+		if strings.Contains(path, "direct-corrupt") {
+			return host.CommandResult{Stderr: "fatal: not a git repository"}, errors.New("exit status 128")
+		}
+		if cmd.Name == "git" {
+			return host.CommandResult{Stdout: "git@github.com:o/r.git"}, nil
+		}
+		if containsArg(cmd.Args, "pr") {
+			return host.CommandResult{Stdout: "[]"}, nil
+		}
+		return host.CommandResult{}, errors.New("unexpected")
+	}}
+	projects := []host.Project{
+		{Dir: "direct-nogit"},
+		{Dir: "direct-corrupt"},
+		{Dir: "nested-direct", Path: "parent-git/nested-direct"},
+	}
+	out := GetPrsForProjects(context.Background(), runner, reposRoot, projects, PrScopeAll)
+	direct := out["direct-nogit"]
+	if !direct.OK || direct.Prs == nil || len(*direct.Prs) != 0 || *direct.Truncated {
+		t.Fatalf("direct-nogit = %+v", direct)
+	}
+	for _, call := range runner.callsNamed("git") {
+		for i, arg := range call.Args {
+			if arg == "-C" && i+1 < len(call.Args) && strings.Contains(call.Args[i+1], "direct-nogit") {
+				t.Fatal("git must not run for a confirmed non-git direct project")
+			}
+		}
+	}
+	if out["direct-corrupt"].OK {
+		t.Fatal("corrupt .git project must still run the git probe and fail")
+	}
+	nested := out["nested-direct"]
+	if !nested.OK || nested.Prs == nil || len(*nested.Prs) != 0 {
+		t.Fatalf("nested-direct = %+v", nested)
 	}
 }

@@ -330,6 +330,28 @@ flag. PR presets retain `merge`/`squash`/`rebase`/`auto`; other local presets ca
 set this field. See `jaxflow merge --help`, `jax-init --help`, and
 `workflow/contracts/merge-contract.md` for the delivery and retry rules.
 
+### Direct preset and local project profiles
+
+Projects that execute changes directly in an external platform, or that cannot use a
+Git builder pipeline, initialize with the `direct` preset instead:
+
+```text
+jax-init --preset direct [--no-git] [--profile <name>] --path <path> --name "<name>" \
+  --stack other --threat-model <mode>
+```
+
+Reusable local project profiles live at `$JAXOS_HOME/profiles/<name>.md` (default
+`~/.jax-os/profiles/<name>.md`); `<name>` must match `[a-z0-9]+(?:-[a-z0-9]+)*`
+(1–64 chars). `jax-init` validates the profile's regular-file and symlink containment
+but never writes the project's `AGENTS.md`: complete the guidance there with a
+`## Deploy policy` declaring `**Preset: `direct`**` (and optionally
+`- Profile: `<name>``), which the `jax-init` skill does on its Step 4. Record progress and
+verification evidence with `jaxflow record` (see `workflow/contracts/direct-workflow-contract.md`).
+
+Apply the updated global-rule wording on existing installations through `/settings` →
+Jax Rules (explicit, audited, backup-first); the installer only seeds missing slots on
+boot.
+
 ### Git commit hook
 
 `jax-init` installs its `commit-msg` hook in the repository's native Git metadata

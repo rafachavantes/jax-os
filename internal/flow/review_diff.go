@@ -179,7 +179,7 @@ func DispatchDiffReview(e *Env, args ReviewArgs) (string, error) {
 	if err != nil {
 		return "", Refuse("not-a-git-toplevel")
 	}
-	repo, err := requireToplevel(e, cwd, false)
+	repo, err := requireGitRepoAndPreset(e, cwd, false)
 	if err != nil {
 		return "", err
 	}

@@ -13,8 +13,14 @@ through `jaxflow`.
 
 `review`, `build` and `merge` share the rules below. `status`, `result` and `cancel` read
 the run ledger only — they need no git repo, no caller identity, and touch no status file.
+`record` is a synchronous, non-ledger command for `Preset: direct` projects: it needs no
+caller identity and writes `.local/reports/` plus the project's `.jax-os/status.md`.
 
-- **Run it from inside a git repo.** Anywhere else refuses `not-a-git-toplevel`.
+- **Run it from inside a git repo.** Anywhere else refuses `not-a-git-toplevel`. The two
+  exceptions are `review --spec|--plan` and `record` on a non-Git `Preset: direct`
+  project: both run from the project root (still inside the allowlist, with no `.git` on
+  the directory or any ancestor). `build`, `review --diff`, `pr open`, `release`, and
+  `merge` refuse `preset-not-git` on every `direct` project, with or without `.git`.
 - **Caller identity.** jaxflow reads `CLAUDECODE` / `CODEX_THREAD_ID` /
   `ANTIGRAVITY_AGENT` (or `ANTIGRAVITY_CONVERSATION_ID`) from the environment to know
   which tech lead is calling. `--from claude|codex|agy` is REQUIRED whenever MORE THAN ONE
@@ -56,12 +62,15 @@ the run ledger only — they need no git repo, no caller identity, and touch no 
   `jaxflow status` / `jaxflow result <run_id>`) directly — `wait` also recovers from the
   ledger's `run-finished` row and pending-delivery spool.
 - **`.jax-os/status.md`** is rewritten as a by-product of a finished run and of `merge`,
-  always in the CONTROL repo — a run dispatched from inside a linked worktree updates the
-  control repo's card, never the worktree's (`build`, `review` and `merge` all share this).
-  Best-effort: a repo with no such file, or one whose frontmatter does not parse, is
-  skipped with a note, and a newer run's write is never overwritten by an older one.
-  Never hand-edit it, and never instruct a builder to touch one — the wrapper is the
-  only writer.
+  and directly by `jaxflow record` (for `Preset: direct` projects) — always in the
+  CONTROL repo — a run dispatched from inside a linked worktree updates the control repo's
+  card, never the worktree's (`build`, `review`, `merge` and `record` all share this).
+  Run-driven updates (`build`, `review`, `merge`, `pr open`) are best-effort: a repo with
+  no such file, or one whose frontmatter does not parse, is skipped with a note, and a
+  newer run's write is never overwritten by an older one. `jaxflow record` is NOT
+  best-effort: it fails explicitly (`status-missing` or `status-invalid`) on a missing or
+  unparseable status file. Never hand-edit it, and never instruct a builder to touch one —
+  the wrapper is the only writer.
 - **Runtime capability coverage** (which signals each runtime actually delivers — run
   started/finished, turn-stopped, questions, callbacks, last-tool-used, subagent
   start/stop) is a committed reference table, not a guess:
@@ -365,6 +374,49 @@ jaxflow review --diff a1b2c3d4e5f6 --since <prior_diff_review_run_id>
 
 `status`/`result`/`cancel` work identically on a `diff` review's `run_id` as on any other run.
 
+## Record direct-workflow progress
+
+```
+jaxflow record --stage <spec|build|review|test|ship> --summary "<text>" \
+  [--branch "<env-or-branch>"] [--gate <awaiting-approval|blocked>] \
+  [--outcome <in-progress|done|blocked|failed>] \
+  [--evidence "<text>"]... [--pending "<text>"]... [--no-report]
+```
+
+Works only on a project whose `AGENTS.md` declares `direct` as the sole active preset
+(`preset-not-direct` otherwise; a linked worktree refuses `record-linked-worktree`, so run
+it from the main checkout). It atomically publishes a private `0600`
+`.local/reports/direct-<timestamp>-<hex>.md` report (unless `--no-report`) and then
+atomically updates `.jax-os/status.md` (`stage`, `builder: direct`, `updated`, `## Now`,
+optional `branch`, optional `gate`), preserving unmanaged frontmatter and following
+sections. It never writes the run/merge ledger, Git refs, worktrees, or commits, and
+never fabricates a build or an approval.
+
+- `--outcome` defaults to `in-progress` when `--gate awaiting-approval` (even with
+  `--stage ship`), `blocked` when `--gate blocked`, `done` when there is no `--gate` and
+  `--stage ship`, otherwise `in-progress`. Explicit `--outcome done` with a gate refuses
+  `record-invalid-outcome`.
+- `--evidence` and `--pending` are repeatable; each value must be trimmed non-empty
+  single-line text with no control characters (cap 4000 runes each, 16000 total) and
+  becomes one bullet. `--summary` must be trimmed non-empty single-line text, at most 300
+  runes, and must not start with `#` (`record-invalid-summary`). `--branch` is optional,
+  single-line, at most 128 runes.
+- `--no-report` persists only `stage`, `summary`, optional `branch`, optional `gate`,
+  `builder: direct`, and `updated`; combining it with `--evidence`, `--pending`, or an
+  explicit `--outcome` refuses `record-no-report-conflict`.
+- Refuse any `//` (URLs, scheme-relative links, Markdown links), any query-bearing path
+  (`?` followed by non-whitespace), or a recognized secret with `record-secret-detected`
+  (`--summary`, `--branch`, `--evidence`, `--pending`). Record plain descriptions,
+  issue/artifact IDs, or relative paths without queries instead. All persisted free-text
+  fields also pass through redaction.
+- Other refusals: `record-invalid-stage|branch|gate|evidence|pending`,
+  `record-field-too-long`, `status-missing`, `status-invalid`, `status-write-failed`,
+  `report-write-failed`, and `path-outside-allowlist`. A `status-write-failed` after the
+  report was published includes the published report path in the hint.
+
+On a non-Git `direct` project, `review --spec|--plan` also works: it skips the Git
+preflight and reads the project's `AGENTS.md` safely before allocating the run.
+
 ## Open a PR (PR presets)
 
 ```
@@ -496,7 +548,8 @@ empty, whitespace, leading dash, over 512 UTF-16 code units, unencodable, or rej
 target), `merge-failed`,
 `checks-failed`, `checks-dirtied-tree` (the checks modified a tracked file),
 `push-failed`, `preset-unknown` (two preset blocks, one that does not name a delivery
-target, or a name outside the five valid presets — the hint lists them), `merge-policy-invalid`
+target, or a name outside the four valid Git presets — the hint lists them; `direct` is
+refused earlier as `preset-not-git`), `merge-policy-invalid`
 (a malformed, duplicated, out-of-block, or preset-incompatible `Merge method`/`Merge subject`,
 or an attributed PR title/phase), `merge-method-unavailable` (an `auto` query without usable
 capability flags), `hub-unreachable` (the audit POST failed after the commit), `hub-rejected: <status> <hub error>`

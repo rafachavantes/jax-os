@@ -72,7 +72,7 @@ project: <display name>
 stage: spec | build | review | test | ship
 gate: awaiting-approval | blocked        # OPTIONAL — omit when nothing waits on a human
 builder: <free text>
-branch: <branch>
+branch: <branch, optional>
 tmux: <session name, optional>
 flag: <badge, optional>
 updated: <ISO-8601 with offset>
@@ -81,6 +81,9 @@ updated: <ISO-8601 with offset>
 ## Now
 First paragraph after "## Now" surfaces on the card.
 ```
+
+`branch` may be omitted when a project has no Git or platform branch (for example a
+`--no-git` `direct` project); never write a trailing-space `branch: ` line.
 
 **`gate` is a commitment, not an activity.** Write it ONLY when a human decision is pending:
 `awaiting-approval` (someone owes an approval) or `blocked` (needs a human now). Omit the field
@@ -92,3 +95,18 @@ Do not write `state:`. If a file still has it from before, `gate` wins when both
 **Role of this file:** advisory, best-effort, dashboard-only. A stale file makes only
 the dashboard card stale — nothing in the workflow blocks on it. It is NEVER workflow
 state; the run's truth is `report.md` plus the wrapper's events.
+
+## DIRECT RECORD FILE (direct-<timestamp>-<hex>.md)
+
+`Preset: direct` projects record progress with `jaxflow record`, which publishes
+`<repo>/.local/reports/direct-<YYYYMMDD-HHMMSS>-<6hex>.md` atomically, owner read/write
+only (`0600`), without touching the build/review/merge run ledger. Its frontmatter carries
+`record_id`, `project`, `kind: direct`, `stage`, `outcome`, optional `branch`, optional
+`gate`, `recorded_at`, and `summary`; the body carries `## Verification & Evidence` and
+`## Pending & Approvals` bullets.
+
+On a `Preset: direct` project, the ONLY authorized writers of `.jax-os/status.md` are:
+
+1. `jax-init` — the initial seed.
+2. `jaxflow record` — direct progress, evidence, and gate updates.
+3. `jaxflow review --spec|--plan` — when an optional document review is run.

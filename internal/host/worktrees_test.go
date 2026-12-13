@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -137,5 +141,92 @@ func TestWorktreeResultWireShape(t *testing.T) {
 	}
 	if string(payload) != `{"ok":false,"error":"boom"}` {
 		t.Fatalf("error shape = %s", payload)
+	}
+}
+
+func TestCollectWorktreesSkipsConfirmedNonGitDirectProject(t *testing.T) {
+	reposRoot := t.TempDir()
+	const directPolicy = "## Deploy policy\n\n**Preset: `direct`**\n"
+	writeFile(t, filepath.Join(reposRoot, "direct-nogit", "AGENTS.md"), directPolicy)
+	writeFile(t, filepath.Join(reposRoot, "direct-corrupt", "AGENTS.md"), directPolicy)
+	writeFile(t, filepath.Join(reposRoot, "direct-corrupt", ".git"), "not a gitdir\n")
+	writeFile(t, filepath.Join(reposRoot, "parent-git", "nested-direct", "AGENTS.md"), directPolicy)
+	if err := os.MkdirAll(filepath.Join(reposRoot, "parent-git", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var callMu sync.Mutex
+	calls := map[string]int{}
+	runner := &fakeRunner{respond: func(cmd Command) (CommandResult, error) {
+		path := cmd.Args[1]
+		callMu.Lock()
+		calls[path]++
+		callMu.Unlock()
+		if strings.Contains(path, "direct-corrupt") {
+			return CommandResult{}, errors.New("fatal: not a git repository")
+		}
+		return CommandResult{Stdout: "worktree " + filepath.Join(reposRoot, "parent-git") + "\nbranch refs/heads/main\n"}, nil
+	}}
+	ledgerCalls := map[string]int{}
+	sessionsCalls := map[string]int{}
+	ledgerFn := func(project string) ([]WorktreeLedgerRow, error) {
+		ledgerCalls[project]++
+		return nil, nil
+	}
+	sessionsFn := func(project string) (map[string]*string, error) {
+		sessionsCalls[project]++
+		return map[string]*string{}, nil
+	}
+	projects := []Project{
+		{Dir: "direct-nogit"},
+		{Dir: "direct-corrupt"},
+		{Dir: "nested-direct", Path: "parent-git/nested-direct"},
+	}
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	out, err := CollectWorktrees(context.Background(), runner, reposRoot, projects, ledgerFn, sessionsFn, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := out["direct-nogit"]
+	if !direct.OK || direct.Count == nil || *direct.Count != 0 || direct.OldestAgeDays == nil || *direct.OldestAgeDays != 0 ||
+		direct.Sessions == nil || len(*direct.Sessions) != 0 {
+		t.Fatalf("direct-nogit = %+v", direct)
+	}
+	if calls[filepath.Join(reposRoot, "direct-nogit")] != 0 {
+		t.Fatal("git must not run for a confirmed non-git direct project")
+	}
+	if ledgerCalls["direct-nogit"] != 0 || sessionsCalls["direct-nogit"] != 0 {
+		t.Fatal("ledger/sessions must not run for a confirmed non-git direct project")
+	}
+	if out["direct-corrupt"].OK {
+		t.Fatal("corrupt .git project must still run the git probe and fail")
+	}
+	nested := out["nested-direct"]
+	if !nested.OK || calls[filepath.Join(reposRoot, "parent-git", "nested-direct")] == 0 {
+		t.Fatalf("nested-direct = %+v (calls=%v)", nested, calls)
+	}
+}
+
+func TestCollectWorktreesSkipsDirectProjectUnderSymlinkedRoot(t *testing.T) {
+	realRoot := t.TempDir()
+	const directPolicy = "## Deploy policy\n\n**Preset: `direct`**\n"
+	writeFile(t, filepath.Join(realRoot, "direct-nogit", "AGENTS.md"), directPolicy)
+	linkedRoot := filepath.Join(t.TempDir(), "repos")
+	if err := os.Symlink(realRoot, linkedRoot); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{respond: func(cmd Command) (CommandResult, error) {
+		t.Fatalf("git must not run, got %v", cmd.Args)
+		return CommandResult{}, nil
+	}}
+	out, err := CollectWorktrees(context.Background(), runner, linkedRoot,
+		[]Project{{Dir: "direct-nogit"}},
+		func(string) ([]WorktreeLedgerRow, error) { return nil, nil },
+		func(string) (map[string]*string, error) { return map[string]*string{}, nil },
+		time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out["direct-nogit"].OK || out["direct-nogit"].Count == nil || *out["direct-nogit"].Count != 0 {
+		t.Fatalf("result = %+v", out["direct-nogit"])
 	}
 }

@@ -559,6 +559,10 @@ func TestFlowDeliveryCommandsUseDefaultEnvCwd(t *testing.T) {
 	bin := ensureBinary(t)
 	nonGitDir := t.TempDir()
 	jaxosHome := t.TempDir()
+	reposRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(jaxosHome, "settings.json"), []byte("{\"reposRoot\": "+strconv.Quote(reposRoot)+"}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	env := replaceEnv(baseEnv(), "PATH", restrictedPATH(t))
 	env = replaceEnv(env, "JAXOS_HOME", jaxosHome)
 	env = replaceEnv(env, "GIT_CONFIG_NOSYSTEM", "1")
@@ -585,7 +589,10 @@ func TestFlowDeliveryCommandsUseDefaultEnvCwd(t *testing.T) {
 		})
 	}
 
-	gitDir := t.TempDir()
+	gitDir := filepath.Join(reposRoot, "repo")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	initCmd := exec.Command("git", "init", "-b", "main")
 	initCmd.Dir = gitDir
 	initCmd.Env = env
@@ -609,6 +616,33 @@ func TestFlowDeliveryCommandsUseDefaultEnvCwd(t *testing.T) {
 			}
 			if code != 2 || !strings.Contains(stderr, tc.wantCode) {
 				t.Fatalf("code = %d, stderr = %q, want 2 %s", code, stderr, tc.wantCode)
+			}
+		})
+	}
+
+	outsideDir := t.TempDir()
+	outsideInit := exec.Command("git", "init", "-b", "main")
+	outsideInit.Dir = outsideDir
+	outsideInit.Env = env
+	if out, err := outsideInit.CombinedOutput(); err != nil {
+		t.Fatalf("git init outside allowlist: %v\n%s", err, out)
+	}
+	outsideCases := []struct {
+		name string
+		args []string
+	}{
+		{"merge", []string{"flow", "merge", "feat", "--sha", sha, "--phase", "P", "--checks", "true", "--target", "main", "--from", "claude"}},
+		{"pr open", []string{"flow", "pr", "open", "feat", "--sha", sha, "--target", "main", "--title", "T", "--from", "claude"}},
+		{"release", []string{"flow", "release", "--from", "claude"}},
+	}
+	for _, tc := range outsideCases {
+		t.Run("outside-allowlist/"+tc.name, func(t *testing.T) {
+			code, _, stderr := runBinaryInDir(t, bin, outsideDir, env, "", tc.args...)
+			if strings.Contains(stderr, "panic:") {
+				t.Fatalf("panicked: %s", stderr)
+			}
+			if code != 2 || !strings.Contains(stderr, "path-outside-allowlist") {
+				t.Fatalf("code = %d, stderr = %q, want 2 path-outside-allowlist", code, stderr)
 			}
 		})
 	}

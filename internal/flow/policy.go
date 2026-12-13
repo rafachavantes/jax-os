@@ -2,10 +2,11 @@ package flow
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 var presetLineRe = regexp.MustCompile(`(?m)^\*\*Preset: ` + "`" + `([a-z0-9]+(?:-[a-z0-9]+)*)` + "`" + `\*\*`)
@@ -17,6 +18,8 @@ var mergeDirectiveValueRe = regexp.MustCompile("^[ \\t]*`([A-Za-z][A-Za-z-]*)`[ 
 var targetStopRe = regexp.MustCompile(`(?m)^[ \t]*(?:[-*+][ \t]+|#{1,6}[ \t]+|\*\*Preset:)`)
 
 var targetTokenRe = regexp.MustCompile("`([a-z0-9][a-z0-9/_-]*)`")
+
+const directPreset = "direct"
 
 var localPresets = []string{"single-branch", "dual-branch"}
 var prPresets = []string{"single-branch-pr", "dual-branch-pr"}
@@ -42,17 +45,87 @@ type presetDetails struct {
 	Text  string
 }
 
-func presetBlockDetails(e *Env, repo string) (presetDetails, error) {
-	policyPath := filepath.Join(repo, "AGENTS.md")
-	text, err := os.ReadFile(policyPath)
+func readSafeAgentsPolicy(e *Env, root string) (string, bool, error) {
+	text, found, err := core.ReadSafeAgentsPolicy(root, e.AllowlistRoot)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return presetDetails{}, nil
+		if errors.Is(err, core.ErrPolicyOutsideAllowlist) {
+			return "", false, Refuse("path-outside-allowlist")
 		}
-		return presetDetails{}, Refuse("preset-unknown", "hint: "+policyPath+" exists but could not be read: "+bound(err.Error(), 200))
+		return "", false, Refuse("preset-unknown", "hint: "+filepath.Join(root, "AGENTS.md")+" could not be read safely")
 	}
-	body := string(text)
+	return text, found, nil
+}
+
+// requireGitRepoAndPreset resolves the repository root and refuses projects
+// whose AGENTS.md declares the `direct` preset.
+func requireGitRepoAndPreset(e *Env, cwd string, strict bool) (string, error) {
+	repo, err := requireToplevel(e, cwd, strict)
+	if err == nil {
+		if !Contained(repo, e.AllowlistRoot) {
+			return "", Refuse("path-outside-allowlist")
+		}
+		owner, resolved := controlOwner(e, repo)
+		if !resolved || !Contained(owner, e.AllowlistRoot) {
+			return "", Refuse("path-outside-allowlist")
+		}
+		text, found, readErr := readSafeAgentsPolicy(e, owner)
+		if readErr != nil {
+			return "", readErr
+		}
+		if found {
+			presets := core.ActiveDeployPolicyPresets(text)
+			if len(presets) == 1 && presets[0] == directPreset {
+				return "", Refuse("preset-not-git", "hint: project uses Preset: direct; execute directly and track with jaxflow record")
+			}
+			if len(presets) > 1 {
+				return "", Refuse("preset-unknown")
+			}
+		}
+		return repo, nil
+	}
+	if r, ok := asRefusal(err); ok && r.Code == "not-a-git-toplevel" {
+		canonical := ResolveLoose(cwd)
+		if Contained(canonical, e.AllowlistRoot) {
+			text, found, readErr := readSafeAgentsPolicy(e, canonical)
+			if readErr != nil {
+				return "", readErr
+			}
+			if found && core.IsActiveDirectPreset(text) {
+				return "", Refuse("preset-not-git", "hint: project uses Preset: direct; execute directly and track with jaxflow record")
+			}
+		}
+	}
+	return "", err
+}
+
+func presetBlockDetails(e *Env, repo string) (presetDetails, error) {
+	body, found, err := readSafeAgentsPolicy(e, repo)
+	if err != nil {
+		return presetDetails{}, err
+	}
+	if !found {
+		return presetDetails{}, nil
+	}
 	matches := presetLineRe.FindAllStringSubmatchIndex(body, -1)
+	var maskedAt map[int]core.MaskedLine
+	active := matches[:0]
+	for _, m := range matches {
+		if body[m[2]:m[3]] == directPreset {
+			if maskedAt == nil {
+				maskedLines := core.MaskedPolicyLines(body)
+				maskedAt = make(map[int]core.MaskedLine, len(maskedLines))
+				for _, ml := range maskedLines {
+					maskedAt[ml.Offset] = ml
+				}
+			}
+			ml, ok := maskedAt[m[0]]
+			if !ok || !ml.Active || !presetLineRe.MatchString(ml.Line) {
+				continue
+			}
+		}
+		active = append(active, m)
+	}
+	matches = active
 	if len(matches) == 0 {
 		return presetDetails{Text: body}, nil
 	}

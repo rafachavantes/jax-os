@@ -138,6 +138,11 @@ type parsed struct {
 	preset      string
 	stack       string
 	threatModel string
+	profile     string
+	profileSet  bool
+	noGit       bool
+	hooksSet    bool
+	subjectSet  bool
 	remote      bool
 	hooks       string
 	subject     string
@@ -156,10 +161,22 @@ func parseArgs(args []string) (*parsed, error) {
 	fs.BoolVar(&p.remote, "remote", false, "create GitHub remote")
 	fs.StringVar(&p.hooks, "hooks", "auto", "hook installation mode")
 	fs.StringVar(&p.subject, "initial-commit-subject", "chore: bootstrap", "bootstrap commit subject")
+	fs.StringVar(&p.profile, "profile", "", "local project profile")
+	fs.BoolVar(&p.noGit, "no-git", false, "initialize without Git")
 	fs.BoolVar(&p.dryRun, "dry-run", false, "plan only")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "profile":
+			p.profileSet = true
+		case "hooks":
+			p.hooksSet = true
+		case "initial-commit-subject":
+			p.subjectSet = true
+		}
+	})
 	if fs.NArg() > 0 {
 		return nil, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
