@@ -134,11 +134,11 @@ export function Topbar({
 
   const projectsEnvelope = useMemo(
     () => missionEnvelope(projects),
-    [projects.data, projects.isError, projects.error],
+    [projects.data, projects.isError, projects.error, projects.errorUpdatedAt],
   );
   const hubEnvelope = useMemo(
     () => missionEnvelope(hub),
-    [hub.data, hub.isError, hub.error],
+    [hub.data, hub.isError, hub.error, hub.errorUpdatedAt],
   );
   const mission = useMemo(
     () => buildMission(projectsEnvelope, hubEnvelope, undefined, dataStamp),

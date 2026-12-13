@@ -18,9 +18,10 @@ export function missionEnvelope<T>(query: {
   data: Envelope<T> | undefined;
   isError?: boolean;
   error?: unknown;
+  errorUpdatedAt?: number;
 }): Envelope<T> | undefined {
   if (query.data !== undefined) return query.data;
-  if (query.isError) {
+  if (query.isError || (query.errorUpdatedAt ?? 0) > 0) {
     return {
       ok: false as const,
       error: query.error instanceof Error ? query.error.message : "unavailable",

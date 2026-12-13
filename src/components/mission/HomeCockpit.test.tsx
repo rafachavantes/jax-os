@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installTestDom } from "@/spa/testDom";
 
 const harness = vi.hoisted(() => ({
-  results: new Map<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number }>(),
+  results: new Map<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number; errorUpdatedAt?: number }>(),
   calls: [] as { key: string; enabled?: boolean }[],
 }));
 
@@ -22,8 +22,8 @@ vi.mock("@tanstack/react-query", () => ({
     harness.calls.push({ key, enabled: opts.enabled });
     const entry = harness.results.get(key);
     return entry
-      ? { dataUpdatedAt: 0, error: undefined, ...entry }
-      : { data: undefined, isError: false, error: undefined, dataUpdatedAt: 0 };
+      ? { dataUpdatedAt: 0, errorUpdatedAt: 0, error: undefined, ...entry }
+      : { data: undefined, isError: false, error: undefined, dataUpdatedAt: 0, errorUpdatedAt: 0 };
   },
 }));
 
@@ -41,10 +41,10 @@ const HUB = {
 };
 const COCKPIT = { ok: true, data: { revision: 1, layout: null, prScope: "mine" } };
 
-function seed(over: Record<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number }> = {}) {
+function seed(over: Record<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number; errorUpdatedAt?: number }> = {}) {
   harness.results.clear();
   harness.calls.length = 0;
-  const base: Record<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number }> = {
+  const base: Record<string, { data: unknown; isError: boolean; error?: unknown; dataUpdatedAt?: number; errorUpdatedAt?: number }> = {
     "mission:cockpit-prefs": { data: COCKPIT, isError: false },
     "mission:projects:": { data: { ok: true, data: { projects: [PROJECT], skipped: 0, reposRoot: "/repos" } }, isError: false },
     "mission:hub:": { data: { ok: true, data: HUB }, isError: false },
@@ -290,6 +290,59 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
       expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
       expect(dom.container.textContent).toContain("titleUnknown");
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stays out of skeleton during refetch retry after initial failure and renders live hub data on recovery", () => {
+    seed({
+      "mission:projects:": PROJECTS_FRESH,
+      "mission:hub:": {
+        data: undefined,
+        isError: true,
+        error: new Error("hub down"),
+        dataUpdatedAt: 0,
+        errorUpdatedAt: 1000,
+      },
+      "mission:prs:scope=mine": PRS_SETTLED,
+      "environment:resources": ENV_SETTLED,
+    });
+    const dom = installTestDom();
+    try {
+      dom.mount(createElement(MissionPage));
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.container.textContent).toContain("titleUnknown");
+
+      harness.results.set("mission:hub:", {
+        data: undefined,
+        isError: false,
+        error: null,
+        dataUpdatedAt: 0,
+        errorUpdatedAt: 1000,
+      });
+      dom.rerender(createElement(MissionPage));
+
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.container.textContent).toContain("titleUnknown");
+
+      harness.results.set("mission:hub:", {
+        data: { ok: true, data: HUB_WITH_REQUESTS },
+        isError: false,
+        error: null,
+        dataUpdatedAt: Date.parse("2026-11-19T00:00:10.000Z"),
+        errorUpdatedAt: 1000,
+      });
+      dom.rerender(createElement(MissionPage));
+
+      expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.container.textContent).toContain("title:5");
+      expect(dom.container.textContent).toContain("Pergunta 1?");
+      expect(dom.container.textContent).not.toContain("titleUnknown");
     } finally {
       dom.unmount();
       vi.unstubAllGlobals();

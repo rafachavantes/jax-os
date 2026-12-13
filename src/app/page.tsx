@@ -229,11 +229,11 @@ function HomeCockpit() {
   // F2: worktrees is a TRAILING argument (after nowMs), never inserted before it.
   const projectsEnvelope = useMemo(
     () => missionEnvelope(projects),
-    [projects.data, projects.isError, projects.error],
+    [projects.data, projects.isError, projects.error, projects.errorUpdatedAt],
   );
   const hubEnvelope = useMemo(
     () => missionEnvelope(hub),
-    [hub.data, hub.isError, hub.error],
+    [hub.data, hub.isError, hub.error, hub.errorUpdatedAt],
   );
   const mission: Mission = useMemo(
     () => buildMission(projectsEnvelope, hubEnvelope, prsEnvelope, dataStamp, worktrees.data, githubEnabled),

@@ -24,4 +24,18 @@ describe("missionEnvelope", () => {
   it("returns undefined while pending with no data and no error", () => {
     expect(missionEnvelope({ data: undefined, isError: false, error: null })).toBeUndefined();
   });
+
+  it("keeps failed envelope during refetch retry when errorUpdatedAt > 0 and recovers once data arrives", () => {
+    expect(
+      missionEnvelope({ data: undefined, isError: false, error: null, errorUpdatedAt: 12345 }),
+    ).toEqual({
+      ok: false,
+      error: "unavailable",
+    });
+
+    const recovered = { ok: true as const, data: { x: 2 } };
+    expect(
+      missionEnvelope({ data: recovered, isError: false, error: null, errorUpdatedAt: 12345 }),
+    ).toBe(recovered);
+  });
 });
