@@ -118,23 +118,23 @@ test("exits nonzero with empty stdout on unresolved revisions and invalid argume
   }
 });
 
-test("refuses a tree containing an undecodable path", (t) => {
-  const fixture = initFixture(t);
-  const { root, env, git } = fixture;
+for (const suffix of [".ts", ".txt"]) {
+  test(`refuses an undecodable ${suffix} path before classification`, (t) => {
+    const { root, env, git } = initFixture(t);
+    write(root, "ok.ts", "x\n");
+    writeFileSync(
+      Buffer.concat([Buffer.from(`${root}/bad-`), Buffer.from([0xff]), Buffer.from(suffix)]),
+      "x\n",
+    );
+    git("add", "-A");
+    git("commit", "-m", "fixture");
 
-  write(root, "ok.ts", "x\n");
-  writeFileSync(
-    Buffer.concat([Buffer.from(`${root}/bad-`), Buffer.from([0xff]), Buffer.from(".ts")]),
-    "x\n",
-  );
-  git("add", "-A");
-  git("commit", "-m", "fixture");
-  const sha = git("rev-parse", "HEAD");
-
-  const result = run(root, env, [sha]);
-  assert.notEqual(result.status, 0);
-  assert.equal(result.stdout, "");
-});
+    const result = run(root, env, ["HEAD"]);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /undecodable path/);
+  });
+}
 
 test("preserves distinct paths for identical blobs, including a leading U+FEFF", (t) => {
   const fixture = initFixture(t);

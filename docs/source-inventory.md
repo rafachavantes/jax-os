@@ -8,9 +8,9 @@ node scripts/source-inventory.mjs <revision>
 ```
 
 The output is a single JSON array in Git tree order. Each row is
-`{"path": "...", "physicalLines": 0}`. Files above any size threshold are still
-reported. Size alone never causes an error. The command reads Git blobs, so working
-tree edits cannot change the result.
+`{"path": "...", "physicalLines": 0}`. Line counts never filter files or cause
+failures. The combined Git output for each call must fit within 64 MiB.
+The command reads committed blobs, so working tree edits cannot change the result.
 
 ## Counted scope
 
