@@ -55,7 +55,7 @@ const mission = {
     inbox: [{ kind: "question" as const, dir: "p", name: "p", pane: "%1", eventId: 77, question: "Stale?", answerable: false as const }],
     inboxTotalCount: 1, inboxPrRemainder: 0, prTruncatedAny: false,
     codexSource: "ok" as const, tmuxSource: "ok" as const,
-    archiveAfterDays: 14, hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
+    hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
   },
 };
 

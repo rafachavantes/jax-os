@@ -1464,7 +1464,7 @@ describe("PrSummary — M2 factual provider fields (spec AC10)", () => {
           newestEventTs: null, timeline: [], heartbeat: new Array(60).fill(0), lastAction: null,
           activeRun: undefined, activeRuns: [], lastRun: null,
         } },
-        historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {}, settings: { archiveAfterDays: 14 },
+        historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {},
       } },
       { ok: true, data: { p1: { ok: true, truncated: false, prs: [{
         number: 7, title: "T", isDraft: false, url: "https://github.com/acme/app/pull/7",

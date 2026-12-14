@@ -164,7 +164,6 @@ export type HubEnvelopeData = {
   codexSource: HubCodexSource;
   tmuxSource: HubTmuxSource;
   prefs: Record<string, ProjectPrefs>;
-  settings: { archiveAfterDays: number };
 };
 
 export type LoopSummary = {

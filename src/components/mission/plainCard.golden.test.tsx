@@ -121,7 +121,7 @@ describe("plain card golden markup (recorded on UNCHANGED code)", () => {
         cards: [gateCard, questionCard], uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
         inbox, inboxTotalCount: inbox.length, inboxPrRemainder: 0, prTruncatedAny: false,
         codexSource: "ok" as const, tmuxSource: "ok" as const,
-        archiveAfterDays: 14, hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
+        hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
       },
     };
     const html = renderToStaticMarkup(createElement(InboxStrip, { mission, onExpand: () => {} }));

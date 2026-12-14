@@ -262,9 +262,7 @@ export type MissionModel = {
   // tmux liveness is a source independent of Codex (C4): a failed collector is a visible warning,
   // never a quiet healthy zero-agents board.
   tmuxSource: "ok" | "failed";
-  // Phase 3 §10 (Decision 20): the envelope's settings value copied once, plus client-derived
-  // per-visibility counts (used by the projects column's management rows).
-  archiveAfterDays: number;
+  // Client-derived per-visibility counts (used by the projects column's management rows).
   hiddenCount: number;
   autoHiddenCount: number;
   reposRoot: string;

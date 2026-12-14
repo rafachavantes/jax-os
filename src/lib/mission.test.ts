@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { answerEventId, artifactRel, boardCards, bucketOf, buildMission, buildTicker, cardAccessPane, paneAccessSelector, composeIndexedReply, dispatchBodyFor, elapsedMinutesSince, formatClock, gateWaitingLine, hasQuestionText, heartbeatPath, isMergeAskEligible, liveSessions, mosaicPaneAction, mosaicPaneState, newestPr, pageSlice, paneState, physicalSessionPanes, PIPELINE_STAGES, postWorkflowAction, selectPendingAction, stageDotIndex, statusPillSuffix, stripPresentation, stuckLine, summarizeBuckets, tickerSentence, worstFinding, worstPaneState, type DispatchFields, type TickerItem } from "./mission";
+import { answerEventId, artifactRel, boardCards, boardEntries, bucketOf, buildMission, buildTicker, cardAccessPane, paneAccessSelector, composeIndexedReply, dispatchBodyFor, elapsedMinutesSince, formatClock, gateWaitingLine, hasQuestionText, heartbeatPath, isMergeAskEligible, liveSessions, mosaicPaneAction, mosaicPaneState, newestPr, pageSlice, paneState, physicalSessionPanes, PIPELINE_STAGES, postWorkflowAction, selectPendingAction, stageDotIndex, statusPillSuffix, stripPresentation, stuckLine, summarizeBuckets, tickerSentence, worstFinding, worstPaneState, type DispatchFields, type TickerItem } from "./mission";
 import { parseIndexedReply } from "./workflow";
 import type { Envelope } from "./api";
 import type { CiState, Pr, Project, ProjectScan } from "@/types/mission";
@@ -22,7 +22,6 @@ const EMPTY_MODEL: MissionModel = {
   prTruncatedAny: false,
   codexSource: "ok",
   tmuxSource: "ok",
-  archiveAfterDays: 14,
   hiddenCount: 0,
   autoHiddenCount: 0,
   reposRoot: "",
@@ -86,7 +85,7 @@ function mkHubProject(overrides: Partial<HubProject> = {}): HubProject {
 }
 
 function mkHub(byProject: Record<string, HubProject>, historicalTruncated = false, codexSource: "ok" | "failed" | "truncated" = "ok", tmuxSource: "ok" | "failed" = "ok"): Envelope<HubEnvelopeData> {
-  return { ok: true, data: { byProject, historicalTruncated, codexSource, tmuxSource, prefs: {}, settings: { archiveAfterDays: 14 } } };
+  return { ok: true, data: { byProject, historicalTruncated, codexSource, tmuxSource, prefs: {} } };
 }
 
 function scanOf(projects: Project[]): Envelope<ProjectScan> {
@@ -965,7 +964,7 @@ describe("buildMission — native Codex sessions", () => {
 
   it("a native Codex freeform capsule question is an actionable attention row", () => {
     const scan = scanOf([mkProject({ dir: "p1" })]);
-    const hub = mkHub({ p1: mkHubProject({ codexSessions: [mkCodex({ status: "active", capsule: { status: "needs_input", eventId: 41, minutes: null, declaredAt: new Date(NOW).toISOString(), mergeAsk: null, question: "continue?" } })] }) });
+    const hub = mkHub({ p1: mkHubProject({ codexSessions: [{ ...mkCodex({ status: "active", capsule: { status: "needs_input", eventId: 41, minutes: null, declaredAt: new Date(NOW).toISOString(), mergeAsk: null, question: "continue?" } }), terminal: { pane: "%1", tmuxIncarnation: "i1", session: "s" } }] }) });
     const { model } = buildMission(scan, hub, { ok: true, data: { p1: { ok: true, prs: [], truncated: false } } }, NOW);
     expect(model.inbox).toContainEqual({ kind: "attention", dir: "p1", name: "p1", status: "needs_input", transport: "codex", threadId: mkCodex().threadId, capsuleEventId: 41 });
   });
@@ -1449,9 +1448,9 @@ describe("Phase 3 — visibility derivation (spec §10, Decisions 14/15)", () =>
   const HUB_BASE: HubProject = { panes: [], codexSessions: [], codexUntracked: false, pendingQuestion: null, freshnessCount: 0,
     newestEventTs: null, timeline: [], heartbeat: new Array(60).fill(0), lastAction: null, activeRun: undefined, activeRuns: [], lastRun: null };
   const NOW5 = Date.parse("2026-09-19T12:00:00.000Z");
-  const hub = (byProject: Record<string, HubProject>, prefs: Record<string, ProjectPrefs> = {}, archiveAfterDays = 14) => ({
+  const hub = (byProject: Record<string, HubProject>, prefs: Record<string, ProjectPrefs> = {}) => ({
     ok: true as const,
-    data: { byProject, historicalTruncated: false, codexSource: "ok" as const, tmuxSource: "ok" as const, prefs, settings: { archiveAfterDays } },
+    data: { byProject, historicalTruncated: false, codexSource: "ok" as const, tmuxSource: "ok" as const, prefs },
   });
   const scan = (projects: Project[]) => ({ ok: true as const, data: { projects, skipped: 0, reposRoot: "" } });
 
@@ -1529,45 +1528,148 @@ describe("Phase 3 — visibility derivation (spec §10, Decisions 14/15)", () =>
     expect(result.model.cards[0].prefs).toEqual({ pinned: false, hiddenAt: null });
   });
 
-  it("autoHidden when now - lastActivity >= archiveAfterDays; never with no measurable lastActivity (F13)", () => {
-    const oldProject = { ...projectBase, updated: "2026-09-01T00:00:00-03:00", statusMtime: "2026-09-01T00:00:00.000Z" };
-    const autoHidden = buildMission(scan([oldProject]), hub({ p1: { ...HUB_BASE } }), undefined, NOW5);
-    expect(autoHidden.model.cards[0].visibility).toBe("autoHidden");
-    // Age alone never hides: with no measurable lastActivity a live pane keeps the card visible.
-    const neverMeasured = { ...projectBase, updated: "", statusMtime: "" };
-    const livePane = { pane: "%1", tmuxIncarnation: "i1", session: "s", role: "lead", live: true, working: false, capsule: null, pendingQuestion: null, subagentCount: 0, lastEventTs: null } as unknown as HubProject["panes"][number];
-    const noSignal = buildMission(scan([neverMeasured]), hub({ p1: { ...HUB_BASE, panes: [livePane] } }), undefined, NOW5);
-    expect(noSignal.model.cards[0].visibility).toBe("visible");
-  });
-
-  describe("open-work rule: the board shows only projects with a live session or a run in flight", () => {
+  describe("show-by-criteria rule: empty by default; show only tracked live tmux, tmux-bound Codex, active run, or pinned", () => {
     const fresh = { ...projectBase, statusMtime: "2026-09-19T11:30:00.000Z" };
     const livePane = { pane: "%1", tmuxIncarnation: "i1", session: "s", role: "lead", live: true, working: false, capsule: null, pendingQuestion: null, subagentCount: 0, lastEventTs: "2026-09-19T11:59:00.000Z" } as unknown as HubProject["panes"][number];
-    const vis = (hp: HubProject, prefs: Record<string, ProjectPrefs> = {}, tmuxSource: "ok" | "failed" = "ok") => {
+    const codexTerminal = { pane: "%2", tmuxIncarnation: "i1", session: "s" };
+    const liveCodex = (withTerminal: boolean, capsule: HubProject["codexSessions"][number]["capsule"] = null) => ({
+      threadId: "019d0000-0000-7000-8000-000000000001",
+      status: "active" as const,
+      activeFlags: [],
+      sourceOk: true,
+      working: false,
+      attention: capsule !== null,
+      pendingAttention: false,
+      runInFlight: false,
+      capsule,
+      lastEventTs: "2026-09-19T11:59:00.000Z",
+      subagentCount: 0,
+      ...(withTerminal ? { terminal: codexTerminal } : {}),
+    });
+    const build = (
+      hp: HubProject,
+      prefs: Record<string, ProjectPrefs> = {},
+      sources: { tmuxSource?: "ok" | "failed"; codexSource?: "ok" | "failed" } = {},
+    ) => {
       const h = hub({ p1: hp }, prefs);
-      return buildMission(scan([fresh]), { ...h, data: { ...h.data, tmuxSource } }, undefined, NOW5).model.cards[0].visibility;
+      return buildMission(
+        scan([fresh]),
+        { ...h, data: { ...h.data, tmuxSource: sources.tmuxSource ?? "ok", codexSource: sources.codexSource ?? "ok" } },
+        undefined,
+        NOW5,
+      );
     };
-    it("recent activity but no session and no run collapses", () => {
-      expect(vis({ ...HUB_BASE, newestEventTs: "2026-09-19T11:00:00.000Z" })).toBe("autoHidden");
+
+    it("recent activity with no open tmux, no active run, and unpinned defaults to autoHidden", () => {
+      expect(build({ ...HUB_BASE, newestEventTs: "2026-09-19T11:00:00.000Z" }).model.cards[0].visibility).toBe("autoHidden");
     });
-    it("a live pane keeps it visible", () => {
-      expect(vis({ ...HUB_BASE, panes: [livePane] })).toBe("visible");
+    it("unmeasured lastActivity still shows when a tracked live tmux pane is open", () => {
+      const neverMeasured = { ...projectBase, updated: "", statusMtime: "" };
+      const res = buildMission(scan([neverMeasured]), hub({ p1: { ...HUB_BASE, panes: [livePane] } }), undefined, NOW5);
+      expect(res.model.cards[0].visibility).toBe("visible");
     });
-    it("an active run with no session keeps it visible", () => {
+    it("a tracked live tmux pane shows the project", () => {
+      expect(build({ ...HUB_BASE, panes: [livePane] }).model.cards[0].visibility).toBe("visible");
+    });
+    it("a live Codex thread with a proven tmux terminal binding shows the project", () => {
+      expect(build({ ...HUB_BASE, codexSessions: [liveCodex(true)] }).model.cards[0].visibility).toBe("visible");
+    });
+    const codexSplit = (threadId: string): HubProject["split"] => ({
+      seats: [{
+        sessionId: threadId,
+        transport: "codex",
+        panes: [],
+        name: "codex",
+        activity: {
+          timeline: [], activeRun: null, activeRuns: [], lastRun: null,
+          heartbeat: new Array(60).fill(0), lastAction: null,
+          newestEventTs: "2026-09-19T11:59:00.000Z", status: null,
+        },
+      }],
+      unlinked: {
+        timeline: [], activeRun: null, activeRuns: [], lastRun: null,
+        heartbeat: new Array(60).fill(0), lastAction: null, newestEventTs: null, status: null,
+      },
+      unownedLastRun: null,
+    });
+    it("an off-tmux live Codex thread (no terminal) stays autoHidden and out of Waiting for You", () => {
+      const capsule = { status: "needs_input" as const, minutes: null, declaredAt: "2026-09-19T11:59:00.000Z", eventId: 41, mergeAsk: null, question: "continue?" };
+      const thread = liveCodex(false, capsule);
+      const res = build({ ...HUB_BASE, codexSessions: [thread], split: codexSplit(thread.threadId) });
+      expect(boardEntries(res.model.cards, null)).toEqual([]);
+      expect(res.model.cards[0].visibility).toBe("autoHidden");
+      expect(res.model.inbox).toEqual([]);
+    });
+    it("an off-tmux live Codex thread still renders when the project is pinned", () => {
+      const capsule = { status: "needs_input" as const, minutes: null, declaredAt: "2026-09-19T11:59:00.000Z", eventId: 41, mergeAsk: null, question: "continue?" };
+      const thread = liveCodex(false, capsule);
+      const res = build({ ...HUB_BASE, codexSessions: [thread], split: codexSplit(thread.threadId) }, { p1: { pinned: true, hiddenAt: null } });
+      expect(boardEntries(res.model.cards, null)).toHaveLength(1);
+      expect(res.model.cards[0].visibility).toBe("visible");
+      expect(res.model.inbox).toContainEqual(expect.objectContaining({ kind: "attention", transport: "codex", capsuleEventId: 41 }));
+    });
+    it("an active run with no open session shows the project", () => {
       const run = { run_id: "r1" } as unknown as NonNullable<HubProject["activeRun"]>;
-      expect(vis({ ...HUB_BASE, activeRun: run, activeRuns: [run as unknown as HubProject["activeRuns"][number]] })).toBe("visible");
+      expect(build({ ...HUB_BASE, activeRun: run, activeRuns: [run as unknown as HubProject["activeRuns"][number]] }).model.cards[0].visibility).toBe("visible");
     });
-    it("pinned with no session stays visible", () => {
-      expect(vis({ ...HUB_BASE }, { p1: { pinned: true, hiddenAt: null } })).toBe("visible");
+    it("pinned with no open session stays visible", () => {
+      expect(build({ ...HUB_BASE }, { p1: { pinned: true, hiddenAt: null } }).model.cards[0].visibility).toBe("visible");
     });
-    it("a failed tmux source does not collapse the card", () => {
-      expect(vis({ ...HUB_BASE }, {}, "failed")).toBe("visible");
+    it("failed codexSource never dumps idle projects onto the board while keeping live tmux and pinned visible", () => {
+      expect(build({ ...HUB_BASE }, {}, { codexSource: "failed" }).model.cards[0].visibility).toBe("autoHidden");
+      expect(build({ ...HUB_BASE, panes: [livePane] }, {}, { codexSource: "failed" }).model.cards[0].visibility).toBe("visible");
+      expect(build({ ...HUB_BASE }, { p1: { pinned: true, hiddenAt: null } }, { codexSource: "failed" }).model.cards[0].visibility).toBe("visible");
+    });
+    it("failed tmuxSource keeps idle projects autoHidden while preserving pinned and activeRuns", () => {
+      const run = { run_id: "r1" } as unknown as NonNullable<HubProject["activeRun"]>;
+      expect(build({ ...HUB_BASE }, {}, { tmuxSource: "failed" }).model.cards[0].visibility).toBe("autoHidden");
+      expect(build({ ...HUB_BASE }, { p1: { pinned: true, hiddenAt: null } }, { tmuxSource: "failed" }).model.cards[0].visibility).toBe("visible");
+      expect(build({ ...HUB_BASE, activeRun: run, activeRuns: [run as unknown as HubProject["activeRuns"][number]] }, {}, { tmuxSource: "failed" }).model.cards[0].visibility).toBe("visible");
+    });
+    it("cold-load hub failure (!hubReady) defaults all projects to autoHidden with 0 visible cards", () => {
+      const failedHub = { ok: false as const, error: "hub down" };
+      const res = buildMission(scan([fresh]), failedHub, undefined, NOW5);
+      expect(res.model.cards[0].visibility).toBe("autoHidden");
+      expect(res.model.cards[0].prefs).toEqual({ pinned: false, hiddenAt: null });
+      expect(res.model.autoHiddenCount).toBe(1);
+    });
+    it("seat-level exception: a pinned project with one manually hidden lone seat resolves that seat to hidden", () => {
+      const seatId = "sess-1";
+      const seatPane = { ...livePane, harnessSession: seatId };
+      const seatKeyStr = `p1#session:${seatId}`;
+      const hp: HubProject = {
+        ...HUB_BASE,
+        panes: [seatPane],
+        split: {
+          seats: [{
+            sessionId: seatId,
+            transport: "tmux",
+            panes: [{ pane: "%1", tmuxIncarnation: "i1" }],
+            name: "lead",
+            activity: {
+              timeline: [], activeRun: null, activeRuns: [], lastRun: null,
+              heartbeat: new Array(60).fill(0), lastAction: null,
+              newestEventTs: "2026-09-19T11:00:00.000Z", status: null,
+            },
+          }],
+          unlinked: {
+            timeline: [], activeRun: null, activeRuns: [], lastRun: null,
+            heartbeat: new Array(60).fill(0), lastAction: null, newestEventTs: null, status: null,
+          },
+          unownedLastRun: null,
+        },
+      };
+      const res = build(hp, {
+        p1: { pinned: true, hiddenAt: null },
+        [seatKeyStr]: { pinned: false, hiddenAt: "2026-09-19T11:30:00.000Z" },
+      });
+      expect(res.model.cards[0].visibility).toBe("hidden");
+      expect(res.model.hiddenCount).toBe(1);
     });
   });
 
-  it("MissionModel carries archiveAfterDays, hiddenCount and autoHiddenCount", () => {
-    const result = buildMission(scan([projectBase]), hub({}, { p1: { pinned: false, hiddenAt: "2026-09-19T00:00:00.000Z" } }, 7), undefined, NOW5);
-    expect(result.model.archiveAfterDays).toBe(7);
+  it("MissionModel carries hiddenCount and autoHiddenCount", () => {
+    const result = buildMission(scan([projectBase]), hub({}, { p1: { pinned: false, hiddenAt: "2026-09-19T00:00:00.000Z" } }), undefined, NOW5);
     expect(result.model.hiddenCount).toBe(1);
     expect(result.model.autoHiddenCount).toBe(0);
   });

@@ -616,8 +616,8 @@ describe("board consumers: pills, inbox rows, stuck rail, ticker", () => {
     const codexCapsule = { status: "needs_input" as const, minutes: null, declaredAt: new Date(NOW - 1000).toISOString(), eventId: 41, mergeAsk: 1, mergeBranch: "feat/x", question: null };
     const m = missionOf({
       t: mkHubProject({ panes: [pane("%1", { capsule: tmuxCapsule })] }),
-      c: mkHubProject({ codexSessions: [{ threadId: U("c"), status: "idle", activeFlags: [], sourceOk: true, working: false, attention: true, pendingAttention: false, runInFlight: false, capsule: codexCapsule, lastEventTs: null, subagentCount: 0 }] }),
-      n: mkHubProject({ codexSessions: [{ threadId: U("n"), status: "idle", activeFlags: [], sourceOk: true, working: false, attention: false, pendingAttention: true, runInFlight: false, capsule: null, lastEventTs: null, subagentCount: 0 }] }),
+      c: mkHubProject({ codexSessions: [{ threadId: U("c"), status: "idle", activeFlags: [], sourceOk: true, working: false, attention: true, pendingAttention: false, runInFlight: false, capsule: codexCapsule, lastEventTs: null, subagentCount: 0, terminal: { pane: "%2", tmuxIncarnation: "i1", session: "s" } }] }),
+      n: mkHubProject({ codexSessions: [{ threadId: U("n"), status: "idle", activeFlags: [], sourceOk: true, working: false, attention: false, pendingAttention: true, runInFlight: false, capsule: null, lastEventTs: null, subagentCount: 0, terminal: { pane: "%3", tmuxIncarnation: "i1", session: "s" } }] }),
     });
     const rows = m.model.inbox.filter((r) => r.kind === "attention");
     expect(rows).toContainEqual(expect.objectContaining({ transport: "tmux", capsuleEventId: 31 }));

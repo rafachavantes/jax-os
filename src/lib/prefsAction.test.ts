@@ -5,7 +5,7 @@ import type { HubEnvelopeData, ProjectPrefs } from "@/types/workflow";
 import { HUB_QUERY_KEY, nextPrefs, postPrefsPatch } from "./prefsAction";
 
 function hubFixture(prefs: Record<string, ProjectPrefs>): Envelope<HubEnvelopeData> {
-  return { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs, settings: { archiveAfterDays: 30 } } };
+  return { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs } };
 }
 
 describe("nextPrefs (mirrors setProjectPrefs' own patch semantics, src/server/db/workflows.ts)", () => {
@@ -101,23 +101,28 @@ describe("prefsAction reconciliation (Wave 4B Task 3)", () => {
 
   it("error rollback preserves a concurrent dir2 edit and newer hub fields", async () => {
     const client = new QueryClient();
-    const base = hubFixture({ p1: { pinned: false, hiddenAt: null }, p2: { pinned: false, hiddenAt: null } }) as Extract<Envelope<HubEnvelopeData>, { ok: true }>;
-    const seeded = { ok: true as const, data: { ...base.data, settings: { archiveAfterDays: 45 } } };
-    client.setQueryData(HUB_QUERY_KEY, seeded);
+    client.setQueryData(HUB_QUERY_KEY, hubFixture({ p1: { pinned: false, hiddenAt: null }, p2: { pinned: false, hiddenAt: null } }));
     const a = deferredProjectPrefs();
     const b = deferredProjectPrefs();
     const pa = observer(client, "p1", () => a.promise).mutate({ pinned: true }).catch(() => undefined);
     const pb = observer(client, "p2", () => b.promise).mutate({ hidden: true });
     b.resolve({ ok: true, data: { pinned: false, hiddenAt: "2026-01-01T00:00:00.000Z" } });
     await pb;
+    await vi.waitFor(() => {
+      const cur = client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY);
+      expect(cur?.ok && cur.data.prefs.p1.pinned).toBe(true);
+    });
+    client.setQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY, (cur) =>
+      cur && cur.ok ? { ok: true, data: { ...cur.data, historicalTruncated: true } } : cur,
+    );
     a.resolve({ ok: false, error: "boom" });
     await pa;
-    const result = client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY)!;
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.data.prefs.p1).toEqual({ pinned: false, hiddenAt: null });
-      expect(result.data.prefs.p2).toEqual({ pinned: false, hiddenAt: "2026-01-01T00:00:00.000Z" });
-      expect(result.data.settings.archiveAfterDays).toBe(45);
+    const after = client.getQueryData<Envelope<HubEnvelopeData>>(HUB_QUERY_KEY)!;
+    expect(after.ok).toBe(true);
+    if (after.ok) {
+      expect(after.data.prefs.p1).toEqual({ pinned: false, hiddenAt: null });
+      expect(after.data.prefs.p2).toEqual({ pinned: false, hiddenAt: "2026-01-01T00:00:00.000Z" });
+      expect(after.data.historicalTruncated).toBe(true);
     }
   });
 

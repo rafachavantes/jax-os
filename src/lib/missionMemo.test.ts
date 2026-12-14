@@ -78,7 +78,7 @@ const PROJECTS_PAYLOAD = {
 };
 const HUB_PAYLOAD = {
   ok: true,
-  data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {}, settings: { archiveAfterDays: 30 } },
+  data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} },
 };
 const SETTINGS_GITHUB_ON = {
   ok: true,

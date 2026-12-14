@@ -156,7 +156,7 @@ describe("stuck rail lists board cards with their own cancel target", () => {
       model: {
         cards: [project, plain], uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
         inbox: [], inboxTotalCount: 0, inboxPrRemainder: 0, prTruncatedAny: false,
-        codexSource: "ok", tmuxSource: "ok", archiveAfterDays: 14, hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
+        codexSource: "ok", tmuxSource: "ok", hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
       },
     };
     const html = renderToStaticMarkup(createElement(InboxStrip, { mission, onExpand: () => {} }));

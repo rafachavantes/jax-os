@@ -11,7 +11,7 @@ const nav = vi.hoisted(() => ({
 
 const harness = vi.hoisted(() => ({
   projects: { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false },
-  hub: { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {}, settings: { archiveAfterDays: 30 } } }, isError: false },
+  hub: { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } }, isError: false },
   agents: { data: undefined as unknown, isError: false, dataUpdatedAt: 0, error: undefined as unknown },
   panesTail: { data: undefined as unknown, isError: false },
   config: { data: undefined as unknown, isError: false, isLoading: false },
