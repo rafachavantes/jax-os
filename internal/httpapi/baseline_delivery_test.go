@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/workflow"
@@ -209,33 +210,6 @@ func performTimedRequest(ctx context.Context, client *http.Client, method, targe
 	return timedCall{res: res, start: start, end: time.Now()}
 }
 
-func waitClosed(ch <-chan struct{}, timeout time.Duration) bool {
-	select {
-	case <-ch:
-		return true
-	case <-time.After(timeout):
-		return false
-	}
-}
-
-func waitTimedCall(ch <-chan timedCall, timeout time.Duration) (timedCall, bool) {
-	select {
-	case call := <-ch:
-		return call, true
-	case <-time.After(timeout):
-		return timedCall{}, false
-	}
-}
-
-func settleHandlers(wg *sync.WaitGroup, timeout time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	return waitClosed(done, timeout)
-}
-
 func deliveryHeaders(serverURL string) map[string]string {
 	return map[string]string{
 		"Content-Type":   "application/json",
@@ -244,16 +218,49 @@ func deliveryHeaders(serverURL string) map[string]string {
 	}
 }
 
-func deliveryHandler(env *testEnv, trace *writeTrace, wg *sync.WaitGroup) http.Handler {
+func deliveryHandler(env *testEnv, trace *writeTrace) http.Handler {
 	base := env.srv.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		wg.Add(1)
-		defer wg.Done()
 		if trace != nil && r.Method == http.MethodPost && r.URL.Path == "/api/workflow/events" {
 			r = r.WithContext(withTrace(r.Context(), trace))
 		}
 		base.ServeHTTP(w, r)
 	})
+}
+
+func newDeliveryServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	if !strings.HasPrefix(server.URL, "http://127.0.0.1:") {
+		t.Fatalf("test server is not loopback: %s", server.URL)
+	}
+	return server
+}
+
+func newDeliveryClient(t *testing.T) *http.Client {
+	t.Helper()
+	client := newLoopbackClient()
+	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
+func newDeliveryEnv(t *testing.T, mutate func(*Options), items int) (*testEnv, string) {
+	t.Helper()
+	env, dbPath := newFileTestEnv(t, mutate)
+	if items > 0 {
+		if err := seedUsageItems(env, items); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return env, dbPath
+}
+
+func writeBaselineProject(t *testing.T, env *testEnv) {
+	t.Helper()
+	root := filepath.Join(env.userHome, "repos")
+	writeProjectStatus(t, root, "proj")
+	writeSettingsFile(t, env.jaxosHome, fmt.Sprintf(`{"reposRoot":%q}`, root))
 }
 
 func reviewerStartBody(trial int) string {
@@ -387,102 +394,172 @@ func intervalOverlapMicros(aStart, aEnd, bStart, bEnd time.Time) int64 {
 	return end.Sub(start).Microseconds()
 }
 
-func applyPostResponse(sample *deliverySample, res httpResult, expectForward bool) (int64, bool) {
+type postBody struct {
+	ok        bool
+	forwarded bool
+	hasID     bool
+	id        int64
+	delivery  string
+}
+
+type postResponse struct {
+	latency     time.Duration
+	status      int
+	bytes       int
+	err         error
+	timedOut    bool
+	validStatus bool
+	decodeErr   bool
+	body        postBody
+}
+
+func parsePostResponse(res httpResult) postResponse {
+	out := postResponse{latency: res.latency, status: res.status, bytes: len(res.body), err: res.err}
 	if res.err != nil {
-		sample.Unconfirmed = true
-		if isTimeoutError(res.err) {
-			sample.TimedOut = true
-			sample.FailureCategory = "timeout"
-		} else {
-			sample.FailureCategory = "client_error"
-		}
-		return 0, false
+		out.timedOut = isTimeoutError(res.err)
+		return out
 	}
-	if res.status != http.StatusOK {
-		sample.Unconfirmed = true
-		sample.FailureCategory = "http_status"
-		return 0, false
+	if res.status < 200 || res.status >= 300 {
+		return out
 	}
-	var body map[string]any
+	out.validStatus = true
+	var body struct {
+		OK        *bool `json:"ok"`
+		Forwarded *bool `json:"forwarded"`
+		Data      *struct {
+			ID       *float64 `json:"id"`
+			Delivery *string  `json:"delivery"`
+		} `json:"data"`
+	}
 	if err := json.Unmarshal(res.body, &body); err != nil {
-		sample.Unconfirmed = true
-		sample.FailureCategory = "decode_error"
-		return 0, false
+		out.decodeErr = true
+		return out
 	}
-	if body["ok"] != true {
-		sample.Unconfirmed = true
-		sample.FailureCategory = "not_ok"
-		return 0, false
+	out.body.ok = body.OK != nil && *body.OK
+	if body.Forwarded != nil {
+		out.body.forwarded = *body.Forwarded
 	}
-	sample.Ack = true
-	if forwarded, ok := body["forwarded"].(bool); ok {
-		sample.Forwarded = forwarded
-	}
-	if expectForward && !sample.Forwarded && sample.FailureCategory == "" {
-		sample.FailureCategory = "not_forwarded"
-	}
-	data, _ := body["data"].(map[string]any)
-	if data != nil {
-		if delivery, ok := data["delivery"].(string); ok {
-			sample.FinalDelivery = delivery
+	if body.Data != nil {
+		if body.Data.ID != nil {
+			out.body.hasID = true
+			out.body.id = int64(*body.Data.ID)
 		}
-		if idValue, ok := data["id"].(float64); ok {
-			id := int64(idValue)
-			sample.AckID = &id
-			return id, true
+		if body.Data.Delivery != nil {
+			out.body.delivery = *body.Data.Delivery
 		}
 	}
-	if sample.FailureCategory == "" {
-		sample.FailureCategory = "missing_id"
+	return out
+}
+
+type deliveryOutcome struct {
+	category      string
+	success       bool
+	ack           bool
+	unconfirmed   bool
+	timedOut      bool
+	persisted     bool
+	finalDelivery string
+	forwarded     bool
+	ackID         *int64
+	eventRows     int
+	writes        int
+}
+
+func classifyDelivery(
+	response postResponse,
+	rows []storedEventRow,
+	readErr error,
+	txs [][]traceEvent,
+	expectWrites int,
+	expectRunID, expectType, expectDelivery string,
+	expectForward bool,
+) deliveryOutcome {
+	out := deliveryOutcome{
+		timedOut:  response.timedOut,
+		forwarded: response.body.forwarded,
+		eventRows: len(rows),
+		writes:    len(txs),
 	}
-	return 0, false
+	if response.validStatus && !response.decodeErr && response.body.ok && response.body.hasID {
+		id := response.body.id
+		out.ackID = &id
+	}
+	var row storedEventRow
+	matched := 0
+	if readErr == nil {
+		for _, candidate := range rows {
+			if candidate.Project != "proj" || candidate.Type != expectType {
+				continue
+			}
+			if expectRunID != "" && (!candidate.RunID.Valid || candidate.RunID.String != expectRunID) {
+				continue
+			}
+			matched++
+			row = candidate
+		}
+	}
+	persisted := readErr == nil && matched == 1 && len(rows) == 1
+	if persisted {
+		out.persisted = true
+		out.finalDelivery = row.Delivery
+		out.ack = response.validStatus && !response.decodeErr && response.body.ok && response.body.hasID && response.body.id == row.ID
+	}
+	traceErr := len(txs) != expectWrites
+	for _, tx := range txs {
+		if err := verifyWriteTraceOrder(tx); err != nil {
+			traceErr = true
+		}
+	}
+	switch {
+	case readErr != nil:
+		out.category = "persistence_read_error"
+	case len(rows) == 0:
+		out.category = "not_persisted"
+	case matched == 0:
+		out.category = "foreign_event"
+	case !persisted:
+		out.category = "persistence_mismatch"
+	case response.err != nil:
+		if response.timedOut {
+			out.category = "timeout"
+		} else {
+			out.category = "unconfirmed"
+		}
+	case !response.validStatus:
+		out.category = "http_status"
+	case response.decodeErr:
+		out.category = "decode_error"
+	case !response.body.ok:
+		out.category = "not_ok"
+	case !response.body.hasID:
+		out.category = "missing_id"
+	case response.body.id != row.ID:
+		out.category = "id_mismatch"
+	case expectForward && !response.body.forwarded:
+		out.category = "failed_forward"
+	case response.body.delivery != "" && response.body.delivery != row.Delivery:
+		out.category = "persistence_mismatch"
+	case row.Delivery != expectDelivery:
+		out.category = "persistence_mismatch"
+	case expectDelivery == "delivered" && !row.ForwardedAt.Valid:
+		out.category = "persistence_mismatch"
+	case expectDelivery != "delivered" && row.ForwardedAt.Valid:
+		out.category = "persistence_mismatch"
+	case traceErr:
+		out.category = "invalid_order"
+	}
+	out.unconfirmed = !out.ack
+	out.success = out.category == "" && out.ack && persisted && out.finalDelivery == expectDelivery && (!expectForward || out.forwarded)
+	return out
 }
 
 func settleDelivery(sample *deliverySample, res httpResult, dbPath, expectRunID, expectType, expectDelivery string, trace *writeTrace, expectWrites int, expectForward bool) {
-	sample.DurationUS = res.latency.Microseconds()
-	sample.Status = res.status
-	sample.BodyBytes = len(res.body)
-	ackID, hasID := applyPostResponse(sample, res, expectForward)
-	if !sample.Ack {
-		sample.Unconfirmed = true
-	}
+	response := parsePostResponse(res)
+	sample.DurationUS = response.latency.Microseconds()
+	sample.Status = response.status
+	sample.BodyBytes = response.bytes
 	rows, readErr := readFreshWorkflowEvents(dbPath)
-	if readErr != nil {
-		sample.Success = false
-		if sample.FailureCategory == "" {
-			sample.FailureCategory = "persistence_read_error"
-		}
-		return
-	}
-	sample.EventRows = len(rows)
-	if len(rows) != 1 {
-		sample.Persisted = false
-		if sample.FailureCategory == "" {
-			sample.FailureCategory = "not_persisted"
-		}
-	} else {
-		row := rows[0]
-		sample.Persisted = true
-		sample.FinalDelivery = row.Delivery
-		if sample.FailureCategory == "" {
-			switch {
-			case row.Project != "proj" || row.Type != expectType:
-				sample.FailureCategory = "persistence_mismatch"
-			case expectRunID != "" && (!row.RunID.Valid || row.RunID.String != expectRunID):
-				sample.FailureCategory = "persistence_mismatch"
-			case row.Delivery != expectDelivery:
-				sample.FailureCategory = "persistence_mismatch"
-			case expectDelivery == "delivered" && !row.ForwardedAt.Valid:
-				sample.FailureCategory = "persistence_mismatch"
-			case expectDelivery != "delivered" && row.ForwardedAt.Valid:
-				sample.FailureCategory = "persistence_mismatch"
-			case hasID && row.ID != ackID:
-				sample.FailureCategory = "id_mismatch"
-			}
-		}
-	}
 	txs := splitWrites(trace.snapshot())
-	sample.Writes = len(txs)
 	if len(txs) > 0 {
 		if waitUS, txUS, ok := txTiming(txs[0]); ok {
 			sample.WaitUS = &waitUS
@@ -494,23 +571,58 @@ func settleDelivery(sample *deliverySample, res httpResult, dbPath, expectRunID,
 			sample.SecondWriteUS = &secondUS
 		}
 	}
-	traceErr := len(txs) != expectWrites
-	for _, tx := range txs {
-		if err := verifyWriteTraceOrder(tx); err != nil {
-			traceErr = true
-		}
+	outcome := classifyDelivery(response, rows, readErr, txs, expectWrites, expectRunID, expectType, expectDelivery, expectForward)
+	sample.FailureCategory = outcome.category
+	sample.Success = outcome.success
+	sample.Ack = outcome.ack
+	sample.TimedOut = outcome.timedOut
+	sample.Unconfirmed = outcome.unconfirmed
+	sample.Persisted = outcome.persisted
+	sample.FinalDelivery = outcome.finalDelivery
+	sample.Forwarded = outcome.forwarded
+	sample.AckID = outcome.ackID
+	sample.EventRows = outcome.eventRows
+	sample.Writes = outcome.writes
+}
+
+func failDelivery(sample *deliverySample, category string) {
+	sample.Success = false
+	if sample.FailureCategory == "" {
+		sample.FailureCategory = category
 	}
-	if traceErr && sample.FailureCategory == "" {
-		sample.FailureCategory = "ordering_mismatch"
+}
+
+func traceWithOrder(names ...string) *writeTrace {
+	trace := newWriteTrace()
+	for _, name := range names {
+		trace.record(name)
 	}
-	if !sample.Ack && sample.Persisted && (sample.FailureCategory == "" || sample.FailureCategory == "client_error") {
-		sample.FailureCategory = "unconfirmed"
-		sample.Unconfirmed = true
+	return trace
+}
+
+func validDeliveryTrace() *writeTrace {
+	return traceWithOrder("before-lock", "after-lock", "before-begin", "committed")
+}
+
+func jsonHTTPResult(status int, body string) httpResult {
+	return httpResult{latency: 25 * time.Microsecond, status: status, body: []byte(body)}
+}
+
+func insertStoredEvent(t *testing.T, env *testEnv, project, runID, eventType string) int64 {
+	t.Helper()
+	event := core.IngressEvent{
+		Project: project, Role: "reviewer", Type: eventType,
+		Source: "deterministic", Emitter: "wrapper", Payload: map[string]any{},
 	}
-	sample.Success = sample.FailureCategory == "" && sample.Ack && sample.Persisted && sample.FinalDelivery == expectDelivery
-	if expectForward && !sample.Forwarded {
-		sample.Success = false
+	if runID != "" {
+		value := runID
+		event.RunID = &value
 	}
+	row, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), event, false, false, env.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row.ID
 }
 
 type webhookReceiver struct {
@@ -613,13 +725,13 @@ func (t *forwardTransport) snapshot() (int, time.Time, time.Time) {
 	return count, firstStart, firstEnd
 }
 
-func webhookOptions(receiver *webhookReceiver, transport *forwardTransport) func(*Options) {
+func webhookOptions(targetURL string, transport *forwardTransport) func(*Options) {
 	return func(opts *Options) {
 		opts.WorkflowWebhookClient = &http.Client{Transport: transport}
 		opts.LookupEnv = func(key string) (string, bool) {
 			switch key {
 			case "NOTIFICATION_WEBHOOK_URL":
-				return receiver.server.URL, true
+				return targetURL, true
 			case "NOTIFICATION_WEBHOOK_SECRET":
 				return baselineWebhookSecret, true
 			}
@@ -672,21 +784,17 @@ func runReviewerStartTrial(t *testing.T, condition string, trial int) (deliveryS
 		Condition: condition, Trial: trial, FixtureVersion: baselineDeliveryFixtureVersion,
 		CacheState: "cold", ClientCount: 1,
 	}
-	env, dbPath := newFileTestEnv(t, nil)
-	root := filepath.Join(env.userHome, "repos")
-	writeProjectStatus(t, root, "proj")
-	writeSettingsFile(t, env.jaxosHome, fmt.Sprintf(`{"reposRoot":%q}`, root))
-	if err := seedUsageItems(env, baselineDeliveryItems); err != nil {
-		return sample, err
-	}
+	env, dbPath := newDeliveryEnv(t, nil, baselineDeliveryItems)
+	writeBaselineProject(t, env)
 
+	postRec := newWriteTrace()
 	var maintRec *writeTrace
 	var maintenanceDone chan error
-	var startMaint func(context.Context) error
 	var holdEvent string
+	var startMaint func(context.Context) error
+	env.handle.Writer().TraceWrite = dispatchWriteTrace
 	if condition != "idle" {
 		maintRec = newWriteTrace()
-		maintenanceDone = make(chan error, 1)
 		switch condition {
 		case "full-refresh":
 			holdEvent = "after-lock"
@@ -702,99 +810,75 @@ func runReviewerStartTrial(t *testing.T, condition string, trial int) (deliveryS
 			return sample, fmt.Errorf("unknown reviewer-start condition")
 		}
 		maintRec.holdOn = holdEvent
-	}
-
-	postRec := newWriteTrace()
-	if maintRec != nil {
+		defer maintRec.release()
 		postRec.waitOn = "before-lock"
-	}
-	env.handle.Writer().TraceWrite = dispatchWriteTrace
-
-	var handlerWG sync.WaitGroup
-	server := httptest.NewServer(deliveryHandler(env, postRec, &handlerWG))
-	t.Cleanup(server.Close)
-	client := newLoopbackClient()
-	t.Cleanup(client.CloseIdleConnections)
-	headers := deliveryHeaders(server.URL)
-	runID := fmt.Sprintf("%012x", trial+1)
-	body := reviewerStartBody(trial)
-
-	if maintRec != nil {
+		maintenanceDone = make(chan error, 1)
 		go func() {
 			maintenanceDone <- startMaint(withTrace(context.Background(), maintRec))
 		}()
-		if !waitClosed(maintRec.holdReady, 10*time.Second) {
+		if _, ok := waitFor(maintRec.holdReady, baselineWaitTimeout); !ok {
 			maintRec.release()
-			select {
-			case err := <-maintenanceDone:
-				_ = err
-			case <-time.After(10 * time.Second):
+			if err, ok := waitFor(maintenanceDone, baselineWaitTimeout); ok && err != nil {
+				return sample, fmt.Errorf("maintenance did not reach lock: %w", err)
 			}
 			return sample, fmt.Errorf("maintenance did not reach lock")
 		}
 	}
+	server := newDeliveryServer(t, deliveryHandler(env, postRec))
+	client := newDeliveryClient(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	var res httpResult
 	releaseTime := time.Time{}
 	if maintRec == nil {
-		call := performTimedRequest(context.Background(), client, http.MethodPost, server.URL+"/api/workflow/events", body, headers)
+		call := performTimedRequest(ctx, client, http.MethodPost, server.URL+"/api/workflow/events", reviewerStartBody(trial), deliveryHeaders(server.URL))
 		res = call.res
 	} else {
-		ctxPost, cancelPost := context.WithCancel(context.Background())
-		defer cancelPost()
 		postCh := make(chan timedCall, 1)
 		go func() {
-			postCh <- performTimedRequest(withTrace(ctxPost, postRec), client, http.MethodPost, server.URL+"/api/workflow/events", body, headers)
+			postCh <- performTimedRequest(withTrace(ctx, postRec), client, http.MethodPost,
+				server.URL+"/api/workflow/events", reviewerStartBody(trial), deliveryHeaders(server.URL))
 		}()
-		if !waitClosed(postRec.waitSeen, 10*time.Second) {
+		if _, ok := waitFor(postRec.waitSeen, baselineWaitTimeout); !ok {
+			cancel()
 			maintRec.release()
-			cancelPost()
-			select {
-			case <-postCh:
-			case <-time.After(10 * time.Second):
-			}
-			select {
-			case err := <-maintenanceDone:
-				_ = err
-			case <-time.After(10 * time.Second):
-			}
+			_, _ = waitFor(postCh, baselineWaitTimeout)
+			_, _ = waitFor(maintenanceDone, baselineWaitTimeout)
 			return sample, fmt.Errorf("post did not reach writer")
 		}
 		holdAt, ok := maintRec.eventAt(holdEvent)
 		if !ok {
+			cancel()
 			maintRec.release()
+			_, _ = waitFor(postCh, baselineWaitTimeout)
+			_, _ = waitFor(maintenanceDone, baselineWaitTimeout)
 			return sample, fmt.Errorf("missing maintenance hold timestamp")
 		}
 		releaseTime = time.Now()
 		holdUS := releaseTime.Sub(holdAt).Microseconds()
 		sample.SetupHoldUS = &holdUS
 		maintRec.release()
-		call, ok := waitTimedCall(postCh, 10*time.Second)
+		call, ok := waitFor(postCh, baselineWaitTimeout)
 		if !ok {
-			cancelPost()
+			cancel()
+			_, _ = waitFor(maintenanceDone, baselineWaitTimeout)
 			return sample, fmt.Errorf("post did not settle")
 		}
 		res = call.res
-		select {
-		case maintErr := <-maintenanceDone:
-			if maintErr != nil {
-				return sample, fmt.Errorf("maintenance failed")
-			}
-		case <-time.After(10 * time.Second):
+		if err, ok := waitFor(maintenanceDone, baselineWaitTimeout); !ok {
 			return sample, fmt.Errorf("maintenance did not settle")
+		} else if err != nil {
+			return sample, fmt.Errorf("maintenance failed")
 		}
 	}
-	if !settleHandlers(&handlerWG, 10*time.Second) {
-		return sample, fmt.Errorf("handler did not settle")
-	}
+	server.Close()
 	if maintRec != nil {
 		if err := verifyMaintenanceOrder(condition, maintRec, postRec, releaseTime); err != nil {
-			sample.Success = false
-			if sample.FailureCategory == "" {
-				sample.FailureCategory = "ordering_mismatch"
-			}
+			failDelivery(&sample, "ordering_mismatch")
 		}
 	}
+	runID := fmt.Sprintf("%012x", trial+1)
 	settleDelivery(&sample, res, dbPath, runID, "run-started", "local", postRec, 1, false)
 	return sample, nil
 }
@@ -808,75 +892,54 @@ func runColdHubGetTrial(t *testing.T, trial int) (deliverySample, error) {
 	hold := newCollectorHold("tmux-panes")
 	unlock := hold.unlock()
 	defer unlock()
-	env, dbPath := newFileTestEnv(t, func(opts *Options) {
+	env, dbPath := newDeliveryEnv(t, func(opts *Options) {
 		opts.WorkflowTmuxPanes = func(ctx context.Context) ([]host.LivePane, error) {
 			hold.hit(ctx, "tmux-panes")
 			return []host.LivePane{}, nil
 		}
 		opts.WorkflowCodexEnabled = func() bool { return false }
 		opts.WorkflowCodexPresent = func() bool { return false }
-	})
-	root := filepath.Join(env.userHome, "repos")
-	writeProjectStatus(t, root, "proj")
-	writeSettingsFile(t, env.jaxosHome, fmt.Sprintf(`{"reposRoot":%q}`, root))
-	if err := seedUsageItems(env, baselineDeliveryItems); err != nil {
-		return sample, err
-	}
+	}, baselineDeliveryItems)
+	writeBaselineProject(t, env)
 	postRec := newWriteTrace()
 	postRec.waitOn = "before-begin"
 	env.handle.Writer().TraceWrite = dispatchWriteTrace
-	var handlerWG sync.WaitGroup
-	server := httptest.NewServer(deliveryHandler(env, postRec, &handlerWG))
-	t.Cleanup(server.Close)
-	postClient := newLoopbackClient()
-	t.Cleanup(postClient.CloseIdleConnections)
-	getClient := newLoopbackClient()
-	t.Cleanup(getClient.CloseIdleConnections)
+	server := newDeliveryServer(t, deliveryHandler(env, postRec))
+	postClient := newDeliveryClient(t)
+	getClient := newDeliveryClient(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	getCh := make(chan timedCall, 1)
 	go func() {
-		getCh <- performTimedRequest(context.Background(), getClient, http.MethodGet, server.URL+"/api/mission/hub", "", nil)
+		getCh <- performTimedRequest(ctx, getClient, http.MethodGet, server.URL+"/api/mission/hub", "", nil)
 	}()
-	if !waitClosed(hold.entered, 10*time.Second) {
+	if _, ok := waitFor(hold.entered, baselineWaitTimeout); !ok {
+		cancel()
 		unlock()
-		select {
-		case <-getCh:
-		case <-time.After(10 * time.Second):
-		}
-		settleHandlers(&handlerWG, 10*time.Second)
+		_, _ = waitFor(getCh, baselineWaitTimeout)
 		return sample, fmt.Errorf("cold hub collector did not start")
 	}
-	ctxPost, cancelPost := context.WithCancel(context.Background())
-	defer cancelPost()
 	postCh := make(chan timedCall, 1)
 	go func() {
-		postCh <- performTimedRequest(withTrace(ctxPost, postRec), postClient, http.MethodPost,
+		postCh <- performTimedRequest(withTrace(ctx, postRec), postClient, http.MethodPost,
 			server.URL+"/api/workflow/events", reviewerStartBody(trial), deliveryHeaders(server.URL))
 	}()
-	if !waitClosed(postRec.waitSeen, 10*time.Second) {
+	if _, ok := waitFor(postRec.waitSeen, baselineWaitTimeout); !ok {
+		cancel()
 		unlock()
-		cancelPost()
-		select {
-		case <-postCh:
-		case <-time.After(10 * time.Second):
-		}
-		select {
-		case <-getCh:
-		case <-time.After(10 * time.Second):
-		}
-		settleHandlers(&handlerWG, 10*time.Second)
+		_, _ = waitFor(postCh, baselineWaitTimeout)
+		_, _ = waitFor(getCh, baselineWaitTimeout)
 		return sample, fmt.Errorf("post did not reach writer")
 	}
 	unlock()
-	getCall, okGet := waitTimedCall(getCh, 10*time.Second)
-	postCall, okPost := waitTimedCall(postCh, 10*time.Second)
+	getCall, okGet := waitFor(getCh, baselineWaitTimeout)
+	postCall, okPost := waitFor(postCh, baselineWaitTimeout)
 	if !okGet || !okPost {
-		cancelPost()
+		cancel()
 		return sample, fmt.Errorf("overlapping requests did not settle")
 	}
-	if !settleHandlers(&handlerWG, 10*time.Second) {
-		return sample, fmt.Errorf("handlers did not settle")
-	}
+	server.Close()
 	getOK := isOKResponse(getCall.res)
 	sample.GetOK = &getOK
 	getUS := getCall.res.latency.Microseconds()
@@ -886,10 +949,7 @@ func runColdHubGetTrial(t *testing.T, trial int) (deliverySample, error) {
 	runID := fmt.Sprintf("%012x", trial+1)
 	settleDelivery(&sample, postCall.res, dbPath, runID, "run-started", "local", postRec, 1, false)
 	if !getOK {
-		sample.Success = false
-		if sample.FailureCategory == "" {
-			sample.FailureCategory = "get_failed"
-		}
+		failDelivery(&sample, "get_failed")
 	}
 	return sample, nil
 }
@@ -902,23 +962,15 @@ func runWebhookTrial(t *testing.T, trial int) (deliverySample, error) {
 	}
 	receiver := newWebhookReceiver(t, 250*time.Millisecond, false)
 	transport := newForwardTransport()
-	env, dbPath := newFileTestEnv(t, webhookOptions(receiver, transport))
-	if err := seedUsageItems(env, baselineDeliveryItems); err != nil {
-		return sample, err
-	}
+	env, dbPath := newDeliveryEnv(t, webhookOptions(receiver.server.URL, transport), baselineDeliveryItems)
 	enableWorkflowSettings(t, env)
 	postRec := newWriteTrace()
 	env.handle.Writer().TraceWrite = dispatchWriteTrace
-	var handlerWG sync.WaitGroup
-	server := httptest.NewServer(deliveryHandler(env, postRec, &handlerWG))
-	t.Cleanup(server.Close)
-	client := newLoopbackClient()
-	t.Cleanup(client.CloseIdleConnections)
+	server := newDeliveryServer(t, deliveryHandler(env, postRec))
+	client := newDeliveryClient(t)
 	body := questionJSON(fmt.Sprintf("tu-%012x", trial+1), "%1")
 	call := performTimedRequest(context.Background(), client, http.MethodPost, server.URL+"/api/workflow/events", body, deliveryHeaders(server.URL))
-	if !settleHandlers(&handlerWG, 10*time.Second) {
-		return sample, fmt.Errorf("handler did not settle")
-	}
+	server.Close()
 	settleDelivery(&sample, call.res, dbPath, "", "question", "delivered", postRec, 2, true)
 	count, forwardStart, forwardEnd := transport.snapshot()
 	sample.ForwardCount = count
@@ -927,34 +979,22 @@ func runWebhookTrial(t *testing.T, trial int) (deliverySample, error) {
 		sample.ForwardUS = &forwardUS
 	}
 	if count != 1 {
-		sample.Success = false
-		if sample.FailureCategory == "" {
-			sample.FailureCategory = "forward_count"
-		}
+		failDelivery(&sample, "forward_count")
 	}
 	if receiver.forwards.Load() != 1 {
-		sample.Success = false
-		if sample.FailureCategory == "" {
-			sample.FailureCategory = "forward_count"
-		}
+		failDelivery(&sample, "forward_count")
 	}
 	if receiver.signatureError() != nil {
-		sample.Success = false
-		if sample.FailureCategory == "" {
-			sample.FailureCategory = "signature"
-		}
+		failDelivery(&sample, "signature")
 	}
 	if count == 1 {
 		txs := splitWrites(postRec.snapshot())
-		if len(txs) == 2 {
-			insertCommitted, ok1 := eventAt(txs[0], "committed")
-			markBeforeLock, ok2 := eventAt(txs[1], "before-lock")
-			if !ok1 || !ok2 || !insertCommitted.Before(forwardStart) || !forwardEnd.Before(markBeforeLock) {
-				sample.Success = false
-				if sample.FailureCategory == "" {
-					sample.FailureCategory = "ordering_mismatch"
-				}
-			}
+		if len(txs) != 2 {
+			failDelivery(&sample, "invalid_order")
+		} else if insertCommitted, ok1 := eventAt(txs[0], "committed"); !ok1 {
+			failDelivery(&sample, "invalid_order")
+		} else if markBeforeLock, ok2 := eventAt(txs[1], "before-lock"); !ok2 || !insertCommitted.Before(forwardStart) || !forwardEnd.Before(markBeforeLock) {
+			failDelivery(&sample, "invalid_order")
 		}
 	}
 	return sample, nil
@@ -984,10 +1024,7 @@ func openFixtureReadOnly(t *testing.T, dbPath string) *sql.DB {
 
 func TestFixtureDelivery(t *testing.T) {
 	t.Run("rollups and backup", func(t *testing.T) {
-		env, dbPath := newFileTestEnv(t, nil)
-		if err := seedUsageItems(env, 2); err != nil {
-			t.Fatal(err)
-		}
+		env, dbPath := newDeliveryEnv(t, nil, 2)
 		if _, err := os.Stat(dbPath + ".bak"); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("backup must start absent: %v", err)
 		}
@@ -1075,23 +1112,15 @@ func TestFixtureDelivery(t *testing.T) {
 	})
 
 	t.Run("local insert and rollback trace", func(t *testing.T) {
-		env, dbPath := newFileTestEnv(t, nil)
-		if err := seedUsageItems(env, 2); err != nil {
-			t.Fatal(err)
-		}
+		env, dbPath := newDeliveryEnv(t, nil, 2)
 		rec := newWriteTrace()
 		env.handle.Writer().TraceWrite = dispatchWriteTrace
-		var handlerWG sync.WaitGroup
-		server := httptest.NewServer(deliveryHandler(env, rec, &handlerWG))
-		t.Cleanup(server.Close)
-		client := newLoopbackClient()
-		t.Cleanup(client.CloseIdleConnections)
+		server := newDeliveryServer(t, deliveryHandler(env, rec))
+		client := newDeliveryClient(t)
 		runID := fmt.Sprintf("%012x", 1)
 		call := performTimedRequest(context.Background(), client, http.MethodPost,
 			server.URL+"/api/workflow/events", reviewerStartBody(0), deliveryHeaders(server.URL))
-		if !settleHandlers(&handlerWG, 10*time.Second) {
-			t.Fatal("handler did not settle")
-		}
+		server.Close()
 		sample := deliverySample{
 			Condition: "fixture-local", FixtureVersion: baselineDeliveryFixtureVersion,
 			CacheState: "cold", ClientCount: 1,
@@ -1133,16 +1162,12 @@ func TestFixtureDelivery(t *testing.T) {
 	})
 
 	t.Run("lost acknowledgement", func(t *testing.T) {
-		env, dbPath := newFileTestEnv(t, nil)
-		if err := seedUsageItems(env, 2); err != nil {
-			t.Fatal(err)
-		}
+		env, dbPath := newDeliveryEnv(t, nil, 2)
 		rec := newWriteTrace()
 		env.handle.Writer().TraceWrite = dispatchWriteTrace
-		var handlerWG sync.WaitGroup
 		reached := make(chan struct{})
-		base := deliveryHandler(env, rec, &handlerWG)
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := deliveryHandler(env, rec)
+		server := newDeliveryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPost && r.URL.Path == "/api/workflow/events" {
 				rw := &withholdingResponseWriter{ResponseWriter: w, request: r, reached: reached}
 				base.ServeHTTP(rw, r)
@@ -1150,9 +1175,7 @@ func TestFixtureDelivery(t *testing.T) {
 			}
 			base.ServeHTTP(w, r)
 		}))
-		t.Cleanup(server.Close)
-		client := newLoopbackClient()
-		t.Cleanup(client.CloseIdleConnections)
+		client := newDeliveryClient(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		callCh := make(chan timedCall, 1)
@@ -1161,20 +1184,18 @@ func TestFixtureDelivery(t *testing.T) {
 			callCh <- performTimedRequest(ctx, client, http.MethodPost,
 				server.URL+"/api/workflow/events", reviewerStartBody(0), deliveryHeaders(server.URL))
 		}()
-		if !waitClosed(reached, 10*time.Second) {
+		if _, ok := waitFor(reached, baselineWaitTimeout); !ok {
 			t.Fatal("handler never committed a response")
 		}
 		cancel()
-		call, ok := waitTimedCall(callCh, 10*time.Second)
+		call, ok := waitFor(callCh, baselineWaitTimeout)
 		if !ok {
 			t.Fatal("post did not settle")
 		}
 		if call.res.err == nil {
 			t.Fatal("expected cancelled client response")
 		}
-		if !settleHandlers(&handlerWG, 10*time.Second) {
-			t.Fatal("handler did not settle")
-		}
+		server.Close()
 		sample := deliverySample{
 			Condition: "fixture-lost-ack", FixtureVersion: baselineDeliveryFixtureVersion,
 			CacheState: "cold", ClientCount: 1,
@@ -1191,26 +1212,21 @@ func TestFixtureDelivery(t *testing.T) {
 
 	t.Run("forward held receiver", func(t *testing.T) {
 		receiver := newWebhookReceiver(t, 0, true)
+		defer receiver.unlock()
 		transport := newForwardTransport()
-		env, dbPath := newFileTestEnv(t, webhookOptions(receiver, transport))
-		if err := seedUsageItems(env, 2); err != nil {
-			t.Fatal(err)
-		}
+		env, dbPath := newDeliveryEnv(t, webhookOptions(receiver.server.URL, transport), 2)
 		enableWorkflowSettings(t, env)
 		rec := newWriteTrace()
 		env.handle.Writer().TraceWrite = dispatchWriteTrace
-		var handlerWG sync.WaitGroup
-		server := httptest.NewServer(deliveryHandler(env, rec, &handlerWG))
-		t.Cleanup(server.Close)
-		client := newLoopbackClient()
-		t.Cleanup(client.CloseIdleConnections)
+		server := newDeliveryServer(t, deliveryHandler(env, rec))
+		client := newDeliveryClient(t)
 		callCh := make(chan timedCall, 1)
 		body := questionJSON("tu-fixture", "%1")
 		go func() {
 			callCh <- performTimedRequest(context.Background(), client, http.MethodPost,
 				server.URL+"/api/workflow/events", body, deliveryHeaders(server.URL))
 		}()
-		if !waitClosed(receiver.entered, 10*time.Second) {
+		if _, ok := waitFor(receiver.entered, baselineWaitTimeout); !ok {
 			t.Fatal("receiver was never called")
 		}
 		txsWhileHeld := splitWrites(rec.snapshot())
@@ -1233,13 +1249,11 @@ func TestFixtureDelivery(t *testing.T) {
 			t.Fatalf("pending rows while forwarding = %+v, %v", pendingRows, err)
 		}
 		receiver.releaseNow()
-		call, ok := waitTimedCall(callCh, 10*time.Second)
+		call, ok := waitFor(callCh, baselineWaitTimeout)
 		if !ok {
 			t.Fatal("post did not settle")
 		}
-		if !settleHandlers(&handlerWG, 10*time.Second) {
-			t.Fatal("handler did not settle")
-		}
+		server.Close()
 		sample := deliverySample{
 			Condition: "fixture-forward", FixtureVersion: baselineDeliveryFixtureVersion,
 			CacheState: "cold", ClientCount: 1,
@@ -1264,6 +1278,156 @@ func TestFixtureDelivery(t *testing.T) {
 		finalRows, err := readFreshWorkflowEvents(dbPath)
 		if err != nil || len(finalRows) != 1 || finalRows[0].Delivery != "delivered" || !finalRows[0].ForwardedAt.Valid {
 			t.Fatalf("final rows = %+v, %v", finalRows, err)
+		}
+	})
+
+	t.Run("outcome classification", func(t *testing.T) {
+		const runID = "aaaaaaaaaaaa"
+		type expectation struct {
+			ack           bool
+			persisted     bool
+			finalDelivery string
+			category      string
+		}
+		newSample := func(name string) deliverySample {
+			return deliverySample{
+				Condition: name, FixtureVersion: baselineDeliveryFixtureVersion,
+				CacheState: "cold", ClientCount: 1,
+			}
+		}
+		cases := []struct {
+			name string
+			run  func(t *testing.T) deliverySample
+			want expectation
+		}{
+			{
+				name: "matching local row missing response id",
+				run: func(t *testing.T) deliverySample {
+					env, dbPath := newDeliveryEnv(t, nil, 0)
+					insertStoredEvent(t, env, "proj", runID, "run-started")
+					sample := newSample("missing-response-id")
+					res := jsonHTTPResult(http.StatusOK, `{"ok":true,"forwarded":false,"data":{"delivery":"local"}}`)
+					settleDelivery(&sample, res, dbPath, runID, "run-started", "local", validDeliveryTrace(), 1, false)
+					return sample
+				},
+				want: expectation{false, true, "local", "missing_id"},
+			},
+			{
+				name: "matching local row wrong response id",
+				run: func(t *testing.T) deliverySample {
+					env, dbPath := newDeliveryEnv(t, nil, 0)
+					id := insertStoredEvent(t, env, "proj", runID, "run-started")
+					sample := newSample("wrong-response-id")
+					res := jsonHTTPResult(http.StatusOK, fmt.Sprintf(`{"ok":true,"forwarded":false,"data":{"id":%d,"delivery":"local"}}`, id+1))
+					settleDelivery(&sample, res, dbPath, runID, "run-started", "local", validDeliveryTrace(), 1, false)
+					return sample
+				},
+				want: expectation{false, true, "local", "id_mismatch"},
+			},
+			{
+				name: "response lost after local commit before deadline",
+				run: func(t *testing.T) deliverySample {
+					env, dbPath := newDeliveryEnv(t, nil, 0)
+					insertStoredEvent(t, env, "proj", runID, "run-started")
+					sample := newSample("lost-response")
+					res := httpResult{latency: 25 * time.Microsecond, err: errors.New("response lost before deadline")}
+					settleDelivery(&sample, res, dbPath, runID, "run-started", "local", validDeliveryTrace(), 1, false)
+					return sample
+				},
+				want: expectation{false, true, "local", "unconfirmed"},
+			},
+			{
+				name: "client deadline after local commit",
+				run: func(t *testing.T) deliverySample {
+					env, dbPath := newDeliveryEnv(t, nil, 0)
+					insertStoredEvent(t, env, "proj", runID, "run-started")
+					sample := newSample("client-deadline")
+					res := httpResult{latency: 5 * time.Second, err: context.DeadlineExceeded}
+					settleDelivery(&sample, res, dbPath, runID, "run-started", "local", validDeliveryTrace(), 1, false)
+					return sample
+				},
+				want: expectation{false, true, "local", "timeout"},
+			},
+			{
+				name: "no persisted local row",
+				run: func(t *testing.T) deliverySample {
+					_, dbPath := newDeliveryEnv(t, nil, 0)
+					sample := newSample("no-persisted-row")
+					res := jsonHTTPResult(http.StatusOK, `{"ok":true,"forwarded":false,"data":{"id":1,"delivery":"local"}}`)
+					settleDelivery(&sample, res, dbPath, runID, "run-started", "local", validDeliveryTrace(), 1, false)
+					return sample
+				},
+				want: expectation{false, false, "", "not_persisted"},
+			},
+			{
+				name: "foreign event only",
+				run: func(t *testing.T) deliverySample {
+					env, dbPath := newDeliveryEnv(t, nil, 0)
+					id := insertStoredEvent(t, env, "foreign", runID, "run-started")
+					sample := newSample("foreign-event")
+					res := jsonHTTPResult(http.StatusOK, fmt.Sprintf(`{"ok":true,"forwarded":false,"data":{"id":%d,"delivery":"local"}}`, id))
+					settleDelivery(&sample, res, dbPath, runID, "run-started", "local", validDeliveryTrace(), 1, false)
+					return sample
+				},
+				want: expectation{false, false, "", "foreign_event"},
+			},
+			{
+				name: "local row with invalid write order",
+				run: func(t *testing.T) deliverySample {
+					env, dbPath := newDeliveryEnv(t, nil, 0)
+					id := insertStoredEvent(t, env, "proj", runID, "run-started")
+					sample := newSample("invalid-order")
+					res := jsonHTTPResult(http.StatusOK, fmt.Sprintf(`{"ok":true,"forwarded":false,"data":{"id":%d,"delivery":"local"}}`, id))
+					trace := traceWithOrder("before-lock", "after-lock", "committed", "before-begin")
+					settleDelivery(&sample, res, dbPath, runID, "run-started", "local", trace, 1, false)
+					return sample
+				},
+				want: expectation{true, true, "local", "invalid_order"},
+			},
+			{
+				name: "local row persisted with failed forward",
+				run: func(t *testing.T) deliverySample {
+					failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.WriteHeader(http.StatusInternalServerError)
+					}))
+					t.Cleanup(failing.Close)
+					env, dbPath := newDeliveryEnv(t, webhookOptions(failing.URL, newForwardTransport()), 0)
+					enableWorkflowSettings(t, env)
+					rec := newWriteTrace()
+					env.handle.Writer().TraceWrite = dispatchWriteTrace
+					server := newDeliveryServer(t, deliveryHandler(env, rec))
+					client := newDeliveryClient(t)
+					call := performTimedRequest(context.Background(), client, http.MethodPost,
+						server.URL+"/api/workflow/events", questionJSON("tu-failed", "%1"), deliveryHeaders(server.URL))
+					server.Close()
+					sample := newSample("failed-forward")
+					settleDelivery(&sample, call.res, dbPath, "", "question", "delivered", rec, 1, true)
+					return sample
+				},
+				want: expectation{true, true, "pending", "failed_forward"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sample := tc.run(t)
+				got := expectation{sample.Ack, sample.Persisted, sample.FinalDelivery, sample.FailureCategory}
+				if got != tc.want {
+					t.Fatalf("outcome = %+v, want %+v (sample %+v)", got, tc.want, sample)
+				}
+				if sample.Success {
+					t.Fatalf("failure case reported success: %+v", sample)
+				}
+				switch tc.want.category {
+				case "timeout":
+					if !sample.TimedOut {
+						t.Fatalf("timeout did not set timed_out: %+v", sample)
+					}
+				case "unconfirmed":
+					if sample.TimedOut {
+						t.Fatalf("unconfirmed marked timed_out: %+v", sample)
+					}
+				}
+			})
 		}
 	})
 }
