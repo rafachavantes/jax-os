@@ -288,12 +288,8 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
         }))}
       </div>
     ) : (
-      // ponytail: reuses the same "empty" copy as the zero-projects case above rather
-      // than a new "no cards match this filter" string — a minor wording imprecision,
-      // not a new acceptance criterion; add a dedicated key if this reads confusingly
-      // at visual validation.
       <p className="rounded-lg border border-line bg-surface px-5 py-8 text-sm text-muted">
-        {t("empty")}
+        {filter !== null ? t("emptyFiltered") : t("emptyActive")}
       </p>
     );
   }
