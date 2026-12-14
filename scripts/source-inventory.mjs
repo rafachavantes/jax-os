@@ -45,7 +45,8 @@ const resolved = git(["rev-parse", "--verify", "--end-of-options", `${args[0]}^{
 if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(resolved)) fail("git rev-parse returned an invalid commit");
 
 const tree = git(["ls-tree", "-rz", "--full-tree", resolved]);
-const decoder = new TextDecoder("utf-8", { fatal: true });
+// A leading U+FEFF is part of a Git filename.
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const entries = [];
 let offset = 0;
 while (offset < tree.length) {

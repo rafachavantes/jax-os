@@ -29,7 +29,7 @@ function initFixture(t) {
   const git = (...args) =>
     execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
 
-  git("init");
+  git("init", "--quiet");
   git("config", "user.email", "fixture@example.com");
   git("config", "user.name", "Fixture");
   git("config", "core.hooksPath", hooks);
@@ -136,12 +136,12 @@ test("refuses a tree containing an undecodable path", (t) => {
   assert.equal(result.stdout, "");
 });
 
-test("lists source files with identical content separately", (t) => {
+test("preserves distinct paths for identical blobs, including a leading U+FEFF", (t) => {
   const fixture = initFixture(t);
   const { root, env, git } = fixture;
 
   write(root, "same-a.ts", "same\n");
-  write(root, "same-b.ts", "same\n");
+  write(root, "\uFEFFsame-a.ts", "same\n");
   git("add", "-A");
   git("commit", "-m", "fixture");
   const sha = git("rev-parse", "HEAD");
@@ -150,6 +150,6 @@ test("lists source files with identical content separately", (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), [
     { path: "same-a.ts", physicalLines: 1 },
-    { path: "same-b.ts", physicalLines: 1 },
+    { path: "\uFEFFsame-a.ts", physicalLines: 1 },
   ]);
 });

@@ -1,8 +1,7 @@
 # Source inventory
 
-`scripts/source-inventory.mjs` turns a Git revision into a deterministic census of the
-tracked source files: one JSON row per counted file with its path and physical line
-count.
+Run the inventory on a Git revision to list tracked source files and their physical
+line counts.
 
 ```sh
 node scripts/source-inventory.mjs <revision>
@@ -10,29 +9,28 @@ node scripts/source-inventory.mjs <revision>
 
 The output is a single JSON array in Git tree order. Each row is
 `{"path": "...", "physicalLines": 0}`. Files above any size threshold are still
-reported; size is an observation, never an error. The command never reads the working
-tree, so uncommitted edits cannot change the result.
+reported. Size alone never causes an error. The command reads Git blobs, so working
+tree edits cannot change the result.
 
 ## Counted scope
 
-A tracked entry is counted when all of these hold:
+A tracked entry must meet all three conditions.
 
-- Git mode is `100644` or `100755` (regular files; symlinks, trees, and submodules are
-  skipped).
+- Git mode is `100644` or `100755`. This skips symlinks, trees and submodules.
 - The path is not under `node_modules/`, `vendor/`, `dist/`, `build/`, `coverage/`,
   `.next/`, or `web/dist/` at the repository root.
 - The path ends in `.go`, `.ts`, `.tsx`, `.mjs`, `.sh`, `.css`, `.html`, or `.sql`, or
   the blob is executable (mode `100755`).
 
-Tests, HTML fixtures, pages, and migrations are counted. Generated provenance is not
-inferred from comments: a tracked blob is counted by type, not by assumption.
+Tests, HTML fixtures, pages and migrations count. Comments declaring a file generated
+do not affect the result.
 
 ## Physical line counting
 
 - An empty blob has zero lines.
 - Every LF byte counts as one line.
 - A nonempty blob whose last byte is not LF counts one additional line.
-- CRLF counts once, on the LF byte; CR does not add a line.
+- CRLF counts once, on the LF byte.
 - Blank and comment-only lines count like any other line.
 
 ## Failure behavior
@@ -54,7 +52,7 @@ commits a fixture, edits one file in the working tree, and asserts exact paths a
 physical line counts from the commit. Further cases cover invalid arguments, an
 unresolved revision, non-UTF-8 tree entry paths, and files with identical content.
 
-## Example
+## Example with three tracked sources
 
 ```sh
 $ node scripts/source-inventory.mjs HEAD
@@ -63,17 +61,16 @@ $ node scripts/source-inventory.mjs HEAD
 
 ## Investigation procedure
 
-1. Pick two revisions: the baseline and the revision being reviewed. Run the inventory
-   on both and keep the two results separate; never merge deltas from different bases.
+1. Run the inventory on the baseline and the revision under review. Keep the two
+   results separate so each comparison has a clear base.
 2. Compare the revision deltas (`git diff --name-status <baseline>..<revision>`) with
    the inventory. Treat a changed file as a possible invalidator of historical findings
    and re-read it from the pinned tree before reusing an old claim.
-3. For each symbol named by a candidate decision, search the whole pinned tree, not
-   only counted source files: `git grep -n -F -e '<symbol>' <revision> -- .`. Include
+3. Search the whole pinned tree for each candidate symbol with
+   `git grep -n -F -e '<symbol>' <revision> -- .`. Include
    tests, package scripts, CI workflows, installers, hooks, and embed directives.
-4. Compare competing implementations by their contract: input scope, time source, read
-   order, transaction boundaries, and error policy. An exact clone is a candidate; a
-   near match needs a recorded example of different behavior.
+4. Compare input scope, time source, read order, transaction boundaries and error
+   policy. Record examples where similar implementations behave differently.
 5. Protect the counterexample first. If a caller depends on a different gate, scope, or
    failure mode, keep the implementations separate and record why.
 6. Separate measured evidence from estimates. Name the consumer tests, the expected
