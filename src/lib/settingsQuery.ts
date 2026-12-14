@@ -38,8 +38,6 @@ export async function fetchGeneralSettings(): Promise<GeneralSettingsResult> {
   return res.json();
 }
 
-// Mirrors postArchiveAfterDays (MissionSettingsSection.tsx) — exported so a test can assert the
-// exact PUT args without a simulated click (this codebase's static-markup convention).
 export async function postGeneralSettings(
   patch: GeneralSettingsPatch, fetchImpl: typeof fetch = fetch,
 ): Promise<GeneralSettingsResult> {

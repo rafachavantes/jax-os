@@ -7,12 +7,9 @@ import pt from "../../../messages/pt-BR.json";
 import { QueryClient } from "@tanstack/react-query";
 import type { EventType } from "@/lib/workflow";
 
-type Settings = { archiveAfterDays: number };
-
 type AfkSettings = { enabled: boolean; forwardTypes: EventType[] };
 
 const harness = vi.hoisted(() => ({
-  archiveQuery: { data: undefined as Envelope<Settings> | undefined, isError: false },
   afkQuery: { data: undefined as Envelope<AfkSettings> | undefined, isError: false },
 }));
 
@@ -21,46 +18,27 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-query")>();
   return {
     ...actual,
-    useQuery: ({ queryKey }: { queryKey: unknown[] }) => (queryKey[1] === "afk" ? harness.afkQuery : harness.archiveQuery),
+    useQuery: ({ queryKey }: { queryKey: unknown[] }) => (queryKey[1] === "afk" ? harness.afkQuery : { data: undefined }),
     useQueryClient: () => ({ setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), getQueryData: () => undefined }),
     useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
   };
 });
 
-import { AFK_QUERY_KEY, computeForwardTypesToggle, ForwardTypesFailedCaption, handleForwardTypeToggle, MissionSettingsSection, postArchiveAfterDays, postForwardTypes } from "./MissionSettingsSection";
+import { AFK_QUERY_KEY, computeForwardTypesToggle, ForwardTypesFailedCaption, handleForwardTypeToggle, MissionSettingsSection, postForwardTypes } from "./MissionSettingsSection";
 
 describe("MissionSettingsSection", () => {
-  it("renders a number input, disabled until the GET resolves", () => {
-    harness.archiveQuery = { data: undefined, isError: false };
-    harness.afkQuery = { data: undefined, isError: false };
+  it("renders no auto-hide days control and keeps the forward-types checklist", () => {
+    harness.afkQuery = { data: { ok: true, data: { enabled: true, forwardTypes: ["question"] } }, isError: false };
     const html = renderToStaticMarkup(createElement(MissionSettingsSection));
-    expect(html).toContain('type="number"');
-    expect(html).toContain("disabled");
-  });
-
-  it("shows the loaded value once the GET resolves", () => {
-    harness.archiveQuery = { data: { ok: true, data: { archiveAfterDays: 21 } }, isError: false };
-    harness.afkQuery = { data: undefined, isError: false };
-    expect(renderToStaticMarkup(createElement(MissionSettingsSection))).toContain('value="21"');
-  });
-});
-
-describe("postArchiveAfterDays (plan review round 1 F2 — POST call, fetch spy args)", () => {
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  it("POSTs the bounded value to /api/mission/settings with the exact body", async () => {
-    const spy = vi.spyOn(global, "fetch").mockResolvedValue({ json: async () => ({ ok: true, data: { archiveAfterDays: 10 } }) } as Response);
-    const res = await postArchiveAfterDays(10);
-    expect(spy).toHaveBeenCalledWith("/api/mission/settings", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archiveAfterDays: 10 }),
-    });
-    expect(res).toEqual({ ok: true, data: { archiveAfterDays: 10 } });
+    expect(html).not.toContain("missionArchiveLabel");
+    expect(html).not.toContain('<input type="number"');
+    expect(html).toContain("forwardTypesTitle");
+    expect(html.match(/<input type="checkbox"/g)).toHaveLength(6);
   });
 });
 
 describe("forward-types checklist", () => {
   it("renders exactly six checkboxes, pre-checked per §5 Decision 5 defaults, once the GET resolves", () => {
-    harness.archiveQuery = { data: undefined, isError: false };
     harness.afkQuery = { data: { ok: true, data: { enabled: true, forwardTypes: ["question", "attention-needed", "mission-finished"] } }, isError: false };
     const html = renderToStaticMarkup(createElement(MissionSettingsSection));
     const rows = [...html.matchAll(/<label[^>]*>(<input[^>]*>)([^<]*)<\/label>/g)].map((m) => ({ input: m[1], text: m[2] }));
@@ -75,7 +53,6 @@ describe("forward-types checklist", () => {
   });
 
   it("carries data-forward-type on every checkbox so the toggle wiring is visible (review F3)", () => {
-    harness.archiveQuery = { data: undefined, isError: false };
     harness.afkQuery = { data: { ok: true, data: { enabled: true, forwardTypes: ["question"] } }, isError: false };
     const html = renderToStaticMarkup(createElement(MissionSettingsSection));
     for (const type of ["question", "attention-needed", "mission-finished", "run-finished", "merge-approved", "mission-status-updated"]) {
@@ -84,7 +61,6 @@ describe("forward-types checklist", () => {
   });
 
   it("disables every checkbox while a save is in flight (review F2)", () => {
-    harness.archiveQuery = { data: undefined, isError: false };
     harness.afkQuery = { data: { ok: true, data: { enabled: true, forwardTypes: ["question"] } }, isError: false };
     const html = renderToStaticMarkup(createElement(MissionSettingsSection, { initialForwardSaving: true }));
     const checkboxes = [...html.matchAll(/<input type="checkbox"[^>]*>/g)].map((m) => m[0]);
