@@ -30,7 +30,8 @@ Expected sample counts in a complete run are 120 reader samples (6 conditions ×
 
 ## Common trial protocol
 
-- Fixture version: `1` on every sample.
+- Fixture version: `1` on every sample. This corrected protocol is fixture version 1;
+  earlier unreleased drafts are not comparable and must not be used as a control.
 - Fixed business time: `2026-12-03 10:00:00 UTC`. Elapsed durations use the monotonic
   wall clock.
 - Each condition runs one discarded warm-up followed by 20 measured trials, serially in
@@ -54,7 +55,7 @@ File: `internal/db/workflows_baseline_test.go`.
 
 ### Fixture
 
-- A fresh file-backed SQLite WAL handle per trial (`openTestHandle` equivalent under
+- A fresh file-backed SQLite WAL handle per trial (`openTestHandle(t)` under
   `t.TempDir()`); WAL is asserted explicitly.
 - Five seeded event rows are inserted first so the question event has fixed ID `3`:
   1. project `proj`, Claude `turn-started`, pane `%1`, incarnation `10:20`, session
@@ -90,8 +91,11 @@ File: `internal/db/workflows_baseline_test.go`.
 - Exact event row count: `5 + history events + (8 in the sessions condition)`.
 - Owner projects are exactly `["proj"]`; pane identities, liveness, runtime, harness
   session, capsule status/answerability, pending question ID `3` and `answerable=true`,
-  active run ID/kind/runtime/role, Codex thread status/source and terminal binding are
-  asserted on every trial.
+  project pending question ID, active run ID/kind/runtime/role/count, Codex thread
+  status/source and terminal pane/incarnation/session are asserted on every trial as
+  one expected-versus-actual fact projection with nil guards. Shared pane/session
+  identity generation is used by seeding, the live snapshot and the sessions
+  assertions.
 - The sessions condition asserts nine panes, ten session seats (nine tmux plus one Codex)
   and the eight additional distinct session owners/panes.
 - `TestFixtureHubFacts` also inserts one completed run pair and re-asserts the same
@@ -119,7 +123,8 @@ File: `internal/httpapi/baseline_test.go`.
 - Named file-backed test environment: temporary `JaxosHome`/`UserHome`, empty
   environment lookup, and a `db.OpenFile` handle under `t.TempDir()` injected into
   `Options.DB` before `New`; `env.handle` points at the same file while the original
-  in-memory handle is cleaned up.
+  in-memory handle is cleaned up. The common fixture checks the handle path matches the
+  temporary DB path and that the file is non-empty.
 - One project `proj` created with `writeProjectStatus`; temporary settings set
   `reposRoot` and enable only `github` and `agents.codex`.
 - One stored Codex `turn-started` (`codex-userprompt`) for thread
@@ -132,9 +137,12 @@ File: `internal/httpapi/baseline_test.go`.
 - Every stub (tmux panes, Codex snapshot, worktree, Git remote, GitHub viewer,
   PR list) records concurrency-safe call counts and total stub durations.
 - Each HTTP fixture serves `env.srv.Handler()` over `httptest.NewServer` on loopback.
-  Clients are loopback-only with compression disabled, a 5-second timeout and a
-  consistent keep-alive transport policy. Timing covers request start through full body
-  read; bodies are closed and decoded outside timing.
+  Every loopback HTTP client uses compression disabled, keep-alives disabled and a
+  5-second timeout, so warm priming and each timed request open a new connection.
+  Timing covers request start through full body read; bodies are closed and decoded
+  outside timing.
+- A single route table defines each route's path, label, collector names and held
+  collector.
 
 ### Routes and conditions
 
@@ -142,35 +150,60 @@ Routes are `/api/mission/hub` (collectors `tmux-panes`, `codex-snapshot`),
 `/api/mission/worktrees` (`git-worktree`) and `/api/mission/prs` (`git-remote`,
 `gh-viewer`, `gh-pr-list`). Nine conditions are `hub|worktrees|prs` × three modes:
 
-- `cold`: two concurrent requests, each against its own fresh server cache.
-- `warm`: prime the identical key with one untimed request immediately before timing,
-  then send two concurrent requests to the primed server.
-- `overlap-cold`: one cold server; the expensive collector is held on a channel until
-  both requests have entered the route, then released. Both responses must be correct
-  and the collector must have run once (coalesced).
+- `cold`: one fresh server and one client; one timed GET. Each route collector runs
+  exactly once.
+- `warm`: one fresh server; prime the identical URL with one untimed GET, then sample
+  the collector counters after priming; then send one timed GET on the same server and
+  client with a fresh connection (keep-alives disabled). The timed request adds zero
+  expensive collector calls.
+- `overlap-cold`: one cold server and two clients; the expensive collector is held on a
+  channel after the first GET enters, then the second GET is issued on the same server;
+  after it enters, the collector is released. Both responses must be correct and the
+  collector must have run once (coalesced). Each client latency is recorded and
+  `duration_us` is their maximum. No sleeps prove overlap.
 
 ### Checks
 
-- Every response is asserted `200`, `{"ok":true}` and the expected project, worktree or
-  PR/binding (Codex terminal `%1`/`10:20` on the hub).
-- Cold paths invoke each route collector exactly once per request (2 per cold pair);
-  warm hits add zero collector calls; overlapping cold pairs share exactly one call per
-  collector.
+- Every successful response is asserted `200`, `{"ok":true}` and the expected project,
+  worktree or PR/binding (Codex terminal `%1`/`10:20` on the hub) with one decode of
+  the body.
+- Cold requests invoke each route collector exactly once; warm timed requests add zero
+  collector calls; overlapping cold requests share exactly one call per collector.
+- `TestFixtureHTTP` drives `runHTTPTrial` for all three routes and all three modes,
+  asserting `client_count` 1 for cold/warm and 2 for overlap-cold, one collector set
+  for cold, zero expensive collectors for warm, one shared set for overlap, the
+  one-or-two-slot response arrays, and the `duration_us` max-of-latencies rule.
+- `TestFixtureHTTP` also covers deterministic failures: canceling an overlap trial
+  before the second client sends releases the held collector before server shutdown
+  and yields a classified sample within a bound; forcing one route to fail returns a
+  classified sample with status, body-byte count and latency arrays instead of
+  aborting the run.
 - `TestFixtureHTTP` additionally verifies the hub's live and data caches independently:
   a warm request reuses the data cache; invalidating only `hubDataCache` after inserting
   a new stored active run refreshes the projection while reusing the live collector
   cache; invalidating only `hubLiveCache` then serves from the data cache without new
   collector calls.
-- Bounded channel waits and cleanup replace sleep-based assertions.
+- Before/after collector snapshots use the same snapshot path in every mode; the fixed
+  1500 µs delta is checked through the counter calculation without an elapsed-time
+  threshold (sub-microsecond stub durations may round to zero).
+- Bounded channel waits, LIFO cleanup and joined clients replace sleep-based
+  assertions; cancellation releases the collector before waiting for server shutdown
+  even when the second request never enters.
 - Results are labeled `provider:"stubbed"` because all host/GitHub providers are local
   fakes, not real services.
 
 ### Trial fields
 
-`condition`, `route`, `mode`, `trial`, `fixture_version`, `duration_us` (slower
-completion of the pair), `client_latency_us` (both clients), `statuses`, `body_bytes`,
-`success`, `failure_category`, `cache_state`, `client_count` (2), `provider`,
-`collector_calls` and `collector_us` (per-collector deltas).
+`condition`, `route`, `mode`, `trial`, `fixture_version`, `duration_us` (single client
+latency for cold/warm; maximum of both client latencies for overlap-cold),
+`client_latency_us`, `statuses`, `body_bytes` (arrays carry one actual value for
+cold/warm and two for overlap-cold; the unused slot is zero), `success`,
+`failure_category`, `cache_state`, `client_count` (1 for cold/warm, 2 for
+overlap-cold), `provider`, `collector_calls` and `collector_us` (per-collector deltas;
+sub-microsecond durations may round to zero). Measured failures stay samples with
+their recorded status, body bytes and latency arrays plus `failure_category`
+(`client_error`, `timeout`, `http_status`, `decode_error`, `not_ok`); an invalid
+fixture fails the trial.
 
 ## Writer and delivery (`TestBaselineDelivery`)
 
@@ -217,10 +250,45 @@ mutex is never held while waiting; waits use one-shot channels with bounded time
 ### Conditions and checks
 
 All timings are reported after a fresh read-only SQLite connection (uncancelled
-`context.Background()`) verifies the persisted row(s) after workers settle. Normal POSTs
-verify `{"ok":true}`, the returned ID matches the persisted row, and the stored delivery
-state is as expected. The HTTP client timeout is 5 seconds; timed-out POSTs are never
-retried.
+`context.Background()`) verifies the persisted row(s) after the trial's server is closed
+and workers settle. Normal POSTs verify `{"ok":true}`, the returned ID matches the
+persisted row, and the stored delivery state is as expected. The HTTP client timeout is
+5 seconds; timed-out POSTs are never retried.
+
+Delivery classification is one final outcome derived from a typed response (status,
+valid body, `ok`, ID and `forwarded`), the settled event row read from storage, and the
+write trace:
+
+- `acknowledged` is true only for a matching HTTP 2xx response with a valid `ok:true`
+  body whose ID equals the persisted matching row's ID. It stays true when forwarding
+  fails or the write trace order is invalid, and is false for a missing or wrong ID, a
+  lost response or no persisted row.
+- `persisted` and `final_delivery` depend solely on storage (matching project, event
+  type and expected run ID; stored delivery), even when the client failed.
+- `success` requires the HTTP response, matching body ID, persisted event identity,
+  expected delivery and valid write order to all match (and `forwarded` when a forward
+  is expected).
+
+Failure categories distinguish `unconfirmed` (no matching response before the controlled
+client return), `timeout` (HTTP deadline elapsed), `missing_id`, `id_mismatch`,
+`not_persisted`, `foreign_event`, `invalid_order`, `failed_forward`,
+`persistence_mismatch`, `persistence_read_error`, `http_status`, `decode_error` and
+`not_ok`. A failed forward is the real `ok:true, forwarded:false` response with a
+matching ID and persisted `pending` row.
+
+`TestFixtureDelivery` asserts these exact `(acknowledged, persisted, final_delivery,
+class)` tuples:
+
+| Case | acknowledged | persisted | final_delivery | class |
+| --- | --- | --- | --- | --- |
+| Matching local row with missing response ID | false | true | local | `missing_id` |
+| Matching local row with wrong response ID | false | true | local | `id_mismatch` |
+| Response lost after local commit before the client deadline | false | true | local | `unconfirmed` |
+| Client deadline after local commit | false | true | local | `timeout` |
+| No persisted local row | false | false | empty | `not_persisted` |
+| Foreign event only | false | false | empty | `foreign_event` |
+| Local row with invalid write order | true | true | local | `invalid_order` |
+| Local row persisted but forward failed | true | true | pending | `failed_forward` |
 
 1. `idle`: reviewer `run-started` POST (`kind=diff`, including the required
    `builder_run_id=aaaaaaaaaaaa`, fresh 12-hex run ID per trial) with local delivery.
@@ -245,10 +313,12 @@ retried.
    `forwarded_at` set; no second forward.
 - Lost acknowledgement is tested deterministically in `TestFixtureDelivery` with a
   response wrapper that withholds the committed response until the client cancels. The
-  sample is reported `unconfirmed` even though the fresh read shows the row persisted,
-  and exactly one row exists (no retry).
+  sample reports `acknowledged=false`, `persisted=true`, `final_delivery=local` and
+  class `unconfirmed`, and exactly one row exists (no retry).
 - Rollback tracing is covered in `TestFixtureDelivery`: a failing `WriteTx` records
-  `before-lock, after-lock, before-begin, rolled-back`.
+  `before-lock, after-lock, before-begin, rolled-back`. Held receiver, collector and
+  maintenance holds are released before server cleanup, including when an assertion
+  fails while a request is held.
 
 ### Trial fields
 
@@ -260,8 +330,10 @@ commit/rollback of the first write), `second_write_us` (delivered-mark write),
 `forward_us` (instrumented transport interval), `get_us`, `get_ok`, `overlap_us`; and
 distinct outcomes `acknowledged`, `timed_out`, `unconfirmed`, `persisted`,
 `final_delivery`, `forwarded`, `forward_count`, `writes`, `event_rows`, `status`,
-`body_bytes`, `ack_id`. Cache state is `cold` (fresh file DB, no application cache);
-the OS cache is uncontrolled. `client_count` is 1, or 2 for `cold-hub-get`.
+`body_bytes`, `ack_id`. Nonexistent intervals are absent (omitted), never zero-filled.
+`unconfirmed` is true whenever `acknowledged` is false; `timed_out` is true only for an
+elapsed HTTP deadline. Cache state is `cold` (fresh file DB, no application cache); the
+OS cache is uncontrolled. `client_count` is 1, or 2 for `cold-hub-get`.
 
 ## Reporting
 
@@ -288,7 +360,8 @@ Record in each run summary:
 Reference environment at document authoring: Linux 7.0 x86_64, AMD EPYC-Genoa,
 12 available cores, Go 1.26.12, SQLite 3.54.1 (modernc.org/sqlite v1.64.0). Base
 revision: `7b94880a167a7e441940daf657bb645a9797fadf`. Tested revision: record
-`git rev-parse HEAD` with every measurement run. Fixture version: 1.
+`git rev-parse HEAD` with every measurement run. Fixture version: 1 (corrected
+pre-release protocol; use only this version as the control).
 
 ## Phase 4 browser replay protocol
 
