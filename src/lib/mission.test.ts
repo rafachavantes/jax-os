@@ -1571,6 +1571,17 @@ describe("Phase 3 — visibility derivation (spec §10, Decisions 14/15)", () =>
     it("a tracked live tmux pane shows the project", () => {
       expect(build({ ...HUB_BASE, panes: [livePane] }).model.cards[0].visibility).toBe("visible");
     });
+    it("a tracked live tmux pane keeps the project visible even when all activity timestamps are older than 14 days", () => {
+      const staleProject = { ...projectBase, updated: "2026-08-01T00:00:00.000Z", statusMtime: "2026-08-01T00:00:00.000Z" };
+      const stalePane = { ...livePane, lastEventTs: "2026-08-01T00:00:00.000Z" } as unknown as HubProject["panes"][number];
+      const res = buildMission(
+        scan([staleProject]),
+        hub({ p1: { ...HUB_BASE, panes: [stalePane], newestEventTs: "2026-08-01T00:00:00.000Z" } }),
+        undefined,
+        NOW5,
+      );
+      expect(res.model.cards[0].visibility).toBe("visible");
+    });
     it("a live Codex thread with a proven tmux terminal binding shows the project", () => {
       expect(build({ ...HUB_BASE, codexSessions: [liveCodex(true)] }).model.cards[0].visibility).toBe("visible");
     });
