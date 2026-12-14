@@ -162,7 +162,8 @@ Routes are `/api/mission/hub` (collectors `tmux-panes`, `codex-snapshot`),
   channel after the first GET enters, then the second GET is issued on the same server;
   after it enters, the collector is released. Both responses must be correct and the
   collector must have run once (coalesced). Each client latency is recorded and
-  `duration_us` is their maximum. No sleeps prove overlap.
+  `duration_us` is their maximum. This includes the controlled wait. Use
+  `collector_calls` to verify that the requests shared the same work.
 
 ### Checks
 
@@ -278,6 +279,17 @@ client return), `timeout` (HTTP deadline elapsed), `missing_id`, `id_mismatch`,
 `not_ok`. A failed forward is the real `ok:true, forwarded:false` response with a
 matching ID and persisted `pending` row.
 
+The replay checks four more failure categories after classifying the POST.
+
+- `ordering_mismatch` means the trace failed to prove overlap with maintenance.
+  `invalid_order` covers the sequence of writes and forwarding.
+- `forward_count` means the receiver or transport observed a count other than one.
+- `signature` means the receiver could not verify the webhook signature.
+- `get_failed` means the concurrent cold hub read failed.
+
+Channel waits have a deadline. Server shutdown waits for handlers to finish
+before reading the database. The Go test timeout bounds a deadlocked handler.
+
 `TestFixtureDelivery` asserts these exact `(acknowledged, persisted, final_delivery,
 class)` tuples:
 
@@ -348,6 +360,8 @@ Record in each run summary:
   `overlap-cold`); the OS page cache is uncontrolled and must be reported as such.
 - Sample count, successes, failures by category, timeouts and missed acknowledgements
   separately from latency percentiles.
+- Exclude `overlap-cold` from latency budgets because the controlled hold affects
+  the timings. Report collector counts to check coalescing.
 - Nearest-rank percentiles over sorted successful trials: rank `ceil(p * n)`, starting at
   rank 1. At `n = 20`, p50 is rank 10 and p95 is rank 19. Report the maximum separately.
   Report no percentiles when `n = 0`.

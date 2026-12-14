@@ -873,13 +873,13 @@ func runReviewerStartTrial(t *testing.T, condition string, trial int) (deliveryS
 		}
 	}
 	server.Close()
+	runID := fmt.Sprintf("%012x", trial+1)
+	settleDelivery(&sample, res, dbPath, runID, "run-started", "local", postRec, 1, false)
 	if maintRec != nil {
 		if err := verifyMaintenanceOrder(condition, maintRec, postRec, releaseTime); err != nil {
 			failDelivery(&sample, "ordering_mismatch")
 		}
 	}
-	runID := fmt.Sprintf("%012x", trial+1)
-	settleDelivery(&sample, res, dbPath, runID, "run-started", "local", postRec, 1, false)
 	return sample, nil
 }
 
