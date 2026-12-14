@@ -1461,7 +1461,7 @@ func TestBaselineDelivery(t *testing.T) {
 	conditions := []string{"idle", "full-refresh", "backup", "cold-hub-get", "webhook-forward"}
 	for _, condition := range conditions {
 		t.Run(condition, func(t *testing.T) {
-			runBaselineTrials(t, baselineDeliveryTrials, func(trial int) (deliverySample, error) {
+			runBaselineTrials(t, baselineDeliveryTrials, func(t *testing.T, trial int) (deliverySample, error) {
 				return runDeliveryTrial(t, condition, trial)
 			})
 		})

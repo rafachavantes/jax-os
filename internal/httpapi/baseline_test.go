@@ -776,12 +776,12 @@ type baselineSample interface {
 func (s httpSample) baselineSuccess() bool     { return s.Success }
 func (s deliverySample) baselineSuccess() bool { return s.Success }
 
-func runBaselineTrials[T baselineSample](t *testing.T, trials int, run func(trial int) (T, error)) {
+func runBaselineTrials[T baselineSample](t *testing.T, trials int, run func(*testing.T, int) (T, error)) {
 	t.Helper()
 	measured := 0
 	for trial := 0; trial <= trials; trial++ {
 		ok := t.Run(fmt.Sprintf("trial-%02d", trial), func(t *testing.T) {
-			sample, fixtureErr := run(trial)
+			sample, fixtureErr := run(t, trial)
 			if fixtureErr != nil {
 				t.Fatal(fixtureErr)
 			}
@@ -809,6 +809,18 @@ func runBaselineTrials[T baselineSample](t *testing.T, trials int, run func(tria
 	}
 }
 
+func TestBaselineTrialCleanup(t *testing.T) {
+	active := false
+	runBaselineTrials(t, 1, func(t *testing.T, trial int) (httpSample, error) {
+		if active {
+			return httpSample{}, fmt.Errorf("trial %d started before cleanup", trial)
+		}
+		active = true
+		t.Cleanup(func() { active = false })
+		return httpSample{Success: true}, nil
+	})
+}
+
 func TestBaselineHTTP(t *testing.T) {
 	if os.Getenv("JAXOS_BASELINE") != "1" {
 		t.Skip("set JAXOS_BASELINE=1 to run baseline HTTP workloads")
@@ -817,7 +829,7 @@ func TestBaselineHTTP(t *testing.T) {
 		for _, mode := range httpBaselineModes {
 			condition := route.label + "-" + mode
 			t.Run(condition, func(t *testing.T) {
-				runBaselineTrials(t, httpBaselineTrials, func(trial int) (httpSample, error) {
+				runBaselineTrials(t, httpBaselineTrials, func(t *testing.T, trial int) (httpSample, error) {
 					return runHTTPTrial(t, route, mode, trial)
 				})
 			})
