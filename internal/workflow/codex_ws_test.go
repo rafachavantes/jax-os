@@ -7,13 +7,16 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -399,5 +402,112 @@ func TestCodexThreadFromRawAdmitsOnlyKnownSources(t *testing.T) {
 	thread := codexThreadFromRaw(map[string]any{"id": id, "source": "appServer", "cwd": "/x"})
 	if thread == nil || thread.ThreadID != id || thread.Cwd != "/x" {
 		t.Fatalf("thread = %#v", thread)
+	}
+}
+
+func TestCollectCodexSnapshotQuietWhenDaemonStopped(t *testing.T) {
+	t.Parallel()
+	fixedNow := func() time.Time { return time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC) }
+
+	t.Run("enoent", func(t *testing.T) {
+		t.Parallel()
+		snap, err := CollectCodexSnapshot(context.Background(), CodexSnapshotOptions{
+			SocketPath: filepath.Join(t.TempDir(), "missing.sock"),
+			Connect:    nil, // exercises production DialCodexRPC
+			Now:        fixedNow,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !snap.Ok || snap.Error != "" {
+			t.Fatalf("expected Ok:true quiet snapshot, got %+v", snap)
+		}
+		if snap.Threads == nil || len(snap.Threads) != 0 {
+			t.Fatalf("expected non-nil empty Threads, got %#v", snap.Threads)
+		}
+		if snap.LoadedThreadIDs == nil || len(snap.LoadedThreadIDs) != 0 {
+			t.Fatalf("expected non-nil empty LoadedThreadIDs, got %#v", snap.LoadedThreadIDs)
+		}
+	})
+
+	t.Run("econnrefused", func(t *testing.T) {
+		t.Parallel()
+		sockPath := filepath.Join(t.TempDir(), "stale.sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = ln.Close()
+
+		snap, err := CollectCodexSnapshot(context.Background(), CodexSnapshotOptions{
+			SocketPath: sockPath,
+			Connect:    nil, // exercises production DialCodexRPC
+			Now:        fixedNow,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !snap.Ok || snap.Error != "" {
+			t.Fatalf("expected Ok:true quiet snapshot, got %+v", snap)
+		}
+		if snap.Threads == nil || len(snap.Threads) != 0 {
+			t.Fatalf("expected non-nil empty Threads, got %#v", snap.Threads)
+		}
+		if snap.LoadedThreadIDs == nil || len(snap.LoadedThreadIDs) != 0 {
+			t.Fatalf("expected non-nil empty LoadedThreadIDs, got %#v", snap.LoadedThreadIDs)
+		}
+	})
+}
+
+func TestCollectCodexSnapshotFailsOnRealErrorsAndEmptySocketPath(t *testing.T) {
+	fixedNow := func() time.Time { return time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC) }
+
+	t.Run("empty socket path when home resolution fails", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		connectCalled := false
+		snap, err := CollectCodexSnapshot(context.Background(), CodexSnapshotOptions{
+			SocketPath: "",
+			CodexHome:  "",
+			Connect: func(context.Context, string) (CodexRPC, error) {
+				connectCalled = true
+				return nil, os.ErrNotExist
+			},
+			Now: fixedNow,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if connectCalled {
+			t.Fatal("expected connect not to be called when socketPath is empty")
+		}
+		if snap.Ok || snap.Error != "codex runtime unavailable" {
+			t.Fatalf("expected fail snapshot, got %+v", snap)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "permission denied", err: fmt.Errorf("dial unix: %w", syscall.EACCES)},
+		{name: "handshake error", err: errors.New("websocket upgrade failed")},
+		{name: "deadline exceeded", err: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, err := CollectCodexSnapshot(context.Background(), CodexSnapshotOptions{
+				SocketPath: "/tmp/codex-broken.sock",
+				Connect: func(context.Context, string) (CodexRPC, error) {
+					return nil, tc.err
+				},
+				Now: fixedNow,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if snap.Ok || snap.Error != "codex runtime unavailable" {
+				t.Fatalf("expected fail snapshot for %s, got %+v", tc.name, snap)
+			}
+		})
 	}
 }
