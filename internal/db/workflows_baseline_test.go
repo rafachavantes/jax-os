@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	baselineFixtureVersion = 1
+	baselineFixtureVersion = 2
 	baselineProject        = "proj"
 	baselineArchiveProject = "archive"
 	baselineClaudeSession  = "11111111-2222-3333-4444-555555555551"
@@ -349,6 +349,13 @@ func TestFixtureHubFacts(t *testing.T) {
 	if data.ByProject[baselineProject].LastRun == nil || data.ByProject[baselineProject].LastRun.RunID != baselineDoneRunID {
 		t.Fatalf("completed pair last run = %+v", data.ByProject[baselineProject].LastRun)
 	}
+
+	seedBaselineHistory(t, h, now, baselineArchiveProject, 4)
+	if inversions := scanReaderOne[int](t, h.Reader(), `SELECT COUNT(*) FROM (
+		SELECT ts, lag(ts) OVER (ORDER BY id) AS prev FROM workflow_events WHERE project = 'archive'
+	) WHERE ts <= prev`); inversions != 0 {
+		t.Fatal("history timestamps must increase with event IDs")
+	}
 }
 
 type readerCondition struct {
@@ -405,8 +412,9 @@ func seedBaselineHistory(t *testing.T, h *DbHandle, now time.Time, project strin
 		defer func() { _ = stmt.Close() }()
 		for i := 0; i < pairs; i++ {
 			runID := fmt.Sprintf("%012x", i+1)
-			startTs := core.FormatTS(base.Add(-time.Duration(i) * 2 * time.Millisecond))
-			finishTs := core.FormatTS(base.Add(-time.Duration(i)*2*time.Millisecond + time.Millisecond))
+			start := base.Add(-time.Duration(pairs-i) * 2 * time.Millisecond)
+			startTs := core.FormatTS(start)
+			finishTs := core.FormatTS(start.Add(time.Millisecond))
 			if _, err := stmt.ExecContext(ctx, startTs, runID, project, "run-started", startPayload); err != nil {
 				return err
 			}

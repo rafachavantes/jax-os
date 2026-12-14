@@ -30,8 +30,8 @@ Expected sample counts in a complete run are 120 reader samples (6 conditions ×
 
 ## Common trial protocol
 
-- Fixture version: `1` on every sample. This corrected protocol is fixture version 1;
-  earlier unreleased drafts are not comparable and must not be used as a control.
+- Use reader fixture version `2` and version `1` for HTTP and delivery. Compare
+  samples only within the same workload and version.
 - Fixed business time: `2026-12-03 10:00:00 UTC`. Elapsed durations use the monotonic
   wall clock.
 - Each condition runs one discarded warm-up followed by 20 measured trials, serially in
@@ -76,7 +76,9 @@ File: `internal/db/workflows_baseline_test.go`.
   at pane `%2`, incarnation `10:20`, session `agent`.
 - History conditions add completed `wrapper` `run-started` + `run-finished` pairs with
   distinct 12-character lowercase hexadecimal run IDs, inserted in one transaction at
-  day −45 (outside the 30-day membership window). Payloads are the valid lifecycle
+  day −45 (outside the 30-day membership window). Timestamps increase with IDs
+  within the history batch. History IDs follow the five current facts to keep
+  their IDs stable across workloads. Payloads are the valid lifecycle
   shapes from `internal/workflow/ingress_test.go`.
 - Conditions:
   - `history-0`: no history events.
