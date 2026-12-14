@@ -3,8 +3,11 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
@@ -57,8 +60,19 @@ func CollectCodexSnapshot(ctx context.Context, opts CodexSnapshotOptions) (*core
 	fail := func() (*core.CodexSnapshot, error) {
 		return &core.CodexSnapshot{Ok: false, Ts: ts, Error: "codex runtime unavailable"}, nil
 	}
+	if socketPath == "" {
+		return fail()
+	}
 	rpc, err := connect(workCtx, socketPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+			return &core.CodexSnapshot{
+				Ok:              true,
+				Ts:              ts,
+				Threads:         []core.CodexThread{},
+				LoadedThreadIDs: []string{},
+			}, nil
+		}
 		return fail()
 	}
 	defer func() { _ = rpc.Close() }()

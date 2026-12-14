@@ -2,26 +2,16 @@
 import { apiFetch } from "@/api/client";
 
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
 import { FORWARDABLE_EVENT_TYPES } from "@/lib/workflow";
 import type { EventType } from "@/lib/workflow";
 import { AFK_QUERY_KEY, patchAfk, useAfkPatchMutation, useAfkSettings } from "@/lib/afkQuery";
 
-type Settings = { archiveAfterDays: number };
 type AfkSettings = { enabled: boolean; forwardTypes: EventType[] };
 
 export { AFK_QUERY_KEY };
-
-// Exported (plan review round 1 F2): the network call on its own, so a test can assert its
-// exact `fetch` args directly — the static-render convention has no simulated click to drive
-// the component's own `save()` handler.
-export async function postArchiveAfterDays(days: number): Promise<Envelope<Settings>> {
-  return apiFetch("/api/mission/settings", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archiveAfterDays: days }),
-  }).then((r) => r.json()).catch((e) => ({ ok: false as const, error: String(e) }));
-}
 
 // Mirrors postPrefsPatch's own optimistic-cache
 // pattern exactly (src/lib/prefsAction.ts) — snapshot the afk query cache, patch forwardTypes
@@ -87,31 +77,6 @@ const FORWARD_TYPE_LABEL_KEYS: Partial<Record<EventType, string>> = {
 
 export function MissionSettingsSection({ initialForwardSaving = false }: { initialForwardSaving?: boolean }) {
   const t = useTranslations("tools");
-  const qc = useQueryClient();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  const query = useQuery<Envelope<Settings>>({
-    queryKey: ["mission", "settings"],
-    queryFn: async () => {
-      const res = await apiFetch("/api/mission/settings");
-      if (!res.ok) throw new Error(`GET /api/mission/settings: ${res.status}`);
-      return res.json();
-    },
-    refetchInterval: 30_000,
-  });
-  const current = query.data?.ok ? query.data.data.archiveAfterDays : null;
-  const value = draft ?? (current !== null ? String(current) : "");
-  const parsed = Number(value);
-  const valid = Number.isInteger(parsed) && parsed >= 1 && parsed <= 30;
-
-  function save() {
-    if (!valid || pending) return;
-    setPending(true);
-    setFailed(false);
-    archiveMutation.mutate(parsed, { onSettled: () => setPending(false) });
-  }
 
   const afkQuery = useAfkSettings(30_000);
   // No component-local draft (plan review round 2 F2): the checklist reads straight off the
@@ -123,18 +88,6 @@ export function MissionSettingsSection({ initialForwardSaving = false }: { initi
   const [forwardSaving, setForwardSaving] = useState(initialForwardSaving);
 
   const afkMutation = useAfkPatchMutation();
-  const archiveMutation = useMutation({
-    mutationFn: (days: number) => postArchiveAfterDays(days),
-    onSuccess: (res) => {
-      if (res.ok) {
-        qc.setQueryData(["mission", "settings"], res);
-        setDraft(null);
-      } else {
-        setFailed(true);
-      }
-    },
-    onError: () => setFailed(true),
-  });
 
   function toggleForwardType(type: EventType, checked: boolean) {
     if (forwardTypes === null) return;
@@ -151,19 +104,6 @@ export function MissionSettingsSection({ initialForwardSaving = false }: { initi
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-[.08em] text-muted">{t("missionArchiveLabel")}</span>
-        <div className="flex items-center gap-2">
-          <input type="number" min={1} max={30} value={value} disabled={query.isError || current === null}
-            onChange={(e) => setDraft(e.target.value)} className="w-20 rounded-md border border-line bg-surface px-2 py-1 text-[12.5px]" />
-          <button type="button" disabled={!valid || pending} onClick={() => void save()}
-            className="rounded-md bg-brand px-3 py-1.5 text-[12.5px] font-medium text-on-brand disabled:opacity-60">
-            {t("save")}
-          </button>
-        </div>
-        <span className="text-[11px] text-muted">{t("missionArchiveHint")}</span>
-        {failed ? <span className="text-[11px] text-danger">{t("missionArchiveFailed")}</span> : null}
-      </div>
       <div className="flex flex-col gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-[.08em] text-muted">{t("forwardTypesTitle")}</span>
         <div className="flex flex-col gap-1">

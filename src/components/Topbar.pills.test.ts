@@ -69,7 +69,7 @@ const mission: Mission = {
     ],
     uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
     inbox: [], inboxTotalCount: 0, inboxPrRemainder: 0, prTruncatedAny: false,
-    codexSource: "ok", tmuxSource: "ok", archiveAfterDays: 14, hiddenCount: 1, autoHiddenCount: 0, reposRoot: "",
+    codexSource: "ok", tmuxSource: "ok", hiddenCount: 1, autoHiddenCount: 0, reposRoot: "",
   },
 };
 

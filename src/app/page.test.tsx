@@ -175,7 +175,7 @@ describe("MissionPage counts board cards (multi-session cards, spec §12)", () =
       model: {
         cards, uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
         inbox: [], inboxTotalCount: 0, inboxPrRemainder: 0, prTruncatedAny: false,
-        codexSource: "ok" as const, tmuxSource: "ok" as const, archiveAfterDays: 14, hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
+        codexSource: "ok" as const, tmuxSource: "ok" as const, hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
       },
     } as never);
     summarizeBucketsSpy.mockClear();

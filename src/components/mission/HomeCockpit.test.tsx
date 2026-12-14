@@ -37,7 +37,7 @@ const PROJECT = {
 const HUB = {
   byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok",
   // Pinned: an idle project with no session or run would otherwise collapse off the board.
-  prefs: { Alpha: { pinned: true, hiddenAt: null } }, settings: { archiveAfterDays: 14 },
+  prefs: { Alpha: { pinned: true, hiddenAt: null } },
 };
 const COCKPIT = { ok: true, data: { revision: 1, layout: null, prScope: "mine" } };
 
@@ -236,9 +236,10 @@ describe("Home view navigation keeps the mounted board (M2 plan Task 2)", () => 
 });
 
 describe("Home cockpit — hub readiness and initial error transitions", () => {
-  // Pin projects.dataUpdatedAt inside PROJECT's 14-day visibility window (PROJECT.updated is
-  // 2026-11-18T10:00:00.000Z) so `dataStamp` in page.tsx stays deterministic and `Alpha` stays
-  // "visible" even when `hub` (which carries HUB.prefs.Alpha.pinned) is pending or failed.
+  // On cold-load hub failure (`!hubReady`) Alpha's prefs fall back to pinned:false and, with no
+  // open tmux pane or active run, the card defaults to "autoHidden" — 0 visible cards, so the
+  // board exits skeleton with `emptyActive`, the autoHidden disclosure bar, titleUnknown, and the
+  // inbox.unavailable warning; it renders data-card-dir="Alpha" only once the hub recovers.
   const PROJECTS_FRESH = {
     data: { ok: true, data: { projects: [PROJECT], skipped: 0, reposRoot: "/repos" } },
     isError: false,
@@ -261,7 +262,9 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
     });
     const html = render();
     expect(html).not.toContain("animate-pulse");
-    expect(html).toContain('data-card-dir="Alpha"');
+    expect(html).not.toContain('data-card-dir="Alpha"');
+    expect(html).toContain("emptyActive");
+    expect(html).toContain("autoHiddenBar");
     expect(html).toContain("titleUnknown");
     expect(html).toContain("inbox.unavailable");
   });
@@ -288,7 +291,8 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
       dom.rerender(createElement(MissionPage));
 
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
-      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
+      expect(dom.container.textContent).toContain("emptyActive");
       expect(dom.container.textContent).toContain("titleUnknown");
     } finally {
       dom.unmount();
@@ -313,7 +317,8 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
     try {
       dom.mount(createElement(MissionPage));
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
-      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
+      expect(dom.container.textContent).toContain("emptyActive");
       expect(dom.container.textContent).toContain("titleUnknown");
 
       harness.results.set("mission:hub:", {
@@ -326,7 +331,8 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
       dom.rerender(createElement(MissionPage));
 
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
-      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
+      expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
+      expect(dom.container.textContent).toContain("emptyActive");
       expect(dom.container.textContent).toContain("titleUnknown");
 
       harness.results.set("mission:hub:", {

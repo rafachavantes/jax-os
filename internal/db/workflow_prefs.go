@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -13,10 +12,7 @@ import (
 )
 
 const (
-	ArchiveAfterDaysDefault = 14
-	ArchiveAfterDaysMin     = 1
-	ArchiveAfterDaysMax     = 30
-	missionPruneIntervalMs  = 60_000
+	missionPruneIntervalMs = 60_000
 )
 
 type ProjectPrefs struct {
@@ -129,44 +125,6 @@ func SetForwardTypes(ctx context.Context, writer *DbWriter, types []string, now 
 		}
 		_, err = insertMutationTx(ctx, tx, MutationEntry{
 			"ts": FormatTS(now), "kind": "workflow-forward-types", "types": types, "previous": previous,
-		}, now)
-		return err
-	})
-}
-
-func GetArchiveAfterDays(ctx context.Context, reader *DbReader) (int, error) {
-	var days int
-	err := reader.query(ctx, func(conn *sql.Conn) error {
-		err := conn.QueryRowContext(ctx, "SELECT archive_after_days FROM workflow_afk WHERE id = 1").Scan(&days)
-		if errors.Is(err, sql.ErrNoRows) {
-			days = ArchiveAfterDaysDefault
-			return nil
-		}
-		return err
-	})
-	return days, err
-}
-
-func SetArchiveAfterDays(ctx context.Context, writer *DbWriter, days int, now time.Time) error {
-	if days < ArchiveAfterDaysMin || days > ArchiveAfterDaysMax {
-		return fmt.Errorf("archive_after_days must be an integer %d-%d", ArchiveAfterDaysMin, ArchiveAfterDaysMax)
-	}
-	return writer.WriteTx(ctx, func(tx *Tx) error {
-		var previous int
-		err := tx.QueryRowContext(ctx, "SELECT archive_after_days FROM workflow_afk WHERE id = 1").Scan(&previous)
-		if errors.Is(err, sql.ErrNoRows) {
-			previous = ArchiveAfterDaysDefault
-		} else if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO workflow_afk (id, enabled, updated_at, archive_after_days) VALUES (1, 0, ?, ?) "+
-				"ON CONFLICT(id) DO UPDATE SET archive_after_days = excluded.archive_after_days, updated_at = excluded.updated_at",
-			FormatTS(now), days); err != nil {
-			return err
-		}
-		_, err = insertMutationTx(ctx, tx, MutationEntry{
-			"ts": FormatTS(now), "kind": "mission-archive-after-days", "days": days, "previous": previous,
 		}, now)
 		return err
 	})

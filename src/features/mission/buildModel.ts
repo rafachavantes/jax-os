@@ -75,7 +75,7 @@ function buildModel(
     const heartbeat = hubReady ? (hp?.heartbeat ?? new Array(60).fill(0)) : new Array(60).fill(0);
     const lastAction = hubReady ? (hp?.lastAction ?? null) : null;
     // Optional-chained: the envelope is external input — a pre-Part-1/malformed payload missing
-    // `prefs`/`settings` must fall back to the documented defaults, never crash the board
+    // `prefs` must fall back to the documented defaults, never crash the board
     // (AGENTS.md hard rule 3; an out-of-whitelist Topbar test fixture still carries the old shape).
     const prefs = hub && hub.ok ? (hub.data.prefs?.[project.dir] ?? { pinned: false, hiddenAt: null }) : { pinned: false, hiddenAt: null };
     // Filtering rule: lastActivity counts AGENT activity only. hp.newestEventTs already excludes
@@ -88,23 +88,23 @@ function buildModel(
     const lastActivityCandidates = [hp?.newestEventTs, project.updated, project.statusMtime]
       .map((v) => (v ? Date.parse(v) : NaN)).filter((n) => Number.isFinite(n));
     const lastActivityMs = lastActivityCandidates.length > 0 ? Math.max(...lastActivityCandidates) : null;
-    const archiveAfterDays = hub && hub.ok ? (hub.data.settings?.archiveAfterDays ?? 14) : 14;
-    // The board is for open work: no open session and no run in flight collapses the card, once
-    // both session sources answered (a failed source must not empty the board).
-    const noOpenWork = hubReady && hubMapTmuxSource === "ok" && hubMapCodexSource !== "failed"
-      && liveSessions(sessions).length === 0 && (hp?.activeRuns?.length ?? 0) === 0;
-    // Order pinned > archived > hidden > autoHidden > visible — the spec names pinned as the one
-    // override; the other three are mutually protective in practice and no acceptance criterion
-    // exercises a tie, so this order is a deliberate, documented pick.
+    // Empty by default: show a project only when it has a tracked live tmux pane, a live Codex
+    // thread with a proven tmux terminal binding, an active jaxflow run, or an explicit pin.
+    const hasOpenTmux = liveSessions(sessions).some(
+      (s) => s.transport === "tmux" || Boolean(s.terminal),
+    );
+    const hasActiveRun = (hp?.activeRuns?.length ?? 0) > 0;
+    const shouldShow = hubReady && (hasOpenTmux || hasActiveRun);
+    // Order pinned > archived > hidden > shouldShow > autoHidden.
     const visibility: MissionCard["visibility"] = prefs.pinned
       ? "visible"
       : project.archived && !(freshnessCount !== null && freshnessCount > 0)
         ? "archived"
         : prefs.hiddenAt !== null && (lastActivityMs === null || lastActivityMs <= Date.parse(prefs.hiddenAt))
           ? "hidden"
-          : noOpenWork || lastActivityMs !== null && nowMs - lastActivityMs >= archiveAfterDays * 24 * 60 * 60 * 1000
-            ? "autoHidden"
-            : "visible";
+          : shouldShow
+            ? "visible"
+            : "autoHidden";
     const timeline: MissionTimelineEntry[] = hubReady
       ? (hp?.timeline ?? []).map((e) => ({ ts: e.ts, type: e.type, pane: e.pane, role: e.role, capsuleStatus: timelineCapsuleStatus(e), ...timelineRunFinishedFields(e) }))
       : [];
@@ -244,7 +244,6 @@ function buildModel(
   const prTruncatedAny = cards.some((c) => c.pr.status === "ok" && c.pr.truncated);
   const hiddenCount = hiddenBoardCards(cards).length;
   const autoHiddenCount = cards.filter((c) => c.visibility === "autoHidden").length;
-  const archiveAfterDaysOut = hub && hub.ok ? (hub.data.settings?.archiveAfterDays ?? 14) : 14;
 
   return {
     cards,
@@ -257,7 +256,6 @@ function buildModel(
     prTruncatedAny,
     codexSource: hubMapCodexSource,
     tmuxSource: hubMapTmuxSource,
-    archiveAfterDays: archiveAfterDaysOut,
     hiddenCount,
     autoHiddenCount,
     reposRoot: projects.reposRoot,

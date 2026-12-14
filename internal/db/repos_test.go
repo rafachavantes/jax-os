@@ -20,9 +20,6 @@ func TestWorkflowPrefsDefaults(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(types, core.DefaultForwardTypes) {
 		t.Fatalf("types = %v,%v", types, err)
 	}
-	if days, err := GetArchiveAfterDays(testCtx(), h.Reader()); err != nil || days != ArchiveAfterDaysDefault {
-		t.Fatalf("days = %d,%v", days, err)
-	}
 	prefs, err := GetProjectPrefs(testCtx(), h.Reader())
 	if err != nil || len(prefs) != 0 {
 		t.Fatalf("prefs = %v,%v", prefs, err)
@@ -38,34 +35,17 @@ func TestWorkflowPrefsWritesPreserveSiblings(t *testing.T) {
 	if err := SetForwardTypes(testCtx(), h.Writer(), []string{"question"}, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetArchiveAfterDays(testCtx(), h.Writer(), 20, now.Add(2*time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	if enabled, _ := GetAfkEnabled(testCtx(), h.Reader()); !enabled {
 		t.Fatal("afk must stay enabled")
 	}
 	if types, _ := GetForwardTypes(testCtx(), h.Reader()); !reflect.DeepEqual(types, []string{"question"}) {
 		t.Fatalf("types = %v", types)
 	}
-	if days, _ := GetArchiveAfterDays(testCtx(), h.Reader()); days != 20 {
-		t.Fatalf("days = %d", days)
-	}
 	if got := scanReaderOne[int](t, h.Reader(), "SELECT COUNT(*) FROM mutations WHERE kind = 'workflow-afk-toggle'"); got != 1 {
 		t.Fatalf("afk mutations = %d", got)
 	}
 	if got := scanReaderOne[int](t, h.Reader(), "SELECT COUNT(*) FROM mutations WHERE kind = 'workflow-forward-types'"); got != 1 {
 		t.Fatalf("forward mutations = %d", got)
-	}
-	payload := scanReaderOne[string](t, h.Reader(),
-		"SELECT payload FROM mutations WHERE kind = 'mission-archive-after-days'")
-	if !strings.Contains(payload, `"previous":14`) || !strings.Contains(payload, `"days":20`) {
-		t.Fatalf("archive payload = %s", payload)
-	}
-	if err := SetArchiveAfterDays(testCtx(), h.Writer(), 0, now); err == nil || err.Error() != "archive_after_days must be an integer 1-30" {
-		t.Fatalf("0 err = %v", err)
-	}
-	if err := SetArchiveAfterDays(testCtx(), h.Writer(), 31, now); err == nil || err.Error() != "archive_after_days must be an integer 1-30" {
-		t.Fatalf("31 err = %v", err)
 	}
 }
 

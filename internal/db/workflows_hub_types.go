@@ -208,17 +208,12 @@ type HubProject struct {
 	Split           *HubSessionSplit      `json:"split,omitempty"`
 }
 
-type HubSettings struct {
-	ArchiveAfterDays int `json:"archiveAfterDays"`
-}
-
 type HubEnvelopeData struct {
 	ByProject           map[string]HubProject   `json:"byProject"`
 	HistoricalTruncated bool                    `json:"historicalTruncated"`
 	CodexSource         string                  `json:"codexSource"`
 	TmuxSource          string                  `json:"tmuxSource"`
 	Prefs               map[string]ProjectPrefs `json:"prefs"`
-	Settings            HubSettings             `json:"settings"`
 }
 
 // ChildLogTailFn enriches an active build with its redacted last stream line.

@@ -130,7 +130,7 @@ export function missionOf(
         ok: true,
         data: {
           byProject: hp, historicalTruncated: false, codexSource: opts.codexSource ?? "ok", tmuxSource: "ok",
-          prefs: opts.prefs ?? {}, settings: { archiveAfterDays: 14 },
+          prefs: opts.prefs ?? {},
         },
       };
   const prs: Envelope<Record<string, PrResult>> | undefined = opts.prs ? { ok: true, data: opts.prs } : undefined;

@@ -38,6 +38,8 @@ vi.mock("./SourceWarning", () => ({
 }));
 
 import type { Mission, MissionCard } from "@/lib/mission";
+import en from "../../../messages/en-US.json";
+import pt from "../../../messages/pt-BR.json";
 import type { CockpitSnapshot } from "@/lib/cockpitLayout";
 import { enterOrganize } from "@/lib/cockpitPrefsQuery";
 import { announceDrop, disclosureVisibleCards, hiddenAutoHiddenSummary, ProjectsColumn } from "./ProjectsColumn";
@@ -51,7 +53,7 @@ function missionOf(over: Partial<Mission["model"]> = {}): Mission {
     model: {
       cards: [], uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
       inbox: [], inboxTotalCount: 0, inboxPrRemainder: 0, prTruncatedAny: false,
-      codexSource: "ok", tmuxSource: "ok", archiveAfterDays: 14, hiddenCount: 0, autoHiddenCount: 0, reposRoot: "", ...over,
+      codexSource: "ok", tmuxSource: "ok", hiddenCount: 0, autoHiddenCount: 0, reposRoot: "", ...over,
     },
   };
 }
@@ -201,6 +203,32 @@ describe("Phase 3 — visibility filtering and management bars", () => {
     expect(html).not.toContain("Auto A"); // compact line: count only, no project names inline
     expect(html).toContain("projects.autoHiddenShow"); // the lowercase "mostrar" disclosure toggle
     expect(html).not.toContain("actions.pin"); // the per-project PrefsButtons row stays collapsed
+  });
+});
+
+describe("Phase 4 — empty-board copy (spec §3)", () => {
+  it("zero discovered projects renders the onboarding empty copy backed by .jax-os/status.md in both locales", () => {
+    const html = renderToStaticMarkup(createElement(ProjectsColumn, { reposRoot: REPOS_ROOT_DISPLAY, mission: missionOf(), counts: null, expandedDir: null, onToggleExpand: () => {} }));
+    expect(html).toContain(">empty<");
+    for (const messages of [en, pt]) {
+      expect(messages.mission.projects.empty).toContain(".jax-os/status.md");
+      expect(messages.mission.projects.empty).not.toContain("plans/status.md");
+    }
+  });
+
+  it("projects exist but every card is autoHidden: renders emptyActive, not the onboarding empty copy, and keeps the disclosure control", () => {
+    const mission = missionWithVisibility([{ dir: "a", visibility: "autoHidden" as const }], { hiddenCount: 0, autoHiddenCount: 1 });
+    const html = renderToStaticMarkup(createElement(ProjectsColumn, { reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {} }));
+    expect(html).toContain(">emptyActive<");
+    expect(html).not.toContain(">empty<");
+    expect(html).toContain("autoHiddenBar");
+  });
+
+  it("projects exist with a filter matching zero visible cards: renders emptyFiltered", () => {
+    const mission = missionWithVisibility([{ dir: "n", headline: "needs-you", visibility: "visible" as const }]);
+    const html = renderToStaticMarkup(createElement(ProjectsColumn, { reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {}, filter: "working" }));
+    expect(html).toContain(">emptyFiltered<");
+    expect(html).not.toContain("data-card-dir=\"n\"");
   });
 });
 

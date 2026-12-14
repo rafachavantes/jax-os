@@ -80,7 +80,7 @@ function missionWithCards(cards: MissionCard[], inbox: InboxRow[]): Mission {
       cards, uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
       inbox, inboxTotalCount: inbox.length, inboxPrRemainder: 0, prTruncatedAny: false,
       codexSource: "ok", tmuxSource: "ok",
-      archiveAfterDays: 14, hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
+      hiddenCount: 0, autoHiddenCount: 0, reposRoot: "",
     },
   };
 }

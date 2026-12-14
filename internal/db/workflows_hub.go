@@ -332,10 +332,6 @@ func GetHubData(
 	if err != nil {
 		return HubEnvelopeData{}, err
 	}
-	archiveAfterDays, err := GetArchiveAfterDays(ctx, reader)
-	if err != nil {
-		return HubEnvelopeData{}, err
-	}
 	tmuxSource := "ok"
 	if !tmuxSourceOK {
 		tmuxSource = "failed"
@@ -343,6 +339,6 @@ func GetHubData(
 	return HubEnvelopeData{
 		ByProject: byProject, HistoricalTruncated: historicalTruncated,
 		CodexSource: codexSource, TmuxSource: tmuxSource,
-		Prefs: prefs, Settings: HubSettings{ArchiveAfterDays: archiveAfterDays},
+		Prefs: prefs,
 	}, nil
 }

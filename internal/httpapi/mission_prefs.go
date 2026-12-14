@@ -21,42 +21,6 @@ func keysExactly(obj map[string]json.RawMessage, keys ...string) bool {
 	return true
 }
 
-func (s *Server) handleMissionSettingsGet(w http.ResponseWriter, r *http.Request) {
-	days, err := db.GetArchiveAfterDays(r.Context(), s.opts.DB.Reader())
-	if err != nil {
-		writeCollectorErr(w, err)
-		return
-	}
-	writeOK(w, map[string]int{"archiveAfterDays": days})
-}
-
-func (s *Server) handleMissionSettingsPost(w http.ResponseWriter, r *http.Request) {
-	if !requireSameOrigin(w, r) {
-		return
-	}
-	raw, msg := readJSONCapped(r, 1024)
-	if msg != "" {
-		writeErr(w, http.StatusOK, msg)
-		return
-	}
-	obj, ok := parsePlainObject(raw)
-	if !ok {
-		writeErr(w, http.StatusOK, "invalid payload")
-		return
-	}
-	days, ok := decodeStrictSafeInt(obj["archiveAfterDays"])
-	if !ok {
-		writeErr(w, http.StatusOK, "invalid payload")
-		return
-	}
-	if err := db.SetArchiveAfterDays(r.Context(), s.opts.DB.Writer(), days, s.opts.Now()); err != nil {
-		writeCollectorErr(w, err)
-		return
-	}
-	s.hubDataCache.Invalidate("hub")
-	writeOK(w, map[string]int{"archiveAfterDays": days})
-}
-
 func (s *Server) handleMissionPrefsPost(w http.ResponseWriter, r *http.Request) {
 	if !requireSameOrigin(w, r) {
 		return
