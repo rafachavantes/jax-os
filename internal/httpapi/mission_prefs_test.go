@@ -5,44 +5,6 @@ import (
 	"testing"
 )
 
-func TestMissionSettings(t *testing.T) {
-	env := newTestEnv(t, nil)
-	get := dataOf(t, env.do(t, "GET", "/api/mission/settings", "", nil))
-	if get["archiveAfterDays"] != float64(14) {
-		t.Fatalf("default = %v", get)
-	}
-
-	post := dataOf(t, env.do(t, "POST", "/api/mission/settings", `{"archiveAfterDays":7}`, nil))
-	if post["archiveAfterDays"] != float64(7) {
-		t.Fatalf("post = %v", post)
-	}
-	if got := mutationCount(t, env, "mission-archive-after-days"); got != 1 {
-		t.Fatalf("audit rows = %d", got)
-	}
-
-	for _, body := range []string{`{"archiveAfterDays":7.5}`, `{"archiveAfterDays":"7"}`, `{}`, `[]`} {
-		resp := decodeBody(t, env.do(t, "POST", "/api/mission/settings", body, nil))
-		if resp["ok"] != false || resp["error"] != "invalid payload" {
-			t.Fatalf("%s resp = %v", body, resp)
-		}
-	}
-	for _, days := range []string{"0", "31"} {
-		resp := decodeBody(t, env.do(t, "POST", "/api/mission/settings", `{"archiveAfterDays":`+days+`}`, nil))
-		if resp["ok"] != false || resp["error"] != "archive_after_days must be an integer 1-30" {
-			t.Fatalf("days %s resp = %v", days, resp)
-		}
-	}
-	big := `{"archiveAfterDays":7,"x":"` + strings.Repeat("x", 1024) + `"}`
-	resp := decodeBody(t, env.do(t, "POST", "/api/mission/settings", big, nil))
-	if resp["error"] != "request too large" {
-		t.Fatalf("big resp = %v", resp)
-	}
-	resp = decodeBody(t, env.do(t, "POST", "/api/mission/settings", `{"archiveAfterDays":7}`, map[string]string{"Sec-Fetch-Site": "cross-site"}))
-	if resp["error"] != "cross-site request blocked" {
-		t.Fatalf("csrf resp = %v", resp)
-	}
-}
-
 func TestMissionPrefs(t *testing.T) {
 	env := newTestEnv(t, nil)
 	data := dataOf(t, env.do(t, "POST", "/api/mission/prefs", `{"project":"jax-os","pinned":true}`, nil))

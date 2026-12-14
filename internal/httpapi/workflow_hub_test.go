@@ -53,9 +53,6 @@ func TestMissionHubSourceIsolation(t *testing.T) {
 	if _, ok := data["byProject"].(map[string]any); !ok {
 		t.Fatalf("byProject missing")
 	}
-	if _, ok := data["settings"].(map[string]any); !ok {
-		t.Fatalf("settings missing")
-	}
 }
 
 func TestMissionHubCodexFailedAndTruncated(t *testing.T) {
@@ -336,15 +333,13 @@ func TestHubDataIsFreshAfterPreferenceWrite(t *testing.T) {
 	})
 	ensureReposRoot(t, env)
 	before := env.do(t, "GET", "/api/mission/hub", "", nil).Body.String()
-	env.do(t, "POST", "/api/mission/settings", `{"archiveAfterDays":7}`, nil)
-	after := env.do(t, "GET", "/api/mission/hub", "", nil).Body.String()
-	if !strings.Contains(after, `"archiveAfterDays":7`) {
-		t.Fatalf("hub served a result from before the write: before=%s after=%s", before, after)
-	}
 	env.do(t, "POST", "/api/mission/prefs", `{"project":"jax-os","pinned":true}`, nil)
-	pinned := env.do(t, "GET", "/api/mission/hub", "", nil).Body.String()
-	if !strings.Contains(pinned, `"pinned":true`) {
-		t.Fatalf("hub served a result from before the pin: %s", pinned)
+	after := env.do(t, "GET", "/api/mission/hub", "", nil).Body.String()
+	if strings.Contains(before, `"pinned":true`) {
+		t.Fatalf("before body unexpectedly already pinned: %s", before)
+	}
+	if !strings.Contains(after, `"pinned":true`) {
+		t.Fatalf("hub served a result from before the pin: %s", after)
 	}
 }
 

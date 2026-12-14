@@ -224,8 +224,6 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	apiMux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
 	apiMux.HandleFunc("GET /api/tmux/config", s.handleTmuxConfig)
-	apiMux.HandleFunc("GET /api/mission/settings", s.handleMissionSettingsGet)
-	apiMux.HandleFunc("POST /api/mission/settings", s.handleMissionSettingsPost)
 	apiMux.HandleFunc("POST /api/mission/prefs", s.handleMissionPrefsPost)
 	apiMux.HandleFunc("GET /api/mission/cockpit-prefs", s.handleCockpitPrefsGet)
 	apiMux.HandleFunc("POST /api/mission/cockpit-prefs", s.handleCockpitPrefsPost)
