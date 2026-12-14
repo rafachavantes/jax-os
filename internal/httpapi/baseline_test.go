@@ -25,19 +25,22 @@ const (
 	baselineHTTPThreadID       = "11111111-2222-3333-4444-555555555555"
 )
 
-var httpBaselineRoutes = []string{"/api/mission/hub", "/api/mission/worktrees", "/api/mission/prs"}
+const baselineWaitTimeout = 10 * time.Second
 
-func routeLabel(route string) string {
-	switch route {
-	case "/api/mission/hub":
-		return "hub"
-	case "/api/mission/worktrees":
-		return "worktrees"
-	case "/api/mission/prs":
-		return "prs"
-	}
-	return route
+type baselineRoute struct {
+	path       string
+	label      string
+	collectors []string
+	holdKind   string
 }
+
+var httpBaselineRoutes = []baselineRoute{
+	{path: "/api/mission/hub", label: "hub", collectors: []string{"tmux-panes", "codex-snapshot"}, holdKind: "tmux-panes"},
+	{path: "/api/mission/worktrees", label: "worktrees", collectors: []string{"git-worktree"}, holdKind: "git-worktree"},
+	{path: "/api/mission/prs", label: "prs", collectors: []string{"git-remote", "gh-viewer", "gh-pr-list"}, holdKind: "gh-pr-list"},
+}
+
+var httpBaselineModes = []string{"cold", "warm", "overlap-cold"}
 
 func newFileTestEnv(t *testing.T, mutate func(*Options)) (*testEnv, string) {
 	t.Helper()
@@ -64,9 +67,9 @@ func newLoopbackClient() *http.Client {
 	return &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
-			Proxy:               nil,
-			DisableCompression:  true,
-			MaxIdleConnsPerHost: 4,
+			Proxy:              nil,
+			DisableCompression: true,
+			DisableKeepAlives:  true,
 		},
 	}
 }
@@ -128,30 +131,6 @@ func newStubCounters() map[string]*stubCounter {
 	return counters
 }
 
-func routeCollectors(route string) []string {
-	switch route {
-	case "/api/mission/hub":
-		return []string{"tmux-panes", "codex-snapshot"}
-	case "/api/mission/worktrees":
-		return []string{"git-worktree"}
-	case "/api/mission/prs":
-		return []string{"git-remote", "gh-viewer", "gh-pr-list"}
-	}
-	return nil
-}
-
-func routeHoldKind(route string) string {
-	switch route {
-	case "/api/mission/hub":
-		return "tmux-panes"
-	case "/api/mission/worktrees":
-		return "git-worktree"
-	case "/api/mission/prs":
-		return "gh-pr-list"
-	}
-	return ""
-}
-
 type collectorHold struct {
 	kind    string
 	entered chan struct{}
@@ -168,10 +147,6 @@ func (h *collectorHold) hit(ctx context.Context, kind string) {
 		return
 	}
 	h.once.Do(func() { close(h.entered) })
-	if ctx == nil {
-		<-h.release
-		return
-	}
 	select {
 	case <-h.release:
 	case <-ctx.Done():
@@ -235,7 +210,7 @@ func newHTTPFixture(t *testing.T, hold *collectorHold, entries chan<- struct{}) 
 			return host.CommandResult{}, err
 		}
 		counters[kind].add(time.Since(start))
-		hold.hit(nil, kind)
+		hold.hit(context.Background(), kind)
 		return result, nil
 	}}
 	env, dbPath := newFileTestEnv(t, func(opts *Options) {
@@ -283,6 +258,13 @@ func newHTTPFixture(t *testing.T, hold *collectorHold, entries chan<- struct{}) 
 	}
 	client := newLoopbackClient()
 	t.Cleanup(client.CloseIdleConnections)
+	if env.handle.Path() == "" || env.handle.Path() != dbPath {
+		t.Fatalf("file path = %q, dbPath = %q", env.handle.Path(), dbPath)
+	}
+	info, err := os.Stat(dbPath)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("db file stat = %v, %v", info, err)
+	}
 	return &httpFixture{
 		env: env, dbPath: dbPath, root: root, server: server, client: client, counters: counters,
 	}
@@ -302,150 +284,188 @@ type stubSnapshot struct {
 	Duration time.Duration
 }
 
-func verifyRouteResponse(route string, result httpResult) error {
+func classifyRouteResponse(route baselineRoute, result httpResult) (string, error) {
 	if result.err != nil {
-		return fmt.Errorf("client error")
+		if timeout, ok := result.err.(interface{ Timeout() bool }); ok && timeout.Timeout() {
+			return "timeout", nil
+		}
+		return "client_error", nil
 	}
 	if result.status != http.StatusOK {
-		return fmt.Errorf("status = %d", result.status)
+		return "http_status", nil
 	}
 	var body map[string]any
 	if err := json.Unmarshal(result.body, &body); err != nil {
-		return fmt.Errorf("decode body: %w", err)
+		return "decode_error", nil
 	}
 	if body["ok"] != true {
-		return fmt.Errorf("ok = %v", body["ok"])
+		return "not_ok", nil
 	}
 	data, ok := body["data"].(map[string]any)
 	if !ok {
-		return fmt.Errorf("data is not an object")
+		return "", fmt.Errorf("data is not an object")
 	}
-	switch route {
+	switch route.path {
 	case "/api/mission/hub":
 		if data["tmuxSource"] != "ok" || data["codexSource"] != "ok" {
-			return fmt.Errorf("sources tmux=%v codex=%v", data["tmuxSource"], data["codexSource"])
+			return "", fmt.Errorf("sources tmux=%v codex=%v", data["tmuxSource"], data["codexSource"])
 		}
 		byProject, ok := data["byProject"].(map[string]any)
 		if !ok {
-			return fmt.Errorf("byProject missing")
+			return "", fmt.Errorf("byProject missing")
 		}
 		proj, ok := byProject["proj"].(map[string]any)
 		if !ok {
-			return fmt.Errorf("project proj missing")
+			return "", fmt.Errorf("project proj missing")
 		}
 		sessions, ok := proj["codexSessions"].([]any)
 		if !ok || len(sessions) != 1 {
-			return fmt.Errorf("codexSessions = %v", proj["codexSessions"])
+			return "", fmt.Errorf("codexSessions = %v", proj["codexSessions"])
 		}
-		session := sessions[0].(map[string]any)
-		if session["threadId"] != baselineHTTPThreadID || session["status"] != "active" {
-			return fmt.Errorf("codex session = %v", session)
+		session, ok := sessions[0].(map[string]any)
+		if !ok || session["threadId"] != baselineHTTPThreadID || session["status"] != "active" {
+			return "", fmt.Errorf("codex session = %v", sessions[0])
 		}
 		terminal, ok := session["terminal"].(map[string]any)
 		if !ok || terminal["pane"] != "%1" || terminal["tmuxIncarnation"] != "10:20" {
-			return fmt.Errorf("codex terminal = %v", session["terminal"])
+			return "", fmt.Errorf("codex terminal = %v", session["terminal"])
 		}
 	case "/api/mission/worktrees":
 		proj, ok := data["proj"].(map[string]any)
 		if !ok || proj["ok"] != true || proj["count"] != float64(0) {
-			return fmt.Errorf("worktree result = %v", data["proj"])
+			return "", fmt.Errorf("worktree result = %v", data["proj"])
 		}
 	case "/api/mission/prs":
 		proj, ok := data["proj"].(map[string]any)
 		if !ok || proj["ok"] != true {
-			return fmt.Errorf("pr result = %v", data["proj"])
+			return "", fmt.Errorf("pr result = %v", data["proj"])
 		}
 		prs, ok := proj["prs"].([]any)
 		if !ok || len(prs) != 1 {
-			return fmt.Errorf("prs = %v", proj["prs"])
+			return "", fmt.Errorf("prs = %v", proj["prs"])
 		}
-		pr := prs[0].(map[string]any)
-		if pr["number"] != float64(1) || pr["title"] != "Fix" {
-			return fmt.Errorf("pr = %v", pr)
+		pr, ok := prs[0].(map[string]any)
+		if !ok || pr["number"] != float64(1) || pr["title"] != "Fix" {
+			return "", fmt.Errorf("pr = %v", prs[0])
 		}
 	}
-	return nil
+	return "", nil
+}
+
+func requireRouteResponse(t *testing.T, route baselineRoute, result httpResult, what string) {
+	t.Helper()
+	category, err := classifyRouteResponse(route, result)
+	if err != nil {
+		t.Fatalf("%s response: %v", what, err)
+	}
+	if category != "" {
+		t.Fatalf("%s response failed: %s", what, category)
+	}
 }
 
 func TestFixtureHTTP(t *testing.T) {
 	for _, route := range httpBaselineRoutes {
-		t.Run(routeLabel(route), func(t *testing.T) {
-			fixture := newHTTPFixture(t, nil, nil)
-			if fixture.env.handle.Path() == "" || fixture.env.handle.Path() != fixture.dbPath {
-				t.Fatalf("file path = %q, dbPath = %q", fixture.env.handle.Path(), fixture.dbPath)
-			}
-			info, err := os.Stat(fixture.dbPath)
-			if err != nil || info.Size() == 0 {
-				t.Fatalf("db file stat = %v, %v", info, err)
-			}
-
-			cold := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+route, "", nil)
-			if err := verifyRouteResponse(route, cold); err != nil {
-				t.Fatalf("cold response: %v", err)
-			}
-			for _, name := range routeCollectors(route) {
-				calls, _ := fixture.counters[name].snapshot()
-				if calls != 1 {
-					t.Fatalf("cold %s calls = %d, want 1", name, calls)
+		for _, mode := range httpBaselineModes {
+			t.Run(route.label+"/"+mode, func(t *testing.T) {
+				sample, err := runHTTPTrial(t, route, mode, 1)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-
-			before := fixture.collectorSnapshot()
-			warm := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+route, "", nil)
-			if err := verifyRouteResponse(route, warm); err != nil {
-				t.Fatalf("warm response: %v", err)
-			}
-			after := fixture.collectorSnapshot()
-			for _, name := range routeCollectors(route) {
-				if after[name].Calls != before[name].Calls {
-					t.Fatalf("warm %s repeated expensive collector: %d -> %d", name, before[name].Calls, after[name].Calls)
+				if !sample.Success {
+					t.Fatalf("sample = %+v", sample)
 				}
-			}
-
-			hold := newCollectorHold(routeHoldKind(route))
-			unlock := hold.unlock()
-			t.Cleanup(unlock)
-			entries := make(chan struct{}, 8)
-			overlap := newHTTPFixture(t, hold, entries)
-			results := make(chan httpResult, 2)
-			go func() {
-				results <- timedRequest(context.Background(), overlap.client, http.MethodGet, overlap.server.URL+route, "", nil)
-			}()
-			waitSignal(t, "held collector", hold.entered)
-			drainChannel(entries)
-			go func() {
-				results <- timedRequest(context.Background(), overlap.client, http.MethodGet, overlap.server.URL+route, "", nil)
-			}()
-			waitSignal(t, "second request", entries)
-			unlock()
-			first := <-results
-			second := <-results
-			if err := verifyRouteResponse(route, first); err != nil {
-				t.Fatalf("overlap first response: %v", err)
-			}
-			if err := verifyRouteResponse(route, second); err != nil {
-				t.Fatalf("overlap second response: %v", err)
-			}
-			for _, name := range routeCollectors(route) {
-				calls, _ := overlap.counters[name].snapshot()
-				if calls != 1 {
-					t.Fatalf("overlap %s calls = %d, want 1 shared call", name, calls)
+				wantClients, wantCalls := 1, int64(1)
+				switch mode {
+				case "warm":
+					wantCalls = 0
+				case "overlap-cold":
+					wantClients = 2
 				}
-			}
-		})
+				if sample.ClientCount != wantClients {
+					t.Fatalf("client count = %d, want %d", sample.ClientCount, wantClients)
+				}
+				if err := assertCollectorCalls(sample.CollectorCalls, route.collectors, wantCalls); err != nil {
+					t.Fatal(err)
+				}
+				if sample.Statuses[0] != http.StatusOK || sample.BodyBytes[0] <= 0 {
+					t.Fatalf("first response = status %d bytes %d", sample.Statuses[0], sample.BodyBytes[0])
+				}
+				if wantClients == 1 {
+					if sample.Statuses[1] != 0 || sample.BodyBytes[1] != 0 || sample.ClientLatencyUS[1] != 0 {
+						t.Fatalf("unused second slot = %+v", sample)
+					}
+					if sample.DurationUS != sample.ClientLatencyUS[0] {
+						t.Fatalf("duration = %d, latency = %d", sample.DurationUS, sample.ClientLatencyUS[0])
+					}
+				} else {
+					if sample.Statuses[1] != http.StatusOK || sample.BodyBytes[1] <= 0 {
+						t.Fatalf("second response = status %d bytes %d", sample.Statuses[1], sample.BodyBytes[1])
+					}
+					slowest := sample.ClientLatencyUS[0]
+					if sample.ClientLatencyUS[1] > slowest {
+						slowest = sample.ClientLatencyUS[1]
+					}
+					if sample.DurationUS != slowest {
+						t.Fatalf("duration = %d, slowest latency = %d", sample.DurationUS, slowest)
+					}
+				}
+			})
+		}
 	}
 
+	t.Run("overlap cancellation", func(t *testing.T) {
+		route := httpBaselineRoutes[1]
+		start := time.Now()
+		sample, err := runHTTPTrial(t, route, "overlap-cold", 1, httpTrialOptions{
+			onHeld: func(cancel context.CancelFunc) { cancel() },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("canceled trial took %v", elapsed)
+		}
+		if sample.Success || sample.FailureCategory == "" {
+			t.Fatalf("canceled sample = %+v", sample)
+		}
+		if sample.ClientCount != 1 || sample.Statuses[1] != 0 || sample.BodyBytes[1] != 0 || sample.ClientLatencyUS[1] != 0 {
+			t.Fatalf("canceled sample = %+v", sample)
+		}
+		if sample.DurationUS != sample.ClientLatencyUS[0] {
+			t.Fatalf("duration = %d, latency = %d", sample.DurationUS, sample.ClientLatencyUS[0])
+		}
+	})
+
+	t.Run("forced route failure", func(t *testing.T) {
+		route := httpBaselineRoutes[1]
+		sample, err := runHTTPTrial(t, route, "cold", 1, httpTrialOptions{
+			prepare: func(fixture *httpFixture) error { return os.RemoveAll(fixture.root) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sample.Success || sample.FailureCategory != "not_ok" {
+			t.Fatalf("failed sample = %+v", sample)
+		}
+		if sample.ClientCount != 1 || sample.Statuses[0] != http.StatusOK || sample.BodyBytes[0] <= 0 {
+			t.Fatalf("failed sample = %+v", sample)
+		}
+		if sample.Statuses[1] != 0 || sample.BodyBytes[1] != 0 || sample.ClientLatencyUS[1] != 0 {
+			t.Fatalf("unused second slot = %+v", sample)
+		}
+		if sample.DurationUS != sample.ClientLatencyUS[0] {
+			t.Fatalf("duration = %d, latency = %d", sample.DurationUS, sample.ClientLatencyUS[0])
+		}
+	})
+
 	t.Run("hub caches", func(t *testing.T) {
+		route := httpBaselineRoutes[0]
 		fixture := newHTTPFixture(t, nil, nil)
-		first := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+"/api/mission/hub", "", nil)
-		if err := verifyRouteResponse("/api/mission/hub", first); err != nil {
-			t.Fatal(err)
-		}
+		first := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+route.path, "", nil)
+		requireRouteResponse(t, route, first, "first")
 		before := fixture.collectorSnapshot()
-		second := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+"/api/mission/hub", "", nil)
-		if err := verifyRouteResponse("/api/mission/hub", second); err != nil {
-			t.Fatal(err)
-		}
+		second := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+route.path, "", nil)
+		requireRouteResponse(t, route, second, "second")
 		after := fixture.collectorSnapshot()
 		if after["tmux-panes"].Calls != before["tmux-panes"].Calls || after["codex-snapshot"].Calls != before["codex-snapshot"].Calls {
 			t.Fatalf("data cache hit repeated collectors: %v -> %v", before, after)
@@ -460,10 +480,8 @@ func TestFixtureHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		fixture.env.srv.hubDataCache.Invalidate("hub")
-		third := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+"/api/mission/hub", "", nil)
-		if err := verifyRouteResponse("/api/mission/hub", third); err != nil {
-			t.Fatal(err)
-		}
+		third := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+route.path, "", nil)
+		requireRouteResponse(t, route, third, "third")
 		if !strings.Contains(string(third.body), `"runId":"1234567890ab"`) {
 			t.Fatalf("data-only invalidation did not refresh projection: %s", third.body)
 		}
@@ -473,10 +491,8 @@ func TestFixtureHTTP(t *testing.T) {
 		}
 
 		fixture.env.srv.hubLiveCache.Invalidate("hub")
-		fourth := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+"/api/mission/hub", "", nil)
-		if err := verifyRouteResponse("/api/mission/hub", fourth); err != nil {
-			t.Fatal(err)
-		}
+		fourth := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+route.path, "", nil)
+		requireRouteResponse(t, route, fourth, "fourth")
 		afterFourth := fixture.collectorSnapshot()
 		if afterFourth["tmux-panes"].Calls != before["tmux-panes"].Calls || afterFourth["codex-snapshot"].Calls != before["codex-snapshot"].Calls {
 			t.Fatalf("data cache was not reused during live-only invalidation: %v -> %v", before, afterFourth)
@@ -484,12 +500,13 @@ func TestFixtureHTTP(t *testing.T) {
 	})
 }
 
-func waitSignal(t *testing.T, what string, ch <-chan struct{}) {
-	t.Helper()
+func waitFor[T any](ch <-chan T, timeout time.Duration) (T, bool) {
 	select {
-	case <-ch:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
+	case value := <-ch:
+		return value, true
+	case <-time.After(timeout):
+		var zero T
+		return zero, false
 	}
 }
 
@@ -522,24 +539,6 @@ type httpSample struct {
 	CollectorUS     map[string]int64 `json:"collector_us"`
 }
 
-type httpPairResult struct {
-	first  httpResult
-	second httpResult
-	start  time.Time
-	end    time.Time
-	err    error
-}
-
-func runConcurrentGET(ctx context.Context, firstURL, secondURL string, firstClient, secondClient *http.Client) httpPairResult {
-	out := make(chan httpResult, 2)
-	start := time.Now()
-	go func() { out <- timedRequest(ctx, firstClient, http.MethodGet, firstURL, "", nil) }()
-	go func() { out <- timedRequest(ctx, secondClient, http.MethodGet, secondURL, "", nil) }()
-	first := <-out
-	second := <-out
-	return httpPairResult{first: first, second: second, start: start, end: time.Now()}
-}
-
 func collectorDelta(before, after map[string]stubSnapshot, names []string) (map[string]int64, map[string]int64, error) {
 	calls := make(map[string]int64, len(names))
 	durations := make(map[string]int64, len(names))
@@ -564,175 +563,250 @@ func assertCollectorCalls(calls map[string]int64, names []string, want int64) er
 	return nil
 }
 
-func failureCategory(result httpResult) string {
-	if result.err != nil {
-		if timeout, ok := result.err.(interface{ Timeout() bool }); ok && timeout.Timeout() {
-			return "timeout"
-		}
-		return "client_error"
+func TestCollectorDelta(t *testing.T) {
+	before := map[string]stubSnapshot{"c": {Calls: 1, Duration: 500 * time.Microsecond}}
+	after := map[string]stubSnapshot{"c": {Calls: 2, Duration: 2 * time.Millisecond}}
+	calls, durations, err := collectorDelta(before, after, []string{"c"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if result.status != http.StatusOK {
-		return "http_status"
+	if calls["c"] != 1 || durations["c"] != 1500 {
+		t.Fatalf("delta = calls %d duration %d, want 1 and 1500", calls["c"], durations["c"])
 	}
-	var decoded map[string]any
-	if err := json.Unmarshal(result.body, &decoded); err != nil {
-		return "decode_error"
+	before = map[string]stubSnapshot{"c": {Duration: 400 * time.Nanosecond}}
+	after = map[string]stubSnapshot{"c": {Duration: 900 * time.Nanosecond}}
+	if _, durations, err = collectorDelta(before, after, []string{"c"}); err != nil {
+		t.Fatal(err)
 	}
-	if decoded["ok"] != true {
-		return "not_ok"
+	if durations["c"] != 0 {
+		t.Fatalf("sub-microsecond delta = %d, want 0", durations["c"])
 	}
-	return ""
 }
 
-func applyPairResult(sample *httpSample, pair httpPairResult) {
-	sample.ClientLatencyUS = [2]int64{pair.first.latency.Microseconds(), pair.second.latency.Microseconds()}
-	sample.Statuses = [2]int{pair.first.status, pair.second.status}
-	sample.BodyBytes = [2]int{len(pair.first.body), len(pair.second.body)}
-	sample.DurationUS = pair.end.Sub(pair.start).Microseconds()
+func recordHTTPResult(sample *httpSample, index int, result httpResult) {
+	sample.ClientLatencyUS[index] = result.latency.Microseconds()
+	sample.Statuses[index] = result.status
+	sample.BodyBytes[index] = len(result.body)
 }
 
-func runHTTPTrial(t *testing.T, route, mode string, trial int) (httpSample, error) {
+func maxLatencyUS(a, b int64) int64 {
+	if b > a {
+		return b
+	}
+	return a
+}
+
+type httpTrialOptions struct {
+	prepare func(*httpFixture) error
+	onHeld  func(context.CancelFunc)
+}
+
+func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, options ...httpTrialOptions) (httpSample, error) {
 	t.Helper()
+	var opts httpTrialOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
 	sample := httpSample{
-		Condition:      routeLabel(route) + "-" + mode,
-		Route:          route,
+		Condition:      route.label + "-" + mode,
+		Route:          route.path,
 		Mode:           mode,
 		Trial:          trial,
 		FixtureVersion: httpBaselineFixtureVersion,
 		CacheState:     mode,
-		ClientCount:    2,
 		Provider:       "stubbed",
 	}
-	names := routeCollectors(route)
 
-	var beforeCounts map[string]stubSnapshot
-	var fixture *httpFixture
-	var other *httpFixture
-	var hold *collectorHold
-	var unlock func()
-	var entries chan struct{}
-	cleanup := func() {}
+	var (
+		fixture *httpFixture
+		hold    *collectorHold
+		unlock  func()
+		entries chan struct{}
+	)
 	switch mode {
-	case "cold":
+	case "cold", "warm":
 		fixture = newHTTPFixture(t, nil, nil)
-		other = newHTTPFixture(t, nil, nil)
-		beforeCounts = map[string]stubSnapshot{}
-		for _, name := range names {
-			beforeCounts[name] = stubSnapshot{}
-		}
-	case "warm":
-		fixture = newHTTPFixture(t, nil, nil)
-		prime := timedRequest(context.Background(), fixture.client, http.MethodGet, fixture.server.URL+route, "", nil)
-		if category := failureCategory(prime); category != "" {
-			return sample, fmt.Errorf("prime failed: %s", category)
-		}
-		if err := verifyRouteResponse(route, prime); err != nil {
-			return sample, fmt.Errorf("prime response: %w", err)
-		}
-		beforeCounts = fixture.collectorSnapshot()
 	case "overlap-cold":
-		hold = newCollectorHold(routeHoldKind(route))
+		hold = newCollectorHold(route.holdKind)
 		unlock = hold.unlock()
-		cleanup = unlock
+		defer unlock()
 		entries = make(chan struct{}, 8)
 		fixture = newHTTPFixture(t, hold, entries)
-		beforeCounts = fixture.collectorSnapshot()
 	default:
 		return sample, fmt.Errorf("unknown mode %s", mode)
 	}
-	defer cleanup()
+	if opts.prepare != nil {
+		if err := opts.prepare(fixture); err != nil {
+			return sample, err
+		}
+	}
+	target := fixture.server.URL + route.path
+
+	if mode == "warm" {
+		prime := timedRequest(context.Background(), fixture.client, http.MethodGet, target, "", nil)
+		category, err := classifyRouteResponse(route, prime)
+		if err != nil {
+			return sample, fmt.Errorf("prime response: %w", err)
+		}
+		if category != "" {
+			return sample, fmt.Errorf("prime failed: %s", category)
+		}
+	}
+	before := fixture.collectorSnapshot()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var pair httpPairResult
+	var (
+		first     httpResult
+		second    httpResult
+		hasSecond bool
+	)
 	switch mode {
-	case "cold":
-		pair = runConcurrentGET(ctx, fixture.server.URL+route, other.server.URL+route, fixture.client, other.client)
-	case "warm":
-		pair = runConcurrentGET(ctx, fixture.server.URL+route, fixture.server.URL+route, fixture.client, fixture.client)
+	case "cold", "warm":
+		sample.ClientCount = 1
+		first = timedRequest(ctx, fixture.client, http.MethodGet, target, "", nil)
+		recordHTTPResult(&sample, 0, first)
+		sample.DurationUS = first.latency.Microseconds()
 	case "overlap-cold":
 		results := make(chan httpResult, 2)
-		start := time.Now()
+		sample.ClientCount = 1
 		go func() {
-			results <- timedRequest(ctx, fixture.client, http.MethodGet, fixture.server.URL+route, "", nil)
+			results <- timedRequest(ctx, fixture.client, http.MethodGet, target, "", nil)
 		}()
-		select {
-		case <-hold.entered:
-		case <-time.After(10 * time.Second):
+		if _, ok := waitFor(hold.entered, baselineWaitTimeout); !ok {
 			unlock()
 			cancel()
-			<-results
+			if res, ok := waitFor(results, baselineWaitTimeout); ok {
+				recordHTTPResult(&sample, 0, res)
+				sample.DurationUS = res.latency.Microseconds()
+			}
 			return sample, fmt.Errorf("timed out waiting for held collector")
 		}
 		drainChannel(entries)
-		go func() {
-			results <- timedRequest(ctx, fixture.client, http.MethodGet, fixture.server.URL+route, "", nil)
-		}()
-		select {
-		case <-entries:
-		case <-time.After(10 * time.Second):
+		if opts.onHeld != nil {
+			opts.onHeld(cancel)
+		}
+		if ctx.Err() != nil {
 			unlock()
-			cancel()
-			first := <-results
-			second := <-results
-			_ = first
-			_ = second
-			return sample, fmt.Errorf("timed out waiting for overlapping request")
+			res, ok := waitFor(results, baselineWaitTimeout)
+			if !ok {
+				return sample, fmt.Errorf("canceled overlap request did not settle")
+			}
+			first = res
+			recordHTTPResult(&sample, 0, first)
+			sample.DurationUS = first.latency.Microseconds()
+		} else {
+			secondClient := newLoopbackClient()
+			t.Cleanup(secondClient.CloseIdleConnections)
+			sample.ClientCount = 2
+			go func() {
+				results <- timedRequest(ctx, secondClient, http.MethodGet, target, "", nil)
+			}()
+			if _, ok := waitFor(entries, baselineWaitTimeout); !ok {
+				unlock()
+				cancel()
+				if res, ok := waitFor(results, baselineWaitTimeout); ok {
+					recordHTTPResult(&sample, 0, res)
+				}
+				return sample, fmt.Errorf("timed out waiting for overlapping request")
+			}
+			unlock()
+			firstRes, ok := waitFor(results, baselineWaitTimeout)
+			if !ok {
+				return sample, fmt.Errorf("first overlap request did not settle")
+			}
+			secondRes, ok := waitFor(results, baselineWaitTimeout)
+			if !ok {
+				return sample, fmt.Errorf("second overlap request did not settle")
+			}
+			first, second, hasSecond = firstRes, secondRes, true
+			recordHTTPResult(&sample, 0, first)
+			recordHTTPResult(&sample, 1, second)
+			sample.DurationUS = maxLatencyUS(first.latency.Microseconds(), second.latency.Microseconds())
 		}
-		unlock()
-		first := <-results
-		second := <-results
-		pair = httpPairResult{first: first, second: second, start: start, end: time.Now()}
 	}
-	applyPairResult(&sample, pair)
 
-	var afterCounts map[string]stubSnapshot
-	if mode == "cold" {
-		afterCounts = make(map[string]stubSnapshot, len(names))
-		for _, name := range names {
-			aCalls, aDuration := fixture.counters[name].snapshot()
-			bCalls, bDuration := other.counters[name].snapshot()
-			afterCounts[name] = stubSnapshot{Calls: aCalls + bCalls, Duration: aDuration + bDuration}
-		}
-	} else {
-		afterCounts = fixture.collectorSnapshot()
-	}
-	deltaCalls, deltaDur, err := collectorDelta(beforeCounts, afterCounts, names)
+	after := fixture.collectorSnapshot()
+	deltaCalls, deltaDur, err := collectorDelta(before, after, route.collectors)
 	if err != nil {
 		return sample, err
 	}
 	sample.CollectorCalls = deltaCalls
 	sample.CollectorUS = deltaDur
 
-	firstCategory := failureCategory(pair.first)
-	secondCategory := failureCategory(pair.second)
-	if firstCategory != "" || secondCategory != "" {
+	firstCategory, firstErr := classifyRouteResponse(route, first)
+	if firstCategory != "" {
+		sample.FailureCategory = firstCategory
 		sample.Success = false
-		if firstCategory != "" {
-			sample.FailureCategory = firstCategory
-		} else {
-			sample.FailureCategory = secondCategory
-		}
 		return sample, nil
 	}
-	if err := verifyRouteResponse(route, pair.first); err != nil {
-		return sample, fmt.Errorf("first response: %w", err)
+	if firstErr != nil {
+		return sample, fmt.Errorf("first response: %w", firstErr)
 	}
-	if err := verifyRouteResponse(route, pair.second); err != nil {
-		return sample, fmt.Errorf("second response: %w", err)
+	if hasSecond {
+		secondCategory, secondErr := classifyRouteResponse(route, second)
+		if secondCategory != "" {
+			sample.FailureCategory = secondCategory
+			sample.Success = false
+			return sample, nil
+		}
+		if secondErr != nil {
+			return sample, fmt.Errorf("second response: %w", secondErr)
+		}
 	}
 	expectedCalls := int64(1)
-	if mode == "warm" {
+	switch mode {
+	case "warm":
 		expectedCalls = 0
-	} else if mode == "cold" {
-		expectedCalls = 2
+	case "overlap-cold":
+		expectedCalls = 1
 	}
-	if err := assertCollectorCalls(deltaCalls, names, expectedCalls); err != nil {
+	if err := assertCollectorCalls(deltaCalls, route.collectors, expectedCalls); err != nil {
 		return sample, err
 	}
 	sample.Success = true
 	return sample, nil
+}
+
+type baselineSample interface {
+	baselineSuccess() bool
+}
+
+func (s httpSample) baselineSuccess() bool     { return s.Success }
+func (s deliverySample) baselineSuccess() bool { return s.Success }
+
+func runBaselineTrials[T baselineSample](t *testing.T, trials int, run func(trial int) (T, error)) {
+	t.Helper()
+	measured := 0
+	for trial := 0; trial <= trials; trial++ {
+		ok := t.Run(fmt.Sprintf("trial-%02d", trial), func(t *testing.T) {
+			sample, fixtureErr := run(trial)
+			if fixtureErr != nil {
+				t.Fatal(fixtureErr)
+			}
+			if trial == 0 && !sample.baselineSuccess() {
+				t.Fatal("fixture warm-up failed")
+			}
+			if trial > 0 {
+				encoded, err := json.Marshal(sample)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(encoded) == 0 {
+					t.Fatal("empty sample output")
+				}
+				t.Logf("BASELINE %s", encoded)
+				measured++
+			}
+		})
+		if !ok {
+			break
+		}
+	}
+	if measured != trials {
+		t.Fatalf("reported %d measured samples, want %d", measured, trials)
+	}
 }
 
 func TestBaselineHTTP(t *testing.T) {
@@ -740,35 +814,12 @@ func TestBaselineHTTP(t *testing.T) {
 		t.Skip("set JAXOS_BASELINE=1 to run baseline HTTP workloads")
 	}
 	for _, route := range httpBaselineRoutes {
-		for _, mode := range []string{"cold", "warm", "overlap-cold"} {
-			condition := routeLabel(route) + "-" + mode
+		for _, mode := range httpBaselineModes {
+			condition := route.label + "-" + mode
 			t.Run(condition, func(t *testing.T) {
-				measured := 0
-				for trial := 0; trial <= httpBaselineTrials; trial++ {
-					ok := t.Run(fmt.Sprintf("trial-%02d", trial), func(t *testing.T) {
-						sample, fixtureErr := runHTTPTrial(t, route, mode, trial)
-						if fixtureErr != nil {
-							t.Fatal(fixtureErr)
-						}
-						if trial == 0 && !sample.Success {
-							t.Fatal("fixture warm-up failed")
-						}
-						if trial > 0 {
-							encoded, err := json.Marshal(sample)
-							if err != nil {
-								t.Fatal(err)
-							}
-							t.Logf("BASELINE %s", encoded)
-							measured++
-						}
-					})
-					if !ok {
-						break
-					}
-				}
-				if measured != httpBaselineTrials {
-					t.Fatalf("reported %d measured samples, want %d", measured, httpBaselineTrials)
-				}
+				runBaselineTrials(t, httpBaselineTrials, func(trial int) (httpSample, error) {
+					return runHTTPTrial(t, route, mode, trial)
+				})
 			})
 		}
 	}
