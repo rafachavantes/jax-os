@@ -367,7 +367,7 @@ func TestFixtureHTTP(t *testing.T) {
 	for _, route := range httpBaselineRoutes {
 		for _, mode := range httpBaselineModes {
 			t.Run(route.label+"/"+mode, func(t *testing.T) {
-				sample, err := runHTTPTrial(t, route, mode, 1)
+				sample, err := runHTTPTrial(t, route, mode, 1, httpTrialOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -596,12 +596,8 @@ type httpTrialOptions struct {
 	onHeld  func(context.CancelFunc)
 }
 
-func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, options ...httpTrialOptions) (httpSample, error) {
+func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opts httpTrialOptions) (httpSample, error) {
 	t.Helper()
-	var opts httpTrialOptions
-	if len(options) > 0 {
-		opts = options[0]
-	}
 	sample := httpSample{
 		Condition:      route.label + "-" + mode,
 		Route:          route.path,
@@ -652,16 +648,11 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var (
-		first     httpResult
-		second    httpResult
-		hasSecond bool
-	)
+	var responses []httpResult
 	switch mode {
 	case "cold", "warm":
 		sample.ClientCount = 1
-		first = timedRequest(ctx, fixture.client, http.MethodGet, target, "", nil)
-		recordHTTPResult(&sample, first)
+		responses = []httpResult{timedRequest(ctx, fixture.client, http.MethodGet, target, "", nil)}
 	case "overlap-cold":
 		results := make(chan httpResult, 2)
 		sample.ClientCount = 1
@@ -686,8 +677,7 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 			if !ok {
 				return sample, fmt.Errorf("canceled overlap request did not settle")
 			}
-			first = res
-			recordHTTPResult(&sample, first)
+			responses = []httpResult{res}
 		} else {
 			secondClient := newLoopbackClient()
 			t.Cleanup(secondClient.CloseIdleConnections)
@@ -712,9 +702,7 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 			if !ok {
 				return sample, fmt.Errorf("second overlap request did not settle")
 			}
-			first, second, hasSecond = firstRes, secondRes, true
-			recordHTTPResult(&sample, first)
-			recordHTTPResult(&sample, second)
+			responses = []httpResult{firstRes, secondRes}
 		}
 	}
 
@@ -726,24 +714,17 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 	sample.CollectorCalls = deltaCalls
 	sample.CollectorUS = deltaDur
 
-	firstCategory, firstErr := classifyRouteResponse(route, first)
-	if firstCategory != "" {
-		sample.FailureCategory = firstCategory
-		sample.Success = false
-		return sample, nil
+	for _, response := range responses {
+		recordHTTPResult(&sample, response)
 	}
-	if firstErr != nil {
-		return sample, fmt.Errorf("first response: %w", firstErr)
-	}
-	if hasSecond {
-		secondCategory, secondErr := classifyRouteResponse(route, second)
-		if secondCategory != "" {
-			sample.FailureCategory = secondCategory
-			sample.Success = false
+	for i, response := range responses {
+		category, err := classifyRouteResponse(route, response)
+		if category != "" {
+			sample.FailureCategory = category
 			return sample, nil
 		}
-		if secondErr != nil {
-			return sample, fmt.Errorf("second response: %w", secondErr)
+		if err != nil {
+			return sample, fmt.Errorf("response %d: %w", i+1, err)
 		}
 	}
 	expectedCalls := int64(1)
@@ -821,7 +802,7 @@ func TestBaselineHTTP(t *testing.T) {
 			condition := route.label + "-" + mode
 			t.Run(condition, func(t *testing.T) {
 				runBaselineTrials(t, httpBaselineTrials, func(t *testing.T, trial int) (httpSample, error) {
-					return runHTTPTrial(t, route, mode, trial)
+					return runHTTPTrial(t, route, mode, trial, httpTrialOptions{})
 				})
 			})
 		}
