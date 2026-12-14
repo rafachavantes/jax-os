@@ -197,7 +197,7 @@ Routes are `/api/mission/hub` (collectors `tmux-panes`, `codex-snapshot`),
 `condition`, `route`, `mode`, `trial`, `fixture_version`, `duration_us` (single client
 latency for cold/warm; maximum of both client latencies for overlap-cold),
 `client_latency_us`, `statuses`, `body_bytes` (arrays carry one actual value for
-cold/warm and two for overlap-cold; the unused slot is zero), `success`,
+cold/warm and two for overlap-cold), `success`,
 `failure_category`, `cache_state`, `client_count` (1 for cold/warm, 2 for
 overlap-cold), `provider`, `collector_calls` and `collector_us` (per-collector deltas;
 sub-microsecond durations may round to zero). Measured failures stay samples with

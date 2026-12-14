@@ -391,7 +391,7 @@ func TestFixtureHTTP(t *testing.T) {
 					t.Fatalf("first response = status %d bytes %d", sample.Statuses[0], sample.BodyBytes[0])
 				}
 				if wantClients == 1 {
-					if sample.Statuses[1] != 0 || sample.BodyBytes[1] != 0 || sample.ClientLatencyUS[1] != 0 {
+					if len(sample.Statuses) != 1 || len(sample.BodyBytes) != 1 || len(sample.ClientLatencyUS) != 1 {
 						t.Fatalf("unused second slot = %+v", sample)
 					}
 					if sample.DurationUS != sample.ClientLatencyUS[0] {
@@ -428,7 +428,7 @@ func TestFixtureHTTP(t *testing.T) {
 		if sample.Success || sample.FailureCategory == "" {
 			t.Fatalf("canceled sample = %+v", sample)
 		}
-		if sample.ClientCount != 1 || sample.Statuses[1] != 0 || sample.BodyBytes[1] != 0 || sample.ClientLatencyUS[1] != 0 {
+		if sample.ClientCount != 1 || len(sample.Statuses) != 1 || len(sample.BodyBytes) != 1 || len(sample.ClientLatencyUS) != 1 {
 			t.Fatalf("canceled sample = %+v", sample)
 		}
 		if sample.DurationUS != sample.ClientLatencyUS[0] {
@@ -450,7 +450,7 @@ func TestFixtureHTTP(t *testing.T) {
 		if sample.ClientCount != 1 || sample.Statuses[0] != http.StatusOK || sample.BodyBytes[0] <= 0 {
 			t.Fatalf("failed sample = %+v", sample)
 		}
-		if sample.Statuses[1] != 0 || sample.BodyBytes[1] != 0 || sample.ClientLatencyUS[1] != 0 {
+		if len(sample.Statuses) != 1 || len(sample.BodyBytes) != 1 || len(sample.ClientLatencyUS) != 1 {
 			t.Fatalf("unused second slot = %+v", sample)
 		}
 		if sample.DurationUS != sample.ClientLatencyUS[0] {
@@ -527,9 +527,9 @@ type httpSample struct {
 	Trial           int              `json:"trial"`
 	FixtureVersion  int              `json:"fixture_version"`
 	DurationUS      int64            `json:"duration_us"`
-	ClientLatencyUS [2]int64         `json:"client_latency_us"`
-	Statuses        [2]int           `json:"statuses"`
-	BodyBytes       [2]int           `json:"body_bytes"`
+	ClientLatencyUS []int64          `json:"client_latency_us"`
+	Statuses        []int            `json:"statuses"`
+	BodyBytes       []int            `json:"body_bytes"`
 	Success         bool             `json:"success"`
 	FailureCategory string           `json:"failure_category,omitempty"`
 	CacheState      string           `json:"cache_state"`
@@ -583,17 +583,12 @@ func TestCollectorDelta(t *testing.T) {
 	}
 }
 
-func recordHTTPResult(sample *httpSample, index int, result httpResult) {
-	sample.ClientLatencyUS[index] = result.latency.Microseconds()
-	sample.Statuses[index] = result.status
-	sample.BodyBytes[index] = len(result.body)
-}
-
-func maxLatencyUS(a, b int64) int64 {
-	if b > a {
-		return b
-	}
-	return a
+func recordHTTPResult(sample *httpSample, result httpResult) {
+	us := result.latency.Microseconds()
+	sample.ClientLatencyUS = append(sample.ClientLatencyUS, us)
+	sample.Statuses = append(sample.Statuses, result.status)
+	sample.BodyBytes = append(sample.BodyBytes, len(result.body))
+	sample.DurationUS = max(sample.DurationUS, us)
 }
 
 type httpTrialOptions struct {
@@ -666,8 +661,7 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 	case "cold", "warm":
 		sample.ClientCount = 1
 		first = timedRequest(ctx, fixture.client, http.MethodGet, target, "", nil)
-		recordHTTPResult(&sample, 0, first)
-		sample.DurationUS = first.latency.Microseconds()
+		recordHTTPResult(&sample, first)
 	case "overlap-cold":
 		results := make(chan httpResult, 2)
 		sample.ClientCount = 1
@@ -678,8 +672,7 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 			unlock()
 			cancel()
 			if res, ok := waitFor(results, baselineWaitTimeout); ok {
-				recordHTTPResult(&sample, 0, res)
-				sample.DurationUS = res.latency.Microseconds()
+				recordHTTPResult(&sample, res)
 			}
 			return sample, fmt.Errorf("timed out waiting for held collector")
 		}
@@ -694,8 +687,7 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 				return sample, fmt.Errorf("canceled overlap request did not settle")
 			}
 			first = res
-			recordHTTPResult(&sample, 0, first)
-			sample.DurationUS = first.latency.Microseconds()
+			recordHTTPResult(&sample, first)
 		} else {
 			secondClient := newLoopbackClient()
 			t.Cleanup(secondClient.CloseIdleConnections)
@@ -707,7 +699,7 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 				unlock()
 				cancel()
 				if res, ok := waitFor(results, baselineWaitTimeout); ok {
-					recordHTTPResult(&sample, 0, res)
+					recordHTTPResult(&sample, res)
 				}
 				return sample, fmt.Errorf("timed out waiting for overlapping request")
 			}
@@ -721,9 +713,8 @@ func runHTTPTrial(t *testing.T, route baselineRoute, mode string, trial int, opt
 				return sample, fmt.Errorf("second overlap request did not settle")
 			}
 			first, second, hasSecond = firstRes, secondRes, true
-			recordHTTPResult(&sample, 0, first)
-			recordHTTPResult(&sample, 1, second)
-			sample.DurationUS = maxLatencyUS(first.latency.Microseconds(), second.latency.Microseconds())
+			recordHTTPResult(&sample, first)
+			recordHTTPResult(&sample, second)
 		}
 	}
 
