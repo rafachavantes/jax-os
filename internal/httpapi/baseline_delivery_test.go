@@ -150,7 +150,7 @@ func txTiming(events []traceEvent) (int64, int64, bool) {
 	afterLock, ok2 := eventAt(events, "after-lock")
 	beforeBegin, ok3 := eventAt(events, "before-begin")
 	done, ok4 := lastWriteCompletion(events)
-	if !(ok1 && ok2 && ok3 && ok4) {
+	if !ok1 || !ok2 || !ok3 || !ok4 {
 		return 0, 0, false
 	}
 	return afterLock.Sub(beforeLock).Microseconds(), done.Sub(beforeBegin).Microseconds(), true
@@ -159,7 +159,7 @@ func txTiming(events []traceEvent) (int64, int64, bool) {
 func writeDuration(events []traceEvent) (int64, bool) {
 	beforeLock, ok1 := eventAt(events, "before-lock")
 	done, ok2 := lastWriteCompletion(events)
-	if !(ok1 && ok2) {
+	if !ok1 || !ok2 {
 		return 0, false
 	}
 	return done.Sub(beforeLock).Microseconds(), true
@@ -726,7 +726,8 @@ func runReviewerStartTrial(t *testing.T, condition string, trial int) (deliveryS
 		if !waitClosed(maintRec.holdReady, 10*time.Second) {
 			maintRec.release()
 			select {
-			case <-maintenanceDone:
+			case err := <-maintenanceDone:
+				_ = err
 			case <-time.After(10 * time.Second):
 			}
 			return sample, fmt.Errorf("maintenance did not reach lock")
@@ -753,7 +754,8 @@ func runReviewerStartTrial(t *testing.T, condition string, trial int) (deliveryS
 			case <-time.After(10 * time.Second):
 			}
 			select {
-			case <-maintenanceDone:
+			case err := <-maintenanceDone:
+				_ = err
 			case <-time.After(10 * time.Second):
 			}
 			return sample, fmt.Errorf("post did not reach writer")
@@ -1243,7 +1245,7 @@ func TestFixtureDelivery(t *testing.T) {
 			CacheState: "cold", ClientCount: 1,
 		}
 		settleDelivery(&sample, call.res, dbPath, "", "question", "delivered", rec, 2, true)
-		count, forwardStart, forwardEnd = transport.snapshot()
+		count, _, forwardEnd = transport.snapshot()
 		sample.ForwardCount = count
 		if count != 1 || receiver.forwards.Load() != 1 || !sample.Success || sample.EventRows != 1 || sample.FinalDelivery != "delivered" {
 			t.Fatalf("forward sample = %+v travel=%d receiver=%d", sample, count, receiver.forwards.Load())
@@ -1295,32 +1297,9 @@ func TestBaselineDelivery(t *testing.T) {
 	conditions := []string{"idle", "full-refresh", "backup", "cold-hub-get", "webhook-forward"}
 	for _, condition := range conditions {
 		t.Run(condition, func(t *testing.T) {
-			measured := 0
-			for trial := 0; trial <= baselineDeliveryTrials; trial++ {
-				ok := t.Run(fmt.Sprintf("trial-%02d", trial), func(t *testing.T) {
-					sample, fixtureErr := runDeliveryTrial(t, condition, trial)
-					if fixtureErr != nil {
-						t.Fatal(fixtureErr)
-					}
-					if trial == 0 && !sample.Success {
-						t.Fatal("fixture warm-up failed")
-					}
-					if trial > 0 {
-						encoded, err := json.Marshal(sample)
-						if err != nil {
-							t.Fatal(err)
-						}
-						t.Logf("BASELINE %s", encoded)
-						measured++
-					}
-				})
-				if !ok {
-					break
-				}
-			}
-			if measured != baselineDeliveryTrials {
-				t.Fatalf("reported %d measured samples, want %d", measured, baselineDeliveryTrials)
-			}
+			runBaselineTrials(t, baselineDeliveryTrials, func(trial int) (deliverySample, error) {
+				return runDeliveryTrial(t, condition, trial)
+			})
 		})
 	}
 }

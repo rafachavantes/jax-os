@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -31,11 +31,7 @@ func baselineNow() time.Time {
 	return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 }
 
-type hubFixtureIDs struct {
-	questionEventID int64
-}
-
-func seedHubFacts(t *testing.T, h *DbHandle, now time.Time) hubFixtureIDs {
+func seedHubFacts(t *testing.T, h *DbHandle, now time.Time) int64 {
 	t.Helper()
 	claudeSession := baselineClaudeSession
 	builderSession := baselineBuilderSession
@@ -55,7 +51,7 @@ func seedHubFacts(t *testing.T, h *DbHandle, now time.Time) hubFixtureIDs {
 		"model": "m", "effort": "high", "session": builderSession, "repo": "repo",
 	})
 	insertRawEvent(t, h, baselineProject, "turn-started", "codex-userprompt", core.FormatTS(now.Add(-20*time.Second)), nil, nil, &codexThread, map[string]any{})
-	return hubFixtureIDs{questionEventID: questionID}
+	return questionID
 }
 
 func addCompletedRunPair(t *testing.T, h *DbHandle, now time.Time, project, runID, session string) {
@@ -72,16 +68,31 @@ func addCompletedRunPair(t *testing.T, h *DbHandle, now time.Time, project, runI
 	})
 }
 
+type addedSessionIdentity struct {
+	pane    string
+	session string
+}
+
+func baselineAddedSessions() []addedSessionIdentity {
+	sessions := make([]addedSessionIdentity, 0, 8)
+	for i := 0; i < 8; i++ {
+		sessions = append(sessions, addedSessionIdentity{
+			pane:    fmt.Sprintf("%%%d", 10+i),
+			session: fmt.Sprintf("44444444-4444-4444-4444-%012d", i+1),
+		})
+	}
+	return sessions
+}
+
 func baselineLive(sessions bool) (LiveSnapshot, *core.CodexSnapshot, map[string]core.CodexTerminalBinding) {
 	incarnation := "10:20"
 	live := testLive("%1", incarnation)
 	live.PaneIDs["%2"] = struct{}{}
 	live.PaneCommands["%2"] = "codex"
 	if sessions {
-		for i := 0; i < 8; i++ {
-			pane := fmt.Sprintf("%%%d", 10+i)
-			live.PaneIDs[pane] = struct{}{}
-			live.PaneCommands[pane] = "claude"
+		for _, added := range baselineAddedSessions() {
+			live.PaneIDs[added.pane] = struct{}{}
+			live.PaneCommands[added.pane] = "claude"
 		}
 	}
 	owner := baselineProject
@@ -123,16 +134,62 @@ type readerFacts struct {
 	CapsuleAnswerable        bool     `json:"capsule_answerable"`
 	QuestionID               int64    `json:"question_id"`
 	QuestionAnswerable       bool     `json:"question_answerable"`
+	ProjectQuestionID        int64    `json:"project_question_id"`
 	ActiveRunID              string   `json:"active_run_id"`
 	ActiveRunKind            string   `json:"active_run_kind"`
+	ActiveRunRuntime         string   `json:"active_run_runtime"`
 	ActiveRunRole            string   `json:"active_run_role"`
+	ActiveRunCount           int      `json:"active_run_count"`
+	ActiveRunsCount          int      `json:"active_runs_count"`
 	CodexThreadID            string   `json:"codex_thread_id"`
 	CodexStatus              string   `json:"codex_status"`
+	CodexSourceOK            bool     `json:"codex_source_ok"`
 	CodexTerminalPane        string   `json:"codex_terminal_pane"`
 	CodexTerminalIncarnation string   `json:"codex_terminal_incarnation"`
+	CodexTerminalSession     string   `json:"codex_terminal_session"`
 	PaneCount                int      `json:"pane_count"`
 	SeatCount                int      `json:"seat_count"`
 	SeatSessions             []string `json:"seat_sessions"`
+}
+
+func expectedReaderFacts(questionID int64, sessions bool) readerFacts {
+	seatSessions := []string{baselineClaudeSession, baselineCodexThread}
+	paneCount, seatCount := 1, 2
+	if sessions {
+		paneCount, seatCount = 9, 10
+		for _, added := range baselineAddedSessions() {
+			seatSessions = append(seatSessions, added.session)
+		}
+	}
+	sort.Strings(seatSessions)
+	return readerFacts{
+		Projects:                 []string{baselineProject},
+		Pane:                     "%1",
+		PaneLive:                 true,
+		PaneWorking:              false,
+		PaneRuntime:              "claude",
+		PaneHarnessSession:       baselineClaudeSession,
+		CapsuleStatus:            "needs_input",
+		CapsuleAnswerable:        true,
+		QuestionID:               questionID,
+		QuestionAnswerable:       true,
+		ProjectQuestionID:        questionID,
+		ActiveRunID:              baselineActiveRunID,
+		ActiveRunKind:            "build",
+		ActiveRunRuntime:         "claude",
+		ActiveRunRole:            "builder",
+		ActiveRunCount:           1,
+		ActiveRunsCount:          1,
+		CodexThreadID:            baselineCodexThread,
+		CodexStatus:              "active",
+		CodexSourceOK:            true,
+		CodexTerminalPane:        "%2",
+		CodexTerminalIncarnation: "10:20",
+		CodexTerminalSession:     "agent",
+		PaneCount:                paneCount,
+		SeatCount:                seatCount,
+		SeatSessions:             seatSessions,
+	}
 }
 
 func verifyHubFacts(data HubEnvelopeData, expectedQuestionID int64, sessions bool) (readerFacts, error) {
@@ -141,8 +198,8 @@ func verifyHubFacts(data HubEnvelopeData, expectedQuestionID int64, sessions boo
 		projects = append(projects, name)
 	}
 	sort.Strings(projects)
-	if strings.Join(projects, ",") != baselineProject {
-		return readerFacts{}, fmt.Errorf("owner projects = %v, want [proj]", projects)
+	if len(projects) != 1 || projects[0] != baselineProject {
+		return readerFacts{}, fmt.Errorf("owner projects = %v, want [%s]", projects, baselineProject)
 	}
 	proj, ok := data.ByProject[baselineProject]
 	if !ok {
@@ -159,61 +216,43 @@ func verifyHubFacts(data HubEnvelopeData, expectedQuestionID int64, sessions boo
 	for i := range proj.Panes {
 		if proj.Panes[i].Pane == "%1" && proj.Panes[i].TmuxIncarnation == "10:20" {
 			pane = &proj.Panes[i]
+			break
 		}
 	}
 	if pane == nil {
 		return readerFacts{}, fmt.Errorf("missing pane %%1:10:20")
 	}
-	if !pane.Live || pane.Working || pane.Runtime != "claude" {
-		return readerFacts{}, fmt.Errorf("pane state live=%v working=%v runtime=%s", pane.Live, pane.Working, pane.Runtime)
-	}
-	if pane.HarnessSession == nil || *pane.HarnessSession != baselineClaudeSession {
-		return readerFacts{}, fmt.Errorf("pane harness session = %v", pane.HarnessSession)
-	}
-	if pane.Capsule == nil || pane.Capsule.Status != "needs_input" || !pane.Capsule.Answerable {
-		return readerFacts{}, fmt.Errorf("pane capsule = %+v", pane.Capsule)
-	}
-	if pane.PendingQuestion == nil || pane.PendingQuestion.EventID != expectedQuestionID {
-		return readerFacts{}, fmt.Errorf("pane pending question = %+v, want id %d", pane.PendingQuestion, expectedQuestionID)
-	}
-	if pane.PendingQuestion.Pane != "%1" || pane.PendingQuestion.TmuxIncarnation != "10:20" {
+	switch {
+	case pane.HarnessSession == nil:
+		return readerFacts{}, fmt.Errorf("pane harness session = nil")
+	case pane.Capsule == nil:
+		return readerFacts{}, fmt.Errorf("pane capsule = nil")
+	case pane.PendingQuestion == nil:
+		return readerFacts{}, fmt.Errorf("pane pending question = nil")
+	case pane.PendingQuestion.Pane != "%1" || pane.PendingQuestion.TmuxIncarnation != "10:20":
 		return readerFacts{}, fmt.Errorf("pending question target = %+v", pane.PendingQuestion)
-	}
-	if pane.QuestionAnswerable == nil || !*pane.QuestionAnswerable {
-		return readerFacts{}, fmt.Errorf("question answerable = %v", pane.QuestionAnswerable)
-	}
-	if proj.PendingQuestion == nil || proj.PendingQuestion.EventID != expectedQuestionID {
-		return readerFacts{}, fmt.Errorf("project pending question = %+v", proj.PendingQuestion)
-	}
-	if proj.ActiveRun == nil || proj.ActiveRun.RunID != baselineActiveRunID {
-		return readerFacts{}, fmt.Errorf("active run = %+v", proj.ActiveRun)
-	}
-	if proj.ActiveRun.Count != 1 || proj.ActiveRun.Kind == nil || *proj.ActiveRun.Kind != "build" ||
-		proj.ActiveRun.Runtime == nil || *proj.ActiveRun.Runtime != "claude" {
+	case pane.QuestionAnswerable == nil:
+		return readerFacts{}, fmt.Errorf("question answerable = nil")
+	case proj.PendingQuestion == nil:
+		return readerFacts{}, fmt.Errorf("project pending question = nil")
+	case proj.ActiveRun == nil:
+		return readerFacts{}, fmt.Errorf("active run = nil")
+	case proj.ActiveRun.Kind == nil || proj.ActiveRun.Runtime == nil:
 		return readerFacts{}, fmt.Errorf("active run state = %+v", proj.ActiveRun)
 	}
-	if len(proj.ActiveRuns) != 1 || proj.ActiveRuns[0].RunID != baselineActiveRunID || proj.ActiveRuns[0].Role != "builder" {
-		return readerFacts{}, fmt.Errorf("active runs = %+v", proj.ActiveRuns)
+	activeRole := ""
+	if len(proj.ActiveRuns) > 0 {
+		activeRole = proj.ActiveRuns[0].Role
 	}
 	if len(proj.CodexSessions) != 1 {
 		return readerFacts{}, fmt.Errorf("codex sessions = %+v", proj.CodexSessions)
 	}
 	codex := proj.CodexSessions[0]
-	if codex.ThreadID != baselineCodexThread || codex.Status != "active" || !codex.SourceOk {
-		return readerFacts{}, fmt.Errorf("codex session = %+v", codex)
-	}
-	if codex.Terminal == nil || codex.Terminal.Pane != "%2" || codex.Terminal.TmuxIncarnation != "10:20" || codex.Terminal.Session != "agent" {
-		return readerFacts{}, fmt.Errorf("codex terminal = %+v", codex.Terminal)
+	if codex.Terminal == nil {
+		return readerFacts{}, fmt.Errorf("codex terminal = nil")
 	}
 	if proj.Split == nil {
 		return readerFacts{}, fmt.Errorf("missing session split")
-	}
-	expectedSeats := 2
-	if sessions {
-		expectedSeats = 10
-	}
-	if len(proj.Split.Seats) != expectedSeats {
-		return readerFacts{}, fmt.Errorf("seat count = %d, want %d", len(proj.Split.Seats), expectedSeats)
 	}
 	seatSessions := make([]string, 0, len(proj.Split.Seats))
 	seenSeats := make(map[string]struct{}, len(proj.Split.Seats))
@@ -229,24 +268,23 @@ func verifyHubFacts(data HubEnvelopeData, expectedQuestionID int64, sessions boo
 	}
 	sort.Strings(seatSessions)
 	if sessions {
-		for i := 0; i < 8; i++ {
-			paneName := fmt.Sprintf("%%%d", 10+i)
-			sessionID := fmt.Sprintf("44444444-4444-4444-4444-%012d", i+1)
-			if _, ok := seenSeats[sessionID]; !ok {
-				return readerFacts{}, fmt.Errorf("missing added session owner %s", sessionID)
+		for _, added := range baselineAddedSessions() {
+			if _, ok := seenSeats[added.session]; !ok {
+				return readerFacts{}, fmt.Errorf("missing added session owner %s", added.session)
 			}
 			found := false
 			for _, candidate := range proj.Panes {
-				if candidate.Pane == paneName && candidate.Live && candidate.HarnessSession != nil && *candidate.HarnessSession == sessionID {
+				if candidate.Pane == added.pane && candidate.Live && candidate.HarnessSession != nil && *candidate.HarnessSession == added.session {
 					found = true
+					break
 				}
 			}
 			if !found {
-				return readerFacts{}, fmt.Errorf("missing added live pane %s for %s", paneName, sessionID)
+				return readerFacts{}, fmt.Errorf("missing added live pane %s for %s", added.pane, added.session)
 			}
 		}
 	}
-	return readerFacts{
+	actual := readerFacts{
 		Projects:                 projects,
 		Pane:                     pane.Pane,
 		PaneLive:                 pane.Live,
@@ -257,17 +295,28 @@ func verifyHubFacts(data HubEnvelopeData, expectedQuestionID int64, sessions boo
 		CapsuleAnswerable:        pane.Capsule.Answerable,
 		QuestionID:               pane.PendingQuestion.EventID,
 		QuestionAnswerable:       *pane.QuestionAnswerable,
+		ProjectQuestionID:        proj.PendingQuestion.EventID,
 		ActiveRunID:              proj.ActiveRun.RunID,
 		ActiveRunKind:            *proj.ActiveRun.Kind,
-		ActiveRunRole:            proj.ActiveRuns[0].Role,
+		ActiveRunRuntime:         *proj.ActiveRun.Runtime,
+		ActiveRunRole:            activeRole,
+		ActiveRunCount:           proj.ActiveRun.Count,
+		ActiveRunsCount:          len(proj.ActiveRuns),
 		CodexThreadID:            codex.ThreadID,
 		CodexStatus:              codex.Status,
+		CodexSourceOK:            codex.SourceOk,
 		CodexTerminalPane:        codex.Terminal.Pane,
 		CodexTerminalIncarnation: codex.Terminal.TmuxIncarnation,
+		CodexTerminalSession:     codex.Terminal.Session,
 		PaneCount:                len(proj.Panes),
 		SeatCount:                len(proj.Split.Seats),
 		SeatSessions:             seatSessions,
-	}, nil
+	}
+	expected := expectedReaderFacts(expectedQuestionID, sessions)
+	if !reflect.DeepEqual(actual, expected) {
+		return readerFacts{}, fmt.Errorf("hub facts mismatch:\n got: %+v\nwant: %+v", actual, expected)
+	}
+	return actual, nil
 }
 
 func TestFixtureHubFacts(t *testing.T) {
@@ -276,16 +325,16 @@ func TestFixtureHubFacts(t *testing.T) {
 		t.Fatalf("journal_mode = %q, want wal", mode)
 	}
 	now := baselineNow()
-	ids := seedHubFacts(t, h, now)
-	if ids.questionEventID != 3 {
-		t.Fatalf("fixed question id = %d, want 3", ids.questionEventID)
+	questionID := seedHubFacts(t, h, now)
+	if questionID != 3 {
+		t.Fatalf("fixed question id = %d, want 3", questionID)
 	}
 	live, snapshot, terminals := baselineLive(false)
 	data, _, err := readBaselineHub(h, live, snapshot, terminals, now.UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyHubFacts(data, ids.questionEventID, false); err != nil {
+	if _, err := verifyHubFacts(data, questionID, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -294,7 +343,7 @@ func TestFixtureHubFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyHubFacts(data, ids.questionEventID, false); err != nil {
+	if _, err := verifyHubFacts(data, questionID, false); err != nil {
 		t.Fatal(err)
 	}
 	if data.ByProject[baselineProject].LastRun == nil || data.ByProject[baselineProject].LastRun.RunID != baselineDoneRunID {
@@ -375,11 +424,9 @@ func seedBaselineHistory(t *testing.T, h *DbHandle, now time.Time, project strin
 func seedAddedSessions(t *testing.T, h *DbHandle, now time.Time) {
 	t.Helper()
 	incarnation := "10:20"
-	for i := 0; i < 8; i++ {
-		pane := fmt.Sprintf("%%%d", 10+i)
-		session := fmt.Sprintf("44444444-4444-4444-4444-%012d", i+1)
+	for i, added := range baselineAddedSessions() {
 		insertRawEvent(t, h, baselineProject, "turn-started", "claude-userprompt",
-			core.FormatTS(now.Add(-time.Duration(5+i)*time.Minute)), &pane, &incarnation, &session, map[string]any{})
+			core.FormatTS(now.Add(-time.Duration(5+i)*time.Minute)), &added.pane, &incarnation, &added.session, map[string]any{})
 	}
 }
 
@@ -442,15 +489,11 @@ func readQueryPlans(t *testing.T, h *DbHandle, nowMs int64) []queryPlan {
 func runReaderTrial(t *testing.T, cond readerCondition, trial int) (readerSample, error) {
 	now := baselineNow()
 	t.Helper()
-	h, err := OpenFile(context.Background(), filepath.Join(t.TempDir(), "jaxos.db"))
-	if err != nil {
-		return readerSample{}, fmt.Errorf("open file: %w", err)
-	}
-	t.Cleanup(func() { _ = h.Close() })
+	h := openTestHandle(t)
 	if mode := scanReaderOne[string](t, h.Reader(), "PRAGMA journal_mode"); mode != "wal" {
 		return readerSample{}, fmt.Errorf("journal_mode = %q", mode)
 	}
-	ids := seedHubFacts(t, h, now)
+	questionID := seedHubFacts(t, h, now)
 	if cond.HistoryEvents > 0 {
 		seedBaselineHistory(t, h, now, cond.HistoryTarget, cond.HistoryEvents)
 	}
@@ -495,7 +538,7 @@ func runReaderTrial(t *testing.T, cond readerCondition, trial int) (readerSample
 			sample.FailureCategory = "missing_output"
 		default:
 			sample.ResponseBytes = len(encoded)
-			facts, verifyErr := verifyHubFacts(data, ids.questionEventID, cond.Sessions)
+			facts, verifyErr := verifyHubFacts(data, questionID, cond.Sessions)
 			if verifyErr != nil {
 				return readerSample{}, fmt.Errorf("fact mismatch: %w", verifyErr)
 			}
