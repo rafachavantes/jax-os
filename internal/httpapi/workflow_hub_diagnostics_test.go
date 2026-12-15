@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,16 +40,23 @@ func seedHubDiagnosticsEvent(t *testing.T, env *testEnv) {
 	}
 }
 
-func installHubSlowClock(env *testEnv, base time.Time, elapsed time.Duration) *int {
-	calls := 0
-	env.srv.hubNow = func() time.Time {
-		calls++
-		if calls == 1 {
-			return base
-		}
-		return base.Add(elapsed)
+type hubSlowClock struct {
+	base    time.Time
+	elapsed time.Duration
+	calls   atomic.Int64
+}
+
+func (c *hubSlowClock) now() time.Time {
+	if c.calls.Add(1)%2 == 1 {
+		return c.base
 	}
-	return &calls
+	return c.base.Add(c.elapsed)
+}
+
+func installHubSlowClock(env *testEnv, base time.Time, elapsed time.Duration) *hubSlowClock {
+	clock := &hubSlowClock{base: base, elapsed: elapsed}
+	env.srv.hubNow = clock.now
+	return clock
 }
 
 func captureHubLogs(env *testEnv) *[]string {
@@ -76,14 +84,14 @@ func TestHubDiagnosticsSlowLogBoundaries(t *testing.T) {
 			env := newHubDiagnosticsEnv(t, nil)
 			ensureReposRoot(t, env)
 			records := captureHubLogs(env)
-			calls := installHubSlowClock(env, base, tc.elapsed)
+			clock := installHubSlowClock(env, base, tc.elapsed)
 			rec := env.do(t, "GET", "/api/mission/hub", "", nil)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d", rec.Code)
 			}
 			dataOf(t, rec)
-			if *calls != 2 {
-				t.Fatalf("clock calls = %d, want 2", *calls)
+			if calls := clock.calls.Load(); calls != 2 {
+				t.Fatalf("clock calls = %d, want 2", calls)
 			}
 			if tc.wantLine == "" {
 				if len(*records) != 0 {
@@ -143,32 +151,19 @@ func TestHubDiagnosticsSlowErrorsAndFailedProjection(t *testing.T) {
 	})
 }
 
-type hubDiagResult struct {
-	rec *httptest.ResponseRecorder
-	err error
+type hubJoinerContext struct {
+	context.Context
+	once    sync.Once
+	entered chan struct{}
 }
 
-func waitHubSignal(t *testing.T, ch <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
-	}
+func newHubJoinerContext() *hubJoinerContext {
+	return &hubJoinerContext{Context: context.Background(), entered: make(chan struct{})}
 }
 
-func waitHubResult(t *testing.T, ch <-chan hubDiagResult) hubDiagResult {
-	t.Helper()
-	select {
-	case result := <-ch:
-		if result.err != nil {
-			t.Fatal(result.err)
-		}
-		return result
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for hub response")
-		return hubDiagResult{}
-	}
+func (c *hubJoinerContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.entered) })
+	return c.Context.Done()
 }
 
 func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
@@ -197,58 +192,48 @@ func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
 	ensureReposRoot(t, env)
 	seedHubDiagnosticsEvent(t, env)
 	records := captureHubLogs(env)
-	clockCalls := 0
-	var clockMu sync.Mutex
-	env.srv.hubNow = func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		clockCalls++
-		if clockCalls%2 == 1 {
-			return base
-		}
-		return base.Add(2 * time.Second)
-	}
-	baseHandler := env.srv.Handler()
-	entered := make(chan struct{}, 4)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case entered <- struct{}{}:
-		default:
-		}
-		baseHandler.ServeHTTP(w, r)
-	})
-	results := make(chan hubDiagResult, 2)
-	startRequest := func() {
+	clock := installHubSlowClock(env, base, 2*time.Second)
+	results := make(chan *httptest.ResponseRecorder, 2)
+	startCaller := func(joiner *hubJoinerContext) {
 		go func() {
-			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "/api/mission/hub", nil)
-			if err != nil {
-				results <- hubDiagResult{err: err}
-				return
+			req := httptest.NewRequest(http.MethodGet, "/api/mission/hub", nil)
+			if joiner != nil {
+				req = req.WithContext(joiner)
 			}
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			results <- hubDiagResult{rec: rec}
+			env.srv.handleMissionHubGet(rec, req)
+			results <- rec
 		}()
 	}
 
-	startRequest()
-	waitHubSignal(t, entered, "first request entry")
-	waitHubSignal(t, collectorEntered, "collector entry")
+	startCaller(nil)
+	if _, ok := waitFor(collectorEntered, 5*time.Second); !ok {
+		t.Fatal("timed out waiting for collector entry")
+	}
 	if _, err := db.ListPendingWorkflowEvents(context.Background(), env.handle.Reader(), 5); err != nil {
 		t.Fatalf("shared reader work failed: %v", err)
 	}
 
-	startRequest()
-	waitHubSignal(t, entered, "second request entry")
+	joiner := newHubJoinerContext()
+	startCaller(joiner)
+	if _, ok := waitFor(joiner.entered, 5*time.Second); !ok {
+		t.Fatal("timed out waiting for joiner to reach the in-flight wait")
+	}
 	releaseAll()
 
-	first := waitHubResult(t, results)
-	second := waitHubResult(t, results)
-	if first.rec.Code != http.StatusOK || second.rec.Code != http.StatusOK {
-		t.Fatalf("statuses = %d, %d", first.rec.Code, second.rec.Code)
+	first, ok := waitFor(results, 5*time.Second)
+	if !ok {
+		t.Fatal("timed out waiting for first response")
 	}
-	if first.rec.Body.String() != second.rec.Body.String() {
-		t.Fatalf("overlapping callers got different responses:\n%s\n%s", first.rec.Body.String(), second.rec.Body.String())
+	second, ok := waitFor(results, 5*time.Second)
+	if !ok {
+		t.Fatal("timed out waiting for second response")
+	}
+	if first.Code != http.StatusOK || second.Code != http.StatusOK {
+		t.Fatalf("statuses = %d, %d", first.Code, second.Code)
+	}
+	if first.Body.String() != second.Body.String() {
+		t.Fatalf("overlapping callers got different responses:\n%s\n%s", first.Body.String(), second.Body.String())
 	}
 	wantLine := "slow_hub duration_ms=2000 queries=19"
 	if len(*records) != 1 || (*records)[0] != wantLine {
@@ -257,15 +242,12 @@ func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
 	if collectorCalls != 1 {
 		t.Fatalf("collector calls = %d, want 1", collectorCalls)
 	}
-	clockMu.Lock()
-	callsAfter := clockCalls
-	clockMu.Unlock()
-	if callsAfter != 2 {
-		t.Fatalf("clock calls after first computation = %d, want 2", callsAfter)
+	if calls := clock.calls.Load(); calls != 2 {
+		t.Fatalf("clock calls after first computation = %d, want 2", calls)
 	}
 
 	warm := env.do(t, "GET", "/api/mission/hub", "", nil)
-	if warm.Code != http.StatusOK || warm.Body.String() != first.rec.Body.String() {
+	if warm.Code != http.StatusOK || warm.Body.String() != first.Body.String() {
 		t.Fatalf("warm hit = %d, body=%q", warm.Code, warm.Body.String())
 	}
 	if len(*records) != 1 {
@@ -274,10 +256,7 @@ func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
 	if collectorCalls != 1 {
 		t.Fatalf("collector calls after warm hit = %d, want 1", collectorCalls)
 	}
-	clockMu.Lock()
-	callsAfterWarm := clockCalls
-	clockMu.Unlock()
-	if callsAfterWarm != 2 {
-		t.Fatalf("clock calls after warm hit = %d, want 2", callsAfterWarm)
+	if calls := clock.calls.Load(); calls != 2 {
+		t.Fatalf("clock calls after warm hit = %d, want 2", calls)
 	}
 }
