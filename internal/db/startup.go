@@ -221,6 +221,9 @@ func AbandonInjectingAnswers(ctx context.Context, writer *DbWriter) (int, error)
 				"UPDATE workflow_answer_claims SET status = 'abandoned' WHERE source_event_id = ?", c.sourceEventID); err != nil {
 				return err
 			}
+			if err := applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{SourceEventID: c.sourceEventID}); err != nil {
+				return err
+			}
 		}
 		count = len(claims)
 		return nil

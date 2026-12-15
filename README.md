@@ -129,6 +129,8 @@ jaxflow doctor
 
 Requirements: Linux with systemd user services, Go 1.26+, Node/pnpm (build time only, pinned in `.nvmrc` and `package.json`), `tmux`, `git`, `rg`, and at least one supported agent CLI. See [`INSTALL.md`](INSTALL.md) for the step-by-step walkthrough.
 
+**Offline workflow-state repair:** `jaxos rebuild-workflow [--home DIR]` recomputes only the derived `workflow_run_state` and `workflow_session_state` projections from retained workflow events, claims and registrations. It is owner-managed offline maintenance: stop the service and pause running builds first, and take a fresh backup of `jaxos.db` before running it. The command requires exclusive access to an existing schema-21 database and refuses to run while the service or another writer holds the database, when the schema version is unsupported, or when the database is missing. Rebuilding derived state does not restore a full backup: it repairs stale or corrupted projections without touching original events, claims, registrations or audit history, while recovering lost or damaged source records requires restoring that backup with the prior binary.
+
 **Antigravity live subagent count (opt-in):** Antigravity (`agy`) can report its running subagents to Mission Control. Wrap your current `statusLine.command` in the existing settings JSON object, keep the other options, and shell-quote the previous command:
 
 ```json

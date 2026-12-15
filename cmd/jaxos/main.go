@@ -23,8 +23,9 @@ Commands:
   flow       Dispatch and inspect jaxflow runs
   setup      Install Jax OS interactively or headless
   uninstall  Remove Jax OS service, hooks, shims and skills
-  update     Update jaxos to the latest GitHub release
-  version    Print the jaxos version`)
+  update           Update jaxos to the latest GitHub release
+  rebuild-workflow Rebuild workflow state offline from retained evidence
+  version          Print the jaxos version`)
 }
 
 func main() {
@@ -65,6 +66,8 @@ func runMain(argv []string) int {
 		return runUninstallCLI(argv[2:], setup.DefaultOptions())
 	case "update":
 		return runUpdateCLI(argv[0], argv[2:], setup.DefaultOptions())
+	case "rebuild-workflow":
+		return runRebuildWorkflowCLI(argv[2:])
 	case "version", "--version":
 		fmt.Println("jaxos " + version)
 		return 0

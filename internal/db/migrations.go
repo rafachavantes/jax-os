@@ -10,7 +10,7 @@ import (
 
 // SchemaVersion is the number of embedded migrations and the expected
 // PRAGMA user_version of the production ~/.jax-os/jaxos.db.
-const SchemaVersion = 20
+const SchemaVersion = 21
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
@@ -64,6 +64,14 @@ func migrateUpTo(ctx context.Context, writer *DbWriter, target int) error {
 			}
 			if _, err := tx.ExecContext(ctx, migrations[version]); err != nil {
 				return err
+			}
+			if version+1 == 21 {
+				if err := validateWorkflowStateUpgradeTx(ctx, tx); err != nil {
+					return err
+				}
+				if _, err := rebuildWorkflowStateTx(ctx, tx); err != nil {
+					return err
+				}
 			}
 			_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version+1))
 			return err
