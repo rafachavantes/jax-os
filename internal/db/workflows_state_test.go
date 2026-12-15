@@ -364,6 +364,9 @@ func TestWorkflowStateMigrationRunFacts(t *testing.T) {
 	if got := stateTableCount(t, w); got != 2 {
 		t.Fatalf("derived tables = %d want 2", got)
 	}
+	if got := scanWriterOne[int](t, w, "SELECT count(*) FROM pragma_index_list('workflow_events') WHERE name = 'workflow_events_started_by_harness' AND partial = 1"); got != 1 {
+		t.Fatalf("started-by-harness partial indexes = %d want 1", got)
+	}
 
 	readRun := func(runID string) workflowRunStateRow {
 		t.Helper()

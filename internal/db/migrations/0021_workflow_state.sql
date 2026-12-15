@@ -53,3 +53,5 @@ CREATE INDEX workflow_events_question_answered
 CREATE INDEX workflow_events_run_finished_by_run_id
   ON workflow_events (run_id)
   WHERE type = 'run-finished';
+
+CREATE INDEX workflow_events_started_by_harness ON workflow_events (harness_session) WHERE type = 'run-started';
