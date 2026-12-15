@@ -301,7 +301,7 @@ func (s *Server) handleWorkflowStalenessCheckPost(w http.ResponseWriter, r *http
 
 	webhookEnabled := s.webhookEnabled()
 	classifierEnabled := s.classifierEnabled()
-	result, err := db.EvaluateStaleness(r.Context(), s.opts.DB.Writer(), s.opts.Now(), livePaneIDs, liveIncarnation, codexSnapshot, tmuxSourceOK, webhookEnabled, classifierEnabled)
+	result, err := db.EvaluateStaleness(r.Context(), s.opts.DB.Reader(), s.opts.Now(), livePaneIDs, liveIncarnation, codexSnapshot, tmuxSourceOK)
 	if err != nil {
 		writeCollectorErr(w, err)
 		return

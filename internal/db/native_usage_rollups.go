@@ -134,35 +134,28 @@ func PruneNativeUsage(ctx context.Context, writer *DbWriter, now int64) (int64, 
 	return itemsDeleted, err
 }
 
-// RefreshUsageRollups refreshes yesterday+today every pass (widened to any
-// dirty historical day passed by callers) and the full window on the first
-// pass of a UTC day, clamped to the frozen marker. The daily full-refresh
-// marker is only recorded once no source remains in the "indexing" state.
-func RefreshUsageRollups(ctx context.Context, writer *DbWriter, now int64, dirtyFromDays ...string) error {
+// RefreshUsageRollups recomputes the full retention window on the first pass
+// of a UTC day (repeating while any source is indexing) and otherwise only the
+// pending dirty suffix, clamped to the frozen marker. A future-only marker is
+// preserved until its day arrives and never forces a summary write.
+func RefreshUsageRollups(ctx context.Context, writer *DbWriter, now int64) error {
 	today := dayOf(now)
-	yesterday := dayOf(now - 86400)
 	cutoff := dayOf(now - 90*86400)
 	return writer.WriteTx(ctx, func(tx *Tx) error {
-		var fullRefreshDay, frozen sql.NullString
-		err := tx.QueryRowContext(ctx,
-			"SELECT full_refresh_day, frozen_through_day FROM native_usage_rollup_state WHERE id = 1").Scan(&fullRefreshDay, &frozen)
-		if err != nil && err != sql.ErrNoRows {
-			return err
-		}
-		var indexingCount int64
+		var fullRefreshDay, frozen, dirty sql.NullString
 		if err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM native_usage_sources WHERE state = 'indexing'").Scan(&indexingCount); err != nil {
+			"SELECT full_refresh_day, frozen_through_day, dirty_from_day FROM native_usage_rollup_state WHERE id = 1").
+			Scan(&fullRefreshDay, &frozen, &dirty); err != nil {
 			return err
 		}
 		full := !fullRefreshDay.Valid || fullRefreshDay.String != today
-		start := yesterday
-		if full {
-			start = cutoff
+		dirtyDue := dirty.Valid && dirty.String <= today
+		if !full && !dirtyDue {
+			return nil
 		}
-		for _, dirty := range dirtyFromDays {
-			if dirty != "" && dirty < start {
-				start = dirty
-			}
+		start := cutoff
+		if !full {
+			start = dirty.String
 		}
 		if frozen.Valid && start < frozen.String {
 			start = frozen.String
@@ -170,11 +163,21 @@ func RefreshUsageRollups(ctx context.Context, writer *DbWriter, now int64, dirty
 		if err := recomputeUsageRangeTx(ctx, tx, start, today); err != nil {
 			return err
 		}
-		if full && indexingCount == 0 {
+		setFull := false
+		if full {
+			var indexingCount int64
+			if err := tx.QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM native_usage_sources WHERE state = 'indexing'").Scan(&indexingCount); err != nil {
+				return err
+			}
+			setFull = indexingCount == 0
+		}
+		if setFull || dirtyDue {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO native_usage_rollup_state (id, full_refresh_day) VALUES (1, ?)
-				 ON CONFLICT (id) DO UPDATE SET full_refresh_day = excluded.full_refresh_day`,
-				today); err != nil {
+				`UPDATE native_usage_rollup_state
+				    SET full_refresh_day = CASE WHEN ? THEN ? ELSE full_refresh_day END,
+				        dirty_from_day = CASE WHEN ? THEN NULL ELSE dirty_from_day END
+				  WHERE id = 1`, boolInt(setFull), today, boolInt(dirtyDue)); err != nil {
 				return err
 			}
 		}

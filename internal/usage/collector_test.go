@@ -522,7 +522,7 @@ func TestCollectorPropagatesRollupErrorAndKeepsSourceFailurePartialSuccess(t *te
 		t.Fatalf("opencode status = %+v", opencode)
 	}
 
-	// Now force RefreshUsageRollups to fail at the DB layer and confirm propagation.
+	// A clean pass after daily completion must not rewrite the summary tables.
 	if err := env.handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
 		_, err := tx.ExecContext(context.Background(),
 			`CREATE TRIGGER fail_rollup_delete BEFORE DELETE ON native_usage_days
@@ -531,6 +531,15 @@ func TestCollectorPropagatesRollupErrorAndKeepsSourceFailurePartialSuccess(t *te
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := env.collector.RunPass(context.Background()); err != nil {
+		t.Fatalf("clean pass should skip summary writes: %v", err)
+	}
+
+	// A material input change forces a summary rebuild and propagates the error.
+	writeFile(t, filepath.Join(env.roots.Claude, "proj", "sess.jsonl"),
+		claudeLine("m1", "sess-1", "2026-11-17T10:00:00Z")+"\n"+
+			claudeLine("m2", "sess-1", "2026-11-17T11:00:00Z")+"\n")
+	env.advance(61)
 	if err := env.collector.RunPass(context.Background()); err == nil {
 		t.Fatal("expected RunPass error when rollup fails")
 	}

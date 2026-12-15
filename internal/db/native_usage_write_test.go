@@ -246,9 +246,16 @@ func TestPrunePreservesFrozenRollups(t *testing.T) {
 	if last.TotalTokens != 3 {
 		t.Fatalf("frozen wiped = %+v", last)
 	}
-	// Even an explicit dirty day before frozen_through_day must clamp to frozen_through_day.
-	if err := RefreshUsageRollups(usageCtx(), handle.Writer(), usageNow, "2026-08-01"); err != nil {
+	// Pending work before frozen_through_day clamps to frozen_through_day.
+	mustInsertItem(t, handle, baseItem("claude", "frozen-late", "s1", "2026-08-01", 3, 0))
+	if state := readRollupState(t, handle); state.dirtyFromDay.String != "2026-08-01" {
+		t.Fatalf("marker = %+v", state)
+	}
+	if err := RefreshUsageRollups(usageCtx(), handle.Writer(), usageNow); err != nil {
 		t.Fatal(err)
+	}
+	if state := readRollupState(t, handle); state.dirtyFromDay.Valid {
+		t.Fatalf("marker after clamped refresh = %+v", state)
 	}
 	clamped := querySnapshot(t, handle, UsageQueryParams{From: ptrOf("2026-07-18"), To: ptrOf("2026-08-05")})
 	if clamped.TotalTokens != 3 {
@@ -279,7 +286,7 @@ func TestAttributeOpenCodeModels(t *testing.T) {
 	} {
 		mustInsertItem(t, handle, item)
 	}
-	changed, err := AttributeOpenCodeModels(usageCtx(), handle.Writer())
+	changed, err := AttributeOpenCodeModels(usageCtx(), handle)
 	if err != nil || changed != 2 {
 		t.Fatalf("changed = %d err = %v", changed, err)
 	}
@@ -299,8 +306,13 @@ func TestAttributeOpenCodeModels(t *testing.T) {
 	if modelOf("before") != "opencode-go/jaxflow-builder-default" || modelOf("other-cwd") != "opencode-go/jaxflow-builder-default" {
 		t.Fatalf("unmatched = %q %q", modelOf("before"), modelOf("other-cwd"))
 	}
-	if changed, err := AttributeOpenCodeModels(usageCtx(), handle.Writer()); err != nil || changed != 0 {
+	begins := 0
+	handle.Writer().BeforeBeginImmediate = func() { begins++ }
+	if changed, err := AttributeOpenCodeModels(usageCtx(), handle); err != nil || changed != 0 {
 		t.Fatalf("idempotent = %d %v", changed, err)
+	}
+	if begins != 0 {
+		t.Fatalf("unchanged attribution began %d writer transactions", begins)
 	}
 }
 

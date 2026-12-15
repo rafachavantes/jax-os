@@ -323,7 +323,7 @@ func TestTokensUsageCollectRollupFailurePropagatesSafeError(t *testing.T) {
 	}
 	if err := env.handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
 		if _, err := tx.ExecContext(context.Background(),
-			"INSERT INTO native_usage_rollup_state (id, frozen_through_day) VALUES (1, '2026-08-20')"); err != nil {
+			"UPDATE native_usage_rollup_state SET frozen_through_day = '2026-08-20' WHERE id = 1"); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(context.Background(),

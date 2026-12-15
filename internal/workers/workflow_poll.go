@@ -207,8 +207,8 @@ func (w *workflowPoll) stalenessCheck(ctx context.Context, settings core.General
 	if err != nil {
 		snapshot = nil
 	}
-	result, err := db.EvaluateStaleness(ctx, w.opts.DB.Writer(), w.now(), livePaneIDs, liveIncarnation,
-		snapshot, tmuxSourceOK, settings.Integrations.Webhook, settings.Integrations.Classifier)
+	result, err := db.EvaluateStaleness(ctx, w.opts.DB.Reader(), w.now(), livePaneIDs, liveIncarnation,
+		snapshot, tmuxSourceOK)
 	if err != nil {
 		return err
 	}

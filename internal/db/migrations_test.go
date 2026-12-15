@@ -98,7 +98,29 @@ func rawWriter(t *testing.T, path string) *DbWriter {
 	return &DbWriter{db: db}
 }
 
-func TestMigrationFreshToV19(t *testing.T) {
+func openV19Writer(t *testing.T) *DbWriter {
+	t.Helper()
+	w := rawWriter(t, filepath.Join(t.TempDir(), "jaxos.db"))
+	if err := migrateUpTo(testCtx(), w, 19); err != nil {
+		t.Fatalf("migrateUpTo(19): %v", err)
+	}
+	return w
+}
+
+func readWriterRollupState(t *testing.T, w *DbWriter) rollupState {
+	t.Helper()
+	var state rollupState
+	if err := w.probeRead(testCtx(), func(conn *sql.Conn) error {
+		return conn.QueryRowContext(testCtx(),
+			"SELECT full_refresh_day, frozen_through_day, dirty_from_day FROM native_usage_rollup_state WHERE id = 1").
+			Scan(&state.fullRefreshDay, &state.frozenThroughDay, &state.dirtyFromDay)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestMigrationFreshToV20(t *testing.T) {
 	h := openTestHandle(t)
 	ctx := testCtx()
 
@@ -289,6 +311,63 @@ func TestMigrationV18ToV19Rebuild(t *testing.T) {
 		"INSERT INTO native_usage_items (harness, item_id, session_id, provenance, agent, ts, updated_ts, day, all_input, all_output) VALUES ('agy','item2','sess','prov','agent',0,0,'2026-12-03',1,1)")
 }
 
+func TestMigrationV19ToV20SeedAndPreserve(t *testing.T) {
+	w := openV19Writer(t)
+	ctx := testCtx()
+	execWrite(t, w,
+		"INSERT INTO native_usage_rollup_state (id, full_refresh_day, frozen_through_day) VALUES (1, '2026-11-18', '2026-08-20')",
+		`INSERT INTO native_usage_days (day, project, agent, model, cost_currency, cost_present, items, all_input, all_output, identity_conflict)
+		 VALUES ('2026-08-01', 'p', 'Claude Code', 'm', '', 1, 1, 10, 5, 0)`,
+		`INSERT INTO native_usage_session_days (day, harness, session_id, child_id, is_child, canonical, project, agent, model, v1_gap_items)
+		 VALUES ('2026-08-01', 'claude', 's1', '', 0, 1, 'p', 'Claude Code', 'm', 0)`,
+		`INSERT INTO native_usage_items (harness, item_id, session_id, provenance, agent, ts, updated_ts, day, all_input, all_output)
+		 VALUES ('claude', 'old-item', 's1', 'prov', 'agent', 0, 0, '2026-08-01', 10, 5)`,
+		`INSERT INTO native_usage_session_facts (harness, session_id, projection, time_updated)
+		 VALUES ('opencode', 'ses-1', 'v2', 1)`)
+
+	if err := Migrate(ctx, w); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if got := scanWriterOne[int](t, w, "PRAGMA user_version"); got != SchemaVersion {
+		t.Fatalf("user_version = %d want %d", got, SchemaVersion)
+	}
+	wantState := rollupState{frozenThroughDay: validString("2026-08-20")}
+	if got := readWriterRollupState(t, w); got != wantState {
+		t.Fatalf("state = %+v want %+v", got, wantState)
+	}
+	if got := scanWriterOne[string](t, w, "SELECT item_id FROM native_usage_items WHERE harness = 'claude'"); got != "old-item" {
+		t.Fatalf("preserved item = %q", got)
+	}
+	if got := scanWriterOne[int](t, w, "SELECT all_input FROM native_usage_days WHERE day = '2026-08-01'"); got != 10 {
+		t.Fatalf("preserved day all_input = %d", got)
+	}
+	if got := scanWriterOne[int](t, w, "SELECT canonical FROM native_usage_session_days WHERE day = '2026-08-01'"); got != 1 {
+		t.Fatalf("preserved session day canonical = %d", got)
+	}
+	if got := scanWriterOne[int](t, w, "SELECT COUNT(*) FROM native_usage_session_facts WHERE session_id = 'ses-1'"); got != 1 {
+		t.Fatalf("preserved session facts = %d", got)
+	}
+	const indexName = "idx_native_usage_items_opencode_v2_session_item"
+	if got := scanWriterOne[string](t, w,
+		`SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_index_info(?) ORDER BY seqno)`, indexName); got != "session_id,item_id" {
+		t.Fatalf("index columns = %q", got)
+	}
+	if got := scanWriterOne[int](t, w,
+		"SELECT partial FROM pragma_index_list('native_usage_items') WHERE name = ?", indexName); got != 1 {
+		t.Fatalf("index partial = %d", got)
+	}
+
+	t.Run("seeds missing state row", func(t *testing.T) {
+		w := openV19Writer(t)
+		if err := Migrate(ctx, w); err != nil {
+			t.Fatalf("Migrate: %v", err)
+		}
+		if got := readWriterRollupState(t, w); got != (rollupState{}) {
+			t.Fatalf("seeded state = %+v", got)
+		}
+	})
+}
+
 func TestOpenFileRefusesFutureSchema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jaxos.db")
 	h, err := OpenFile(testCtx(), path)
@@ -302,7 +381,7 @@ func TestOpenFileRefusesFutureSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.ExecContext(testCtx(), "PRAGMA user_version = 20"); err != nil {
+	if _, err := raw.ExecContext(testCtx(), fmt.Sprintf("PRAGMA user_version = %d", SchemaVersion+1)); err != nil {
 		t.Fatal(err)
 	}
 	if err := raw.Close(); err != nil {

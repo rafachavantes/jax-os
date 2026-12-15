@@ -115,6 +115,17 @@ func (r *DbReader) query(ctx context.Context, fn func(*sql.Conn) error) error {
 	return fn(conn)
 }
 
+func (r *DbReader) snapshot(ctx context.Context, fn func(*sql.Tx) error) error {
+	return r.query(ctx, func(conn *sql.Conn) error {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		return fn(tx)
+	})
+}
+
 func (r *DbReader) SchemaVersion(ctx context.Context) (int, error) {
 	var version int
 	err := r.query(ctx, func(conn *sql.Conn) error {

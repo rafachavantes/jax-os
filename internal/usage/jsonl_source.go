@@ -87,7 +87,6 @@ type jsonlSourceResult struct {
 	filesDone  int64
 	stalled    bool
 	progressed bool
-	minDay     string
 }
 
 func (c *Collector) jsonlRoot(source string) string {
@@ -159,12 +158,11 @@ func (c *Collector) runJsonlSourcePass(ctx context.Context, source string) jsonl
 	}
 	progressed := false
 	rootUnavailable := false
-	minDay := ""
 	if known == 0 {
 		progressed = c.discoveryPass(ctx, source, realRoot, warnings) || progressed
-		minDay = c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
+		c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
 	} else {
-		minDay = c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
+		c.ingestionPass(ctx, source, realRoot, jsonlMaxBytesPerSource, warnings, agyMeta)
 		progressed = c.discoveryPass(ctx, source, realRoot, warnings) || progressed
 	}
 
@@ -186,7 +184,6 @@ func (c *Collector) runJsonlSourcePass(ctx context.Context, source string) jsonl
 	}
 	result := c.jsonlResult(ctx, source, warnings, state, counts.Total, progressed)
 	result.filesDone = counts.Done
-	result.minDay = minDay
 	return result
 }
 

@@ -27,17 +27,6 @@ type FileBatchResult struct {
 	Updated            int64
 	Rejected           int64
 	CheckpointAdvanced bool
-	MinDay             string
-}
-
-func earlierDay(a, b string) string {
-	if a == "" {
-		return b
-	}
-	if b == "" || a <= b {
-		return a
-	}
-	return b
 }
 
 // RegisterNativeFile records a discovered supported file at offset zero.
@@ -221,32 +210,9 @@ func ApplyFileBatch(ctx context.Context, writer *DbWriter, batch FileBatch) (Fil
 			if _, err := insertNativeContextTx(ctx, tx, nativeContext, batch.Now); err != nil {
 				return err
 			}
-			var minDay sql.NullString
-			if err := tx.QueryRowContext(ctx,
-				`SELECT MIN(day) FROM native_usage_items
-				  WHERE harness = 'codex' AND file_identity = ? AND turn_id = ? AND root_turn_id = ?`,
-				nativeContext.FileIdentity, nativeContext.TurnID, nativeContext.RootTurnID).Scan(&minDay); err != nil {
-				return err
-			}
-			if minDay.Valid {
-				result.MinDay = earlierDay(result.MinDay, minDay.String)
-			}
 		}
-		for _, item := range batch.Items {
-			if item.Day < cutoffDay {
-				result.Rejected++
-				continue
-			}
-			status, itemDay, err := upsertNativeUsageItemTx(ctx, tx, item)
-			if err != nil {
-				return err
-			}
-			result.MinDay = earlierDay(result.MinDay, itemDay)
-			if status == "inserted" {
-				result.Inserted++
-			} else {
-				result.Updated++
-			}
+		if err := ingestUsageItemsTx(ctx, tx, batch.Items, cutoffDay, &result); err != nil {
+			return err
 		}
 		if err := writeFileCheckpointTx(ctx, tx, batch.Checkpoint, batch.Now); err != nil {
 			return err
@@ -255,6 +221,25 @@ func ApplyFileBatch(ctx context.Context, writer *DbWriter, batch FileBatch) (Fil
 		return nil
 	})
 	return result, err
+}
+
+func ingestUsageItemsTx(ctx context.Context, tx *Tx, items []NativeUsageItem, cutoffDay string, result *FileBatchResult) error {
+	for _, item := range items {
+		if item.Day < cutoffDay {
+			result.Rejected++
+			continue
+		}
+		status, err := upsertNativeUsageItemTx(ctx, tx, item)
+		if err != nil {
+			return err
+		}
+		if status == "inserted" {
+			result.Inserted++
+		} else {
+			result.Updated++
+		}
+	}
+	return nil
 }
 
 func getFileCheckpointTx(ctx context.Context, tx *Tx, source, identity string) (*NativeFileCheckpoint, error) {

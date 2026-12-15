@@ -28,7 +28,6 @@ type openCodeResult struct {
 	state       string
 	lastRefresh int64
 	progress    *db.SourceProgress
-	minDay      string
 }
 
 func openCodeFailure(warning, state string) openCodeResult {
@@ -318,8 +317,7 @@ func (c *Collector) openCodeSourcePass(ctx context.Context) openCodeResult {
 	if complete {
 		persisted = db.OpenCodeCursorState{V: 1, Complete: true}
 	}
-	batchResult, err := db.PersistOpenCodeBatch(ctx, c.opts.DB.Writer(), items, persisted, c.now().Unix())
-	if err != nil {
+	if _, err := db.PersistOpenCodeBatch(ctx, c.opts.DB.Writer(), items, persisted, c.now().Unix()); err != nil {
 		return openCodeFailure("pass-failed", "unavailable")
 	}
 	state := "indexing"
@@ -328,6 +326,6 @@ func (c *Collector) openCodeSourcePass(ctx context.Context) openCodeResult {
 	}
 	return openCodeResult{
 		items: int64(len(items)), warnings: warnings.values(), state: state,
-		lastRefresh: c.now().Unix(), minDay: batchResult.MinDay,
+		lastRefresh: c.now().Unix(),
 	}
 }
