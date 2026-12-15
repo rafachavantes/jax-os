@@ -168,6 +168,18 @@ func (c *hubJoinerContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+func awaitHub[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
+	}
+}
+
 func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
 	base := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	release := make(chan struct{})
@@ -209,28 +221,18 @@ func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
 	}
 
 	startCaller(nil)
-	if _, ok := waitFor(collectorEntered, 5*time.Second); !ok {
-		t.Fatal("timed out waiting for collector entry")
-	}
+	awaitHub(t, collectorEntered, "collector entry")
 	if _, err := db.ListPendingWorkflowEvents(context.Background(), env.handle.Reader(), 5); err != nil {
 		t.Fatalf("shared reader work failed: %v", err)
 	}
 
 	joiner := newHubJoinerContext()
 	startCaller(joiner)
-	if _, ok := waitFor(joiner.entered, 5*time.Second); !ok {
-		t.Fatal("timed out waiting for joiner to reach the in-flight wait")
-	}
+	awaitHub(t, joiner.entered, "joiner to reach the in-flight wait")
 	releaseAll()
 
-	first, ok := waitFor(results, 5*time.Second)
-	if !ok {
-		t.Fatal("timed out waiting for first response")
-	}
-	second, ok := waitFor(results, 5*time.Second)
-	if !ok {
-		t.Fatal("timed out waiting for second response")
-	}
+	first := awaitHub(t, results, "first response")
+	second := awaitHub(t, results, "second response")
 	if first.Code != http.StatusOK || second.Code != http.StatusOK {
 		t.Fatalf("statuses = %d, %d", first.Code, second.Code)
 	}
