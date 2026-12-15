@@ -69,7 +69,7 @@ func (e *Env) getURL(url string) (int, map[string]any, error) {
 // delivered (another writer claimed the terminal row); every other non-2xx or
 // non-`ok:true` body raises HubRejected.
 func (e *Env) PostEvent(event map[string]any) (map[string]any, error) {
-	status, decoded, err := e.post(e.EventsURL, event)
+	status, decoded, err := e.postWorkflow(e.EventsURL, event)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +92,10 @@ func (e *Env) hubRefusal(err error) *Refusal {
 	var rejected *HubRejected
 	if errors.As(err, &rejected) {
 		return &Refusal{Code: bound("hub-rejected: "+rejected.Error(), 200)}
+	}
+	var transport *workflowPostError
+	if errors.As(err, &transport) {
+		return Refuse("hub-unreachable", "hint: "+transport.Error())
 	}
 	return Refuse("hub-unreachable")
 }
