@@ -17,26 +17,15 @@ import (
 	"github.com/rafachavantes/jax-os/internal/db"
 )
 
-func earlierDay(a, b string) string {
-	if a == "" {
-		return b
-	}
-	if b == "" || a <= b {
-		return a
-	}
-	return b
-}
-
-func (c *Collector) ingestionPass(ctx context.Context, source, realRoot string, maxBytes int64, warnings *warningBag, agyMeta map[string]AgyConversationMeta) string {
+func (c *Collector) ingestionPass(ctx context.Context, source, realRoot string, maxBytes int64, warnings *warningBag, agyMeta map[string]AgyConversationMeta) {
 	now := c.now().Unix()
 	candidates, err := db.SelectIngestionCandidates(ctx, c.opts.DB.Writer(), source, now, jsonlMaxFilesPerPass)
 	if err != nil {
 		warnings.add("read-failed")
-		return ""
+		return
 	}
 	filesProcessed := 0
 	var bytesRead int64
-	minDay := ""
 	for _, candidate := range candidates {
 		if filesProcessed >= jsonlMaxFilesPerPass || bytesRead >= maxBytes {
 			break
@@ -45,13 +34,11 @@ func (c *Collector) ingestionPass(ctx context.Context, source, realRoot string, 
 		if result.processed {
 			filesProcessed++
 		}
-		minDay = earlierDay(minDay, result.minDay)
 		bytesRead += result.bytes
 		if result.pending {
 			break
 		}
 	}
-	return minDay
 }
 
 type ingestResult struct {
@@ -60,7 +47,6 @@ type ingestResult struct {
 	items     int64
 	bytes     int64
 	pending   bool
-	minDay    string
 }
 
 func generationFor(previous *db.NativeFileCheckpoint, physical string, truncated bool) string {
@@ -304,12 +290,12 @@ func (c *Collector) ingestFile(ctx context.Context, source, realRoot string, can
 		value := "incomplete-tail"
 		next.Warning = &value
 	}
-	batchResult, err := db.ApplyFileBatch(ctx, c.opts.DB.Writer(), db.FileBatch{
+	_, err = db.ApplyFileBatch(ctx, c.opts.DB.Writer(), db.FileBatch{
 		Checkpoint: next, ExpectedPrior: checkpoint, Items: items, Contexts: contexts, Now: now,
 	})
 	if err != nil {
 		warnings.add("checkpoint-conflict")
 		return ingestResult{bytes: sourceBytes}
 	}
-	return ingestResult{processed: true, items: int64(len(items)), bytes: sourceBytes, minDay: batchResult.MinDay}
+	return ingestResult{processed: true, items: int64(len(items)), bytes: sourceBytes}
 }

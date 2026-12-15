@@ -37,11 +37,68 @@ type staleBody struct {
 	Payload          map[string]any
 }
 
-// EvaluateStaleness runs the tmux and Codex halves of the quiet-agent check.
-func EvaluateStaleness(ctx context.Context, writer *DbWriter, now time.Time, livePaneIDs map[string]struct{}, liveIncarnation *string, codexSnap *core.CodexSnapshot, tmuxSourceOk, webhookEnabled, classifierEnabled bool) (StalenessResult, error) {
+// staleForCandidate resolves the latest stop or quiet-window candidate for one
+// pane or Codex thread. Settled stop capsules skip the quiet-window fallback.
+func staleForCandidate(ctx context.Context, tx *sql.Tx, candidate StalenessCandidate, nowMs float64) (*StalenessCandidate, error) {
+	var key, boundaryQuery, lastQuery string
+	if candidate.Transport == "tmux" {
+		key = core.PaneKey(candidate.Pane, candidate.TmuxIncarnation)
+		boundaryQuery = "SELECT id, type, ts, payload FROM workflow_events WHERE pane_key = ? AND " + paneAgentFilter + " AND type IN ('turn-started','turn-stopped') ORDER BY id DESC LIMIT 1"
+		lastQuery = "SELECT id, ts FROM workflow_events WHERE pane_key = ? AND " + paneAgentFilter + " ORDER BY id DESC LIMIT 1"
+	} else {
+		key = candidate.ThreadID
+		boundaryQuery = "SELECT id, type, ts, payload FROM workflow_events WHERE harness_session = ? AND ((type = 'turn-started' AND emitter = 'codex-userprompt') OR (type = 'turn-stopped' AND emitter = 'codex-stop')) ORDER BY id DESC LIMIT 1"
+		lastQuery = "SELECT id, ts FROM workflow_events WHERE harness_session = ? AND emitter IN ('codex-stop','codex-permission','codex-userprompt') ORDER BY id DESC LIMIT 1"
+	}
+	var id int64
+	var eventType, ts string
+	var payload sql.NullString
+	err := tx.QueryRowContext(ctx, boundaryQuery, key).Scan(&id, &eventType, &ts, &payload)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var body *staleBody
+	settled := false
+	if err == nil && eventType == "turn-stopped" {
+		body, settled = capsuleStale(id, ts, payload.String, nowMs)
+	}
+	if body == nil && !settled {
+		var lastID int64
+		var lastTs string
+		err := tx.QueryRowContext(ctx, lastQuery, key).Scan(&lastID, &lastTs)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		body = quietStale(lastID, lastTs, nowMs)
+	}
+	if body == nil {
+		return nil, nil
+	}
+	candidate.Reason = body.Reason
+	candidate.ReferenceEventID = body.ReferenceEventID
+	candidate.Payload = body.Payload
+	return &candidate, nil
+}
+
+// EvaluateStaleness runs the tmux and Codex halves of the quiet-agent check
+// against a consistent reader snapshot.
+func EvaluateStaleness(ctx context.Context, reader *DbReader, now time.Time, livePaneIDs map[string]struct{}, liveIncarnation *string, codexSnap *core.CodexSnapshot, tmuxSourceOk bool) (StalenessResult, error) {
 	result := StalenessResult{CodexSourceOK: codexSnap != nil && codexSnap.Ok, TmuxSourceOK: tmuxSourceOk}
 	nowMs := float64(now.UnixMilli())
-	err := writer.WriteTx(ctx, func(tx *Tx) error {
+	err := reader.snapshot(ctx, func(tx *sql.Tx) error {
+		evaluate := func(identity StalenessCandidate) error {
+			candidate, err := staleForCandidate(ctx, tx, identity, nowMs)
+			if err != nil {
+				return err
+			}
+			if candidate != nil {
+				result.Candidates = append(result.Candidates, *candidate)
+			}
+			return nil
+		}
 		if liveIncarnation != nil {
 			panes, err := queryStrings(ctx, tx, "SELECT DISTINCT pane FROM workflow_events WHERE pane IS NOT NULL AND "+paneAgentFilter)
 			if err != nil {
@@ -70,49 +127,11 @@ func EvaluateStaleness(ctx context.Context, writer *DbWriter, now time.Time, liv
 					continue
 				}
 				result.Checked++
-				key := core.PaneKey(pane, *liveIncarnation)
-				var tsID int64
-				var tsRaw string
-				var payloadRaw sql.NullString
-				tsErr := tx.QueryRowContext(ctx,
-					"SELECT id, ts, payload FROM workflow_events WHERE pane_key = ? AND type = 'turn-stopped' AND "+paneAgentFilter+" ORDER BY id DESC LIMIT 1", key).
-					Scan(&tsID, &tsRaw, &payloadRaw)
-				var startedID int64
-				startErr := tx.QueryRowContext(ctx,
-					"SELECT id FROM workflow_events WHERE pane_key = ? AND type = 'turn-started' AND "+paneAgentFilter+" ORDER BY id DESC LIMIT 1", key).Scan(&startedID)
-				if tsErr != nil && !errors.Is(tsErr, sql.ErrNoRows) {
-					return tsErr
-				}
-				if startErr != nil && !errors.Is(startErr, sql.ErrNoRows) {
-					return startErr
-				}
-				superseded := startErr == nil && (tsErr != nil || startedID > tsID)
-				if !superseded && tsErr == nil {
-					verdict, settled := capsuleStale(tsID, tsRaw, payloadRaw.String, nowMs)
-					if settled || verdict != nil {
-						if verdict != nil {
-							result.Candidates = append(result.Candidates, StalenessCandidate{
-								Transport: "tmux", Pane: pane, TmuxIncarnation: *liveIncarnation,
-								Project: project, Role: role, Reason: verdict.Reason,
-								ReferenceEventID: verdict.ReferenceEventID, Payload: verdict.Payload,
-							})
-						}
-						continue
-					}
-				}
-				var lastID int64
-				var lastTs string
-				if err := tx.QueryRowContext(ctx,
-					"SELECT id, ts FROM workflow_events WHERE pane_key = ? AND "+paneAgentFilter+" ORDER BY id DESC LIMIT 1", key).
-					Scan(&lastID, &lastTs); err != nil {
+				if err := evaluate(StalenessCandidate{
+					Transport: "tmux", Pane: pane, TmuxIncarnation: *liveIncarnation,
+					Project: project, Role: role,
+				}); err != nil {
 					return err
-				}
-				if quiet := quietStale(lastID, lastTs, nowMs); quiet != nil {
-					result.Candidates = append(result.Candidates, StalenessCandidate{
-						Transport: "tmux", Pane: pane, TmuxIncarnation: *liveIncarnation,
-						Project: project, Role: role, Reason: quiet.Reason,
-						ReferenceEventID: quiet.ReferenceEventID, Payload: quiet.Payload,
-					})
 				}
 			}
 		}
@@ -143,6 +162,10 @@ func EvaluateStaleness(ctx context.Context, writer *DbWriter, now time.Time, liv
 				}
 				sessions = append(sessions, item)
 			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
 			if err := rows.Close(); err != nil {
 				return err
 			}
@@ -158,47 +181,10 @@ func EvaluateStaleness(ctx context.Context, writer *DbWriter, now time.Time, liv
 				if pendingAttention || runInFlight {
 					continue
 				}
-				var tsID int64
-				var tsRaw string
-				var payloadRaw sql.NullString
-				tsErr := tx.QueryRowContext(ctx,
-					"SELECT id, ts, payload FROM workflow_events WHERE harness_session = ? AND type = 'turn-stopped' AND emitter = 'codex-stop' ORDER BY id DESC LIMIT 1", row.Session).
-					Scan(&tsID, &tsRaw, &payloadRaw)
-				var startedID int64
-				startErr := tx.QueryRowContext(ctx,
-					"SELECT id FROM workflow_events WHERE harness_session = ? AND type = 'turn-started' AND emitter = 'codex-userprompt' ORDER BY id DESC LIMIT 1", row.Session).Scan(&startedID)
-				if tsErr != nil && !errors.Is(tsErr, sql.ErrNoRows) {
-					return tsErr
-				}
-				if startErr != nil && !errors.Is(startErr, sql.ErrNoRows) {
-					return startErr
-				}
-				superseded := startErr == nil && (tsErr != nil || startedID > tsID)
-				if !superseded && tsErr == nil {
-					verdict, settled := capsuleStale(tsID, tsRaw, payloadRaw.String, nowMs)
-					if settled || verdict != nil {
-						if verdict != nil {
-							result.Candidates = append(result.Candidates, StalenessCandidate{
-								Transport: "codex", ThreadID: row.Session, Project: row.Project, Role: row.Role,
-								Reason: verdict.Reason, ReferenceEventID: verdict.ReferenceEventID, Payload: verdict.Payload,
-							})
-						}
-						continue
-					}
-				}
-				var lastID int64
-				var lastTs string
-				if err := tx.QueryRowContext(ctx,
-					`SELECT id, ts FROM workflow_events
-					 WHERE harness_session = ? AND emitter IN ('codex-stop','codex-permission','codex-userprompt')
-					 ORDER BY id DESC LIMIT 1`, row.Session).Scan(&lastID, &lastTs); err != nil {
+				if err := evaluate(StalenessCandidate{
+					Transport: "codex", ThreadID: row.Session, Project: row.Project, Role: row.Role,
+				}); err != nil {
 					return err
-				}
-				if quiet := quietStale(lastID, lastTs, nowMs); quiet != nil {
-					result.Candidates = append(result.Candidates, StalenessCandidate{
-						Transport: "codex", ThreadID: row.Session, Project: row.Project, Role: row.Role,
-						Reason: quiet.Reason, ReferenceEventID: quiet.ReferenceEventID, Payload: quiet.Payload,
-					})
 				}
 			}
 		}
@@ -327,9 +313,13 @@ func maybeInsertStalenessAlertTx(ctx context.Context, tx *Tx, c StalenessCandida
 	return err == nil, err
 }
 
-func codexCurrentCorrelationTx(ctx context.Context, tx *Tx, project, threadID string) (pendingAttention, runInFlight bool, err error) {
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func codexCurrentCorrelationTx(ctx context.Context, q queryRower, project, threadID string) (pendingAttention, runInFlight bool, err error) {
 	var found int
-	err = tx.QueryRowContext(ctx,
+	err = q.QueryRowContext(ctx,
 		`SELECT 1 FROM workflow_events a
 		 WHERE a.project = ? AND a.harness_session = ? AND a.type = 'attention-needed' AND a.emitter = 'codex-permission'
 		   AND NOT EXISTS (
@@ -341,7 +331,7 @@ func codexCurrentCorrelationTx(ctx context.Context, tx *Tx, project, threadID st
 	}
 	pendingAttention = err == nil
 
-	err = tx.QueryRowContext(ctx,
+	err = q.QueryRowContext(ctx,
 		`SELECT 1 FROM workflow_events s
 		 WHERE s.project = ? AND s.type = 'run-started'
 		   AND (s.harness_session = ? OR json_extract(s.payload, '$.caller_session') = ?)
@@ -435,7 +425,7 @@ func quietStale(id int64, ts string, nowMs float64) *staleBody {
 	}
 }
 
-func queryStrings(ctx context.Context, tx *Tx, query string, args ...any) ([]string, error) {
+func queryStrings(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
 	workflowskills "github.com/rafachavantes/jax-os/workflow/skills"
 )
 
@@ -103,7 +104,7 @@ func TestApplyEndToEnd(t *testing.T) {
 	if err := database.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 19 {
+	if version != db.SchemaVersion {
 		t.Fatalf("user_version = %d", version)
 	}
 

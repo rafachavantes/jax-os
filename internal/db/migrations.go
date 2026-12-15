@@ -10,7 +10,7 @@ import (
 
 // SchemaVersion is the number of embedded migrations and the expected
 // PRAGMA user_version of the production ~/.jax-os/jaxos.db.
-const SchemaVersion = 19
+const SchemaVersion = 20
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS

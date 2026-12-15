@@ -109,7 +109,6 @@ func (c *Collector) runPassLocked(ctx context.Context) error {
 		"opencode": settings.Integrations.Agents.Opencode,
 		"agy":      settings.Integrations.Agents.Agy,
 	}
-	dirtyDays := make([]string, len(db.UsageHarnesses))
 	sourceErrs := make([]error, len(db.UsageHarnesses))
 	var wait sync.WaitGroup
 	for index, source := range db.UsageHarnesses {
@@ -125,7 +124,7 @@ func (c *Collector) runPassLocked(ctx context.Context) error {
 					}, c.now().Unix())
 				}
 			}()
-			dirtyDays[index], sourceErrs[index] = c.runOneSource(ctx, source, enabled[source])
+			sourceErrs[index] = c.runOneSource(ctx, source, enabled[source])
 		}()
 	}
 	wait.Wait()
@@ -134,18 +133,14 @@ func (c *Collector) runPassLocked(ctx context.Context) error {
 			return err
 		}
 	}
-	attrChanged, err := db.AttributeOpenCodeModels(ctx, c.opts.DB.Writer())
-	if err != nil {
+	if _, err := db.AttributeOpenCodeModels(ctx, c.opts.DB); err != nil {
 		return err
 	}
-	projResolved, projFailed := ResolveUsageProjects(ctx, c.opts.DB, c.projectDeps(settings))
+	_, projFailed := ResolveUsageProjects(ctx, c.opts.DB, c.projectDeps(settings))
 	if projFailed > 0 {
 		return errors.New("usage project resolution failed")
 	}
-	if attrChanged > 0 || projResolved > 0 {
-		dirtyDays = append(dirtyDays, db.UtcDay(c.now().Unix()-90*86400))
-	}
-	return db.RefreshUsageRollups(ctx, c.opts.DB.Writer(), c.now().Unix(), dirtyDays...)
+	return db.RefreshUsageRollups(ctx, c.opts.DB.Writer(), c.now().Unix())
 }
 
 func (c *Collector) setSettingsError(ctx context.Context) error {
@@ -183,24 +178,24 @@ func (c *Collector) previousStatus(ctx context.Context, source string) (*db.Sour
 	return nil, nil
 }
 
-func (c *Collector) runOneSource(ctx context.Context, source string, enabled bool) (string, error) {
+func (c *Collector) runOneSource(ctx context.Context, source string, enabled bool) error {
 	now := c.now().Unix()
 	previous, err := c.previousStatus(ctx, source)
 	if err != nil {
-		return "", err
+		return err
 	}
 	lastRefresh := (*int64)(nil)
 	if previous != nil {
 		lastRefresh = previous.LastRefresh
 	}
 	if !enabled {
-		return "", db.SetNativeSourceStatus(ctx, c.opts.DB.Writer(), db.SourceCoverage{
+		return db.SetNativeSourceStatus(ctx, c.opts.DB.Writer(), db.SourceCoverage{
 			Source: source, State: "disabled", LastRefresh: lastRefresh, Warnings: []string{},
 		}, now)
 	}
 	if previous != nil && previous.State == "available" && previous.LastRefresh != nil &&
 		now-*previous.LastRefresh < jsonlRefreshSeconds {
-		return "", nil
+		return nil
 	}
 	if source == "opencode" {
 		result := c.openCodeSourcePass(ctx)
@@ -209,11 +204,10 @@ func (c *Collector) runOneSource(ctx context.Context, source string, enabled boo
 			value := result.lastRefresh
 			refresh = &value
 		}
-		err := db.SetNativeSourceStatus(ctx, c.opts.DB.Writer(), db.SourceCoverage{
+		return db.SetNativeSourceStatus(ctx, c.opts.DB.Writer(), db.SourceCoverage{
 			Source: source, State: result.state, LastRefresh: refresh,
 			Progress: result.progress, Warnings: result.warnings,
 		}, c.now().Unix())
-		return result.minDay, err
 	}
 	result := c.runJsonlSourcePass(ctx, source)
 	healthy := result.state != "unavailable" && !result.stalled
@@ -230,12 +224,11 @@ func (c *Collector) runOneSource(ctx context.Context, source string, enabled boo
 		value := now
 		refresh = &value
 	}
-	err = db.SetNativeSourceStatus(ctx, c.opts.DB.Writer(), db.SourceCoverage{
+	return db.SetNativeSourceStatus(ctx, c.opts.DB.Writer(), db.SourceCoverage{
 		Source: source, State: result.state, LastRefresh: refresh,
 		Progress: &db.SourceProgress{FilesDone: result.filesDone, FilesTotal: result.filesTotal},
 		Warnings: result.warnings,
 	}, c.now().Unix())
-	return result.minDay, err
 }
 
 // CollectSource is one source's status in the collect response.

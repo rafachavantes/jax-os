@@ -106,37 +106,33 @@ func scanNativeItem(scanner interface{ Scan(...any) error }) (NativeUsageItem, e
 	return rowToNativeItem(row), err
 }
 
-func getNativeItemRow(ctx context.Context, tx *Tx, harness, itemID string) (*NativeUsageItem, error) {
-	row := tx.QueryRowContext(ctx,
-		"SELECT "+nativeItemColumns+" FROM native_usage_items WHERE harness = ? AND item_id = ?", harness, itemID)
-	item, err := scanNativeItem(row)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &item, nil
-}
+const nativeItemLookupSQL = "SELECT " + nativeItemColumns +
+	" FROM native_usage_items WHERE harness = ? AND item_id = ?"
 
-func writeItemTx(ctx context.Context, tx *Tx, item NativeUsageItem) error {
-	_, err := tx.ExecContext(ctx,
-		`INSERT INTO native_usage_items (`+nativeItemColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT (harness, item_id) DO UPDATE SET
-		   session_id = excluded.session_id, child_id = excluded.child_id,
-		   parent_id = excluded.parent_id, is_child = excluded.is_child,
-		   provenance = excluded.provenance, agent = excluded.agent,
-		   model = excluded.model, model_conflict = excluded.model_conflict,
-		   identity_conflict = excluded.identity_conflict, ts = excluded.ts, updated_ts = excluded.updated_ts, day = excluded.day,
-		   all_input = excluded.all_input, all_output = excluded.all_output,
-		   input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
-		   cache_read = excluded.cache_read, cache_write = excluded.cache_write,
-		   reasoning = excluded.reasoning, cost_amount = excluded.cost_amount,
-		   cost_provenance = excluded.cost_provenance, cost_currency = excluded.cost_currency,
-		   projection = excluded.projection, file_identity = excluded.file_identity,
-		   turn_id = excluded.turn_id, root_turn_id = excluded.root_turn_id,
-		   cwd = excluded.cwd, raw_model = excluded.raw_model`,
+const nativeItemUpsertSQL = `INSERT INTO native_usage_items (` + nativeItemColumns + `)
+	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	 ON CONFLICT (harness, item_id) DO UPDATE SET
+	   session_id = excluded.session_id, child_id = excluded.child_id,
+	   parent_id = excluded.parent_id, is_child = excluded.is_child,
+	   provenance = excluded.provenance, agent = excluded.agent,
+	   model = excluded.model, model_conflict = excluded.model_conflict,
+	   identity_conflict = excluded.identity_conflict, ts = excluded.ts, updated_ts = excluded.updated_ts, day = excluded.day,
+	   all_input = excluded.all_input, all_output = excluded.all_output,
+	   input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+	   cache_read = excluded.cache_read, cache_write = excluded.cache_write,
+	   reasoning = excluded.reasoning, cost_amount = excluded.cost_amount,
+	   cost_provenance = excluded.cost_provenance, cost_currency = excluded.cost_currency,
+	   projection = excluded.projection, file_identity = excluded.file_identity,
+	   turn_id = excluded.turn_id, root_turn_id = excluded.root_turn_id,
+	   cwd = excluded.cwd, raw_model = excluded.raw_model`
+
+const openCodeSessionFactUpsertSQL = `INSERT INTO native_usage_session_facts (harness, session_id, projection, time_updated)
+	 VALUES ('opencode', ?, ?, ?)
+	 ON CONFLICT (harness, session_id, projection) DO UPDATE SET
+	   time_updated = MAX(native_usage_session_facts.time_updated, excluded.time_updated)`
+
+func nativeItemUpsertArgs(item NativeUsageItem) []any {
+	return []any{
 		item.Harness, item.ItemID, item.SessionID, derefString(item.ChildID), nullableString(item.ParentID),
 		boolInt(item.IsChild), item.Provenance, item.Agent, nullableString(item.Model),
 		boolInt(item.ModelConflict), boolInt(item.IdentityConflict), item.Ts, item.UpdatedTs, item.Day,
@@ -148,8 +144,11 @@ func writeItemTx(ctx context.Context, tx *Tx, item NativeUsageItem) error {
 		nullableString(item.Projection), nullableString(item.FileIdentity),
 		nullableString(item.TurnID), nullableString(item.RootTurnID),
 		nullableString(item.Cwd), nullableString(item.RawModel),
-	)
-	return err
+	}
+}
+
+func openCodeSessionFactArgs(sessionID, projection string, updatedTs int64) []any {
+	return []any{sessionID, projection, updatedTs}
 }
 
 func derefString(value *string) string {
@@ -198,67 +197,103 @@ func costCurrency(cost *UsageCost) any {
 // session.
 func UpsertOpenCodeSessionFact(ctx context.Context, writer *DbWriter, sessionID, projection string, updatedTs int64) error {
 	return writer.WriteTx(ctx, func(tx *Tx) error {
-		return upsertOpenCodeSessionFactTx(ctx, tx, sessionID, projection, updatedTs)
+		_, err := tx.ExecContext(ctx, openCodeSessionFactUpsertSQL,
+			openCodeSessionFactArgs(sessionID, projection, updatedTs)...)
+		return err
 	})
 }
 
-func upsertOpenCodeSessionFactTx(ctx context.Context, tx *Tx, sessionID, projection string, updatedTs int64) error {
-	_, err := tx.ExecContext(ctx,
-		`INSERT INTO native_usage_session_facts (harness, session_id, projection, time_updated)
-		 VALUES ('opencode', ?, ?, ?)
-		 ON CONFLICT (harness, session_id, projection) DO UPDATE SET
-		   time_updated = MAX(native_usage_session_facts.time_updated, excluded.time_updated)`,
-		sessionID, projection, updatedTs)
-	return err
-}
-
-func upsertNativeUsageItemTx(ctx context.Context, tx *Tx, item NativeUsageItem) (string, string, error) {
-	resolved, err := resolveCodexModelTx(ctx, tx, item)
-	if err != nil {
-		return "", "", err
+func ingestUsageItemsTx(ctx context.Context, tx *Tx, items []NativeUsageItem, cutoffDay string, result *FileBatchResult) error {
+	if len(items) == 0 {
+		return nil
 	}
-	existing, err := getNativeItemRow(ctx, tx, resolved.Harness, resolved.ItemID)
+	lookupStmt, err := tx.conn.PrepareContext(ctx, nativeItemLookupSQL)
 	if err != nil {
-		return "", "", err
+		return err
 	}
-	merged := resolved
-	if existing != nil {
-		merged, err = MergeNativeItem(*existing, resolved)
+	defer func() { _ = lookupStmt.Close() }()
+	upsertStmt, err := tx.conn.PrepareContext(ctx, nativeItemUpsertSQL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = upsertStmt.Close() }()
+	var factStmt *sql.Stmt
+	defer func() {
+		if factStmt != nil {
+			_ = factStmt.Close()
+		}
+	}()
+	for _, item := range items {
+		if item.Day < cutoffDay {
+			result.Rejected++
+			continue
+		}
+		resolved, err := resolveCodexModelTx(ctx, tx, item)
 		if err != nil {
-			return "", "", err
+			return err
+		}
+		existingItem, err := scanNativeItem(lookupStmt.QueryRowContext(ctx, resolved.Harness, resolved.ItemID))
+		var existing *NativeUsageItem
+		if err == nil {
+			existing = &existingItem
+		} else if err != sql.ErrNoRows {
+			return err
+		}
+		merged := resolved
+		if existing != nil {
+			merged, err = MergeNativeItem(*existing, resolved)
+			if err != nil {
+				return err
+			}
+		}
+		if resolved.Harness == "opencode" {
+			merged.Model = resolved.Model
+			merged.ModelConflict = false
+			merged.Cwd = resolved.Cwd
+			merged.RawModel = resolved.RawModel
+		}
+		if _, err := upsertStmt.ExecContext(ctx, nativeItemUpsertArgs(merged)...); err != nil {
+			return err
+		}
+		if merged.Harness == "opencode" {
+			projection := ""
+			if merged.Projection != nil {
+				projection = *merged.Projection
+			}
+			if factStmt == nil {
+				factStmt, err = tx.conn.PrepareContext(ctx, openCodeSessionFactUpsertSQL)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := factStmt.ExecContext(ctx,
+				openCodeSessionFactArgs(merged.SessionID, projection, merged.UpdatedTs)...); err != nil {
+				return err
+			}
+		}
+		if existing != nil {
+			result.Updated++
+		} else {
+			result.Inserted++
 		}
 	}
-	if resolved.Harness == "opencode" {
-		merged.Model = resolved.Model
-		merged.ModelConflict = false
-		merged.Cwd = resolved.Cwd
-		merged.RawModel = resolved.RawModel
-	}
-	if err := writeItemTx(ctx, tx, merged); err != nil {
-		return "", "", err
-	}
-	if merged.Harness == "opencode" {
-		projection := ""
-		if merged.Projection != nil {
-			projection = *merged.Projection
-		}
-		if err := upsertOpenCodeSessionFactTx(ctx, tx, merged.SessionID, projection, merged.UpdatedTs); err != nil {
-			return "", "", err
-		}
-	}
-	if existing != nil {
-		return "updated", merged.Day, nil
-	}
-	return "inserted", merged.Day, nil
+	return nil
 }
 
 // UpsertNativeUsageItem stores one normalized item and returns inserted/updated.
 func UpsertNativeUsageItem(ctx context.Context, writer *DbWriter, item NativeUsageItem) (string, error) {
 	status := ""
+	result := FileBatchResult{}
 	err := writer.WriteTx(ctx, func(tx *Tx) error {
-		var err error
-		status, _, err = upsertNativeUsageItemTx(ctx, tx, item)
-		return err
+		if err := ingestUsageItemsTx(ctx, tx, []NativeUsageItem{item}, "", &result); err != nil {
+			return err
+		}
+		if result.Inserted > 0 {
+			status = "inserted"
+		} else {
+			status = "updated"
+		}
+		return nil
 	})
 	return status, err
 }

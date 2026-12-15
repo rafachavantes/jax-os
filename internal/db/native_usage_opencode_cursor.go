@@ -151,21 +151,8 @@ func PersistOpenCodeBatch(ctx context.Context, writer *DbWriter, items []NativeU
 	result := FileBatchResult{}
 	cutoffDay := dayOf(now - 90*86400)
 	err := writer.WriteTx(ctx, func(tx *Tx) error {
-		for _, item := range items {
-			if item.Day < cutoffDay {
-				result.Rejected++
-				continue
-			}
-			status, itemDay, err := upsertNativeUsageItemTx(ctx, tx, item)
-			if err != nil {
-				return err
-			}
-			result.MinDay = earlierDay(result.MinDay, itemDay)
-			if status == "inserted" {
-				result.Inserted++
-			} else {
-				result.Updated++
-			}
+		if err := ingestUsageItemsTx(ctx, tx, items, cutoffDay, &result); err != nil {
+			return err
 		}
 		return setOpenCodeCursorTx(ctx, tx, state, now)
 	})
