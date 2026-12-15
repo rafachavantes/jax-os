@@ -162,6 +162,8 @@ func newHubJoinerContext() *hubJoinerContext {
 }
 
 func (c *hubJoinerContext) Done() <-chan struct{} {
+	// The direct handler first reads Done in the cache's in-flight wait.
+	// The warm-hit check below guards against an earlier read.
 	c.once.Do(func() { close(c.entered) })
 	return c.Context.Done()
 }
@@ -246,7 +248,14 @@ func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
 		t.Fatalf("clock calls after first computation = %d, want 2", calls)
 	}
 
-	warm := env.do(t, "GET", "/api/mission/hub", "", nil)
+	hit := newHubJoinerContext()
+	warm := httptest.NewRecorder()
+	env.srv.handleMissionHubGet(warm, httptest.NewRequestWithContext(hit, http.MethodGet, "/api/mission/hub", nil))
+	select {
+	case <-hit.entered:
+		t.Fatal("warm cache hit triggered the in-flight wait signal")
+	default:
+	}
 	if warm.Code != http.StatusOK || warm.Body.String() != first.Body.String() {
 		t.Fatalf("warm hit = %d, body=%q", warm.Code, warm.Body.String())
 	}
