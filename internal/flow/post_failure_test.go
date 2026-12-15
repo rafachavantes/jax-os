@@ -39,6 +39,55 @@ func assertNoPostFailureSecrets(t *testing.T, where, text string, secrets ...str
 	}
 }
 
+type postTransportCase struct {
+	name       string
+	eventsURL  string
+	wantTarget string
+	wantKind   string
+	cause      error
+	secrets    []string
+}
+
+func postTransportCases() []postTransportCase {
+	return []postTransportCase{
+		{
+			name:       "safe origin",
+			eventsURL:  "http://127.0.0.1:3100/api/workflow/events",
+			wantTarget: "http://127.0.0.1:3100/api/workflow/events",
+			wantKind:   "connection-refused",
+			cause:      fmt.Errorf("dial failed token=%s\ninjected-line: %w", postFailureSecretToken, syscall.ECONNREFUSED),
+		},
+		{
+			name:       "secret bearing url",
+			eventsURL:  "http://user:" + postFailureSecretPass + "@127.0.0.1:3100/" + postFailureSecretPath + "?token=" + postFailureSecretQuery + "#" + postFailureSecretFrag,
+			wantTarget: "http://127.0.0.1:3100/<redacted>",
+			wantKind:   "timeout",
+			cause:      fmt.Errorf("secret raw %s\ninjected-line: %w", postFailureSecretToken, context.DeadlineExceeded),
+			secrets:    []string{postFailureSecretPass, postFailureSecretPath, postFailureSecretQuery, postFailureSecretFrag},
+		},
+	}
+}
+
+func stubPostOnce(t *testing.T, e *Env, status int, decoded map[string]any, err error) {
+	t.Helper()
+	calls := 0
+	e.Post = func(string, any) (int, map[string]any, error) {
+		calls++
+		return status, decoded, err
+	}
+	t.Cleanup(func() {
+		if calls != 1 {
+			t.Errorf("post calls = %d, want 1", calls)
+		}
+	})
+}
+
+func stubPostTransport(t *testing.T, e *Env, tc postTransportCase) {
+	t.Helper()
+	e.EventsURL = tc.eventsURL
+	stubPostOnce(t, e, 0, nil, tc.cause)
+}
+
 func TestPostFailureFormatterGolden(t *testing.T) {
 	e, out, errb := testEnv(t)
 	transportErr := newWorkflowPostError("http://127.0.0.1:3100/api/workflow/events", 5001*time.Millisecond, context.DeadlineExceeded)
@@ -70,18 +119,11 @@ func TestPostFailurePostEventTransportKinds(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e, out, errb := testEnv(t)
-			calls := 0
 			e.EventsURL = "http://127.0.0.1:3100/api/workflow/events"
-			e.Post = func(string, any) (int, map[string]any, error) {
-				calls++
-				return 0, nil, tc.cause
-			}
+			stubPostOnce(t, e, 0, nil, tc.cause)
 			_, err := e.PostEvent(map[string]any{"type": "run-started"})
 			if err == nil {
 				t.Fatal("PostEvent accepted a transport failure")
-			}
-			if calls != 1 {
-				t.Fatalf("post calls = %d, want 1", calls)
 			}
 			if !errors.Is(err, tc.cause) {
 				t.Fatalf("errors.Is(%v, cause) = false", err)
@@ -99,32 +141,10 @@ func TestPostFailurePostEventTransportKinds(t *testing.T) {
 					t.Fatalf("errors.As net.Error timeout failed for %v", err)
 				}
 			}
-			code := failRefusal(e, e.hubRefusal(err))
-			if code != REFUSED {
-				t.Fatalf("code = %d, want %d", code, REFUSED)
-			}
-			lines := strings.Split(strings.TrimSuffix(errb.String(), "\n"), "\n")
-			if len(lines) != 2 {
-				t.Fatalf("stderr lines = %d: %q", len(lines), errb.String())
-			}
-			if lines[0] != "hub-unreachable" {
-				t.Fatalf("line 1 = %q", lines[0])
-			}
-			if tc.kind == "timeout" {
-				timeoutLine := regexp.MustCompile(`^hint: POST http://127\.0\.0\.1:3100/api/workflow/events elapsed_ms=\d+ kind=timeout$`)
-				if !timeoutLine.MatchString(lines[1]) {
-					t.Fatalf("line 2 = %q", lines[1])
-				}
-			}
-			wantLine := regexp.MustCompile(`^hint: POST http://127\.0\.0\.1:3100/api/workflow/events elapsed_ms=\d+ kind=` + regexp.QuoteMeta(tc.kind) + `$`)
-			if !wantLine.MatchString(lines[1]) {
-				t.Fatalf("line 2 = %q, want kind=%s", lines[1], tc.kind)
-			}
+			assertTransportRefusal(t, e, out, errb, e.hubRefusal(err), "http://127.0.0.1:3100/api/workflow/events", tc.kind, "secret-timeout")
 			if out.String() != "" {
 				t.Fatalf("stdout = %q, want empty", out.String())
 			}
-			assertNoPostFailureSecrets(t, "stderr", errb.String(), postFailureSecretToken, "injected-line", "secret-timeout")
-			assertNoPostFailureSecrets(t, "stdout", out.String(), postFailureSecretToken, "injected-line", "secret-timeout")
 			assertNoPostFailureSecrets(t, "transport error", err.Error(), postFailureSecretToken, "injected-line", "secret-timeout")
 		})
 	}

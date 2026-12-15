@@ -1,15 +1,12 @@
 package flow
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -643,48 +640,15 @@ func TestRunCancelPostTransportFailureHintSanitized(t *testing.T) {
 		name    string
 		spooled bool
 	}{{"spooled", true}, {"direct", false}}
-	urls := []struct {
-		name       string
-		eventsURL  string
-		wantTarget string
-		wantKind   string
-		cause      error
-		secrets    []string
-	}{
-		{
-			"safe origin",
-			"http://127.0.0.1:3100/api/workflow/events",
-			"http://127.0.0.1:3100/api/workflow/events",
-			"connection-refused",
-			fmt.Errorf("dial failed token=%s\ninjected-line: %w", postFailureSecretToken, syscall.ECONNREFUSED),
-			nil,
-		},
-		{
-			"secret bearing url",
-			"http://user:" + postFailureSecretPass + "@127.0.0.1:3100/" + postFailureSecretPath + "?token=" + postFailureSecretQuery + "#" + postFailureSecretFrag,
-			"http://127.0.0.1:3100/<redacted>",
-			"timeout",
-			fmt.Errorf("secret raw %s\ninjected-line: %w", postFailureSecretToken, context.DeadlineExceeded),
-			[]string{postFailureSecretPass, postFailureSecretPath, postFailureSecretQuery, postFailureSecretFrag},
-		},
-	}
 	for _, branch := range branches {
-		for _, tc := range urls {
+		for _, tc := range postTransportCases() {
 			t.Run(branch.name+"/"+tc.name, func(t *testing.T) {
 				e, runID := seedCancelPostEnv(t, branch.spooled)
 				out, errb := captureStreams(e)
-				e.EventsURL = tc.eventsURL
-				postCalls := 0
-				e.Post = func(string, any) (int, map[string]any, error) {
-					postCalls++
-					return 0, nil, tc.cause
-				}
+				stubPostTransport(t, e, tc)
 				_, err := RunCancel(e, runID)
 				if err == nil {
 					t.Fatal("cancel accepted a transport failure")
-				}
-				if postCalls != 1 {
-					t.Fatalf("post calls = %d, want 1", postCalls)
 				}
 				assertTransportRefusal(t, e, out, errb, err, tc.wantTarget, tc.wantKind, tc.secrets...)
 				if out.String() != "" {
