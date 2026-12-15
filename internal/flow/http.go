@@ -100,10 +100,15 @@ func (e *Env) hubRefusal(err error) *Refusal {
 	return Refuse("hub-unreachable")
 }
 
-func hubRetryable(err error) bool {
+func (e *Env) hubRetryRefusal(err error, retryMsg string) *Refusal {
+	refusal := e.hubRefusal(err)
 	var rejected *HubRejected
-	if !errors.As(err, &rejected) {
-		return true
+	if errors.As(err, &rejected) && rejected.Status < 500 {
+		return refusal
 	}
-	return rejected.Status >= 500
+	e.printLine("%s\n", retryMsg)
+	if rejected != nil {
+		refusal.Hint = "hint: " + bound(err.Error(), 200)
+	}
+	return refusal
 }

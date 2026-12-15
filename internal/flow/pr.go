@@ -1,7 +1,6 @@
 package flow
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,15 +169,7 @@ func openPR(e *Env, repo, project, caller, branch, sha, target, title, bodyFile,
 		event["pane"] = pane
 	}
 	if _, err := e.PostEvent(event); err != nil {
-		refusal := e.hubRefusal(err)
-		if hubRetryable(err) {
-			e.printLine("PR #%d (%s) is open on GitHub; re-run the same jaxflow pr open to resume\n", number, prURL)
-			var rejected *HubRejected
-			if errors.As(err, &rejected) {
-				refusal.Hint = "hint: " + bound(err.Error(), 200)
-			}
-		}
-		return nil, refusal
+		return nil, e.hubRetryRefusal(err, fmt.Sprintf("PR #%d (%s) is open on GitHub; re-run the same jaxflow pr open to resume", number, prURL))
 	}
 	runtime := caller
 	if caller == "jaxos" {

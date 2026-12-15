@@ -3,7 +3,6 @@ package flow
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -83,15 +82,7 @@ func postMergeAudit(e *Env, project string, payload map[string]any, retryMsg str
 		e.printLine("TMUX_PANE=%s is not a pane target; reporting without it\n", bound(pane, 60))
 	}
 	if _, err := e.PostEvent(event); err != nil {
-		refusal := e.hubRefusal(err)
-		if hubRetryable(err) {
-			e.printLine("%s\n", retryMsg)
-			var rejected *HubRejected
-			if errors.As(err, &rejected) {
-				refusal.Hint = "hint: " + bound(err.Error(), 200)
-			}
-		}
-		return refusal
+		return e.hubRetryRefusal(err, retryMsg)
 	}
 	return nil
 }
