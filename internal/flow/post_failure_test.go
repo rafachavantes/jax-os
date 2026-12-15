@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -353,4 +354,42 @@ func TestPostFailureWorkerCallbackSanitizedSpool(t *testing.T) {
 	}
 	assertNoPostFailureSecrets(t, "stdout", out.String(), postFailureSecretToken, "second line")
 	assertNoPostFailureSecrets(t, "stderr", errb.String(), postFailureSecretToken, "second line")
+}
+
+func captureStreams(e *Env) (*bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	e.Stdout = &out
+	e.Stderr = &errb
+	return &out, &errb
+}
+
+func assertTransportRefusal(t *testing.T, e *Env, out, errb *bytes.Buffer, err error, wantTarget, wantKind string, forbidden ...string) *Refusal {
+	t.Helper()
+	refusal, ok := asRefusal(err)
+	if !ok {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if refusal.Code != "hub-unreachable" {
+		t.Fatalf("code = %q, want hub-unreachable", refusal.Code)
+	}
+	wantHint := regexp.MustCompile(`^hint: POST ` + regexp.QuoteMeta(wantTarget) + ` elapsed_ms=\d+ kind=` + regexp.QuoteMeta(wantKind) + `$`)
+	if !wantHint.MatchString(refusal.Hint) {
+		t.Fatalf("hint = %q, want target %q kind %q", refusal.Hint, wantTarget, wantKind)
+	}
+	if code := failRefusal(e, err); code != REFUSED {
+		t.Fatalf("failRefusal code = %d, want %d", code, REFUSED)
+	}
+	wantStderr := "hub-unreachable\n" + refusal.Hint + "\n"
+	if errb.String() != wantStderr {
+		t.Fatalf("stderr = %q, want %q", errb.String(), wantStderr)
+	}
+	for _, secret := range append(forbidden, postFailureSecretToken, "injected-line") {
+		if secret == "" {
+			continue
+		}
+		assertNoPostFailureSecrets(t, "stdout", out.String(), secret)
+		assertNoPostFailureSecrets(t, "stderr", errb.String(), secret)
+		assertNoPostFailureSecrets(t, "hint", refusal.Hint, secret)
+	}
+	return refusal
 }

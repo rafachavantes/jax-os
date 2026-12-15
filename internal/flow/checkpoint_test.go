@@ -1593,3 +1593,122 @@ func TestCheckpointLiteralPathspecFile(t *testing.T) {
 		t.Fatalf(":(draft).txt after restore = %q, %v", content, err)
 	}
 }
+
+func TestCheckpointRestorePostFailureDiagnostics(t *testing.T) {
+	validID := strings.Repeat("a", 40)
+	t.Run("safe origin wrapped dial error", func(t *testing.T) {
+		h := newCheckpointHarness(t)
+		h.e.APIBaseURL = "http://127.0.0.1:3100"
+		out, errb := captureStreams(h.e)
+		postCalls := 0
+		h.e.Post = func(string, any) (int, map[string]any, error) {
+			postCalls++
+			dial := &net.OpError{Op: "dial", Net: "tcp", Err: fmt.Errorf("raw %s\ninjected-line: %w", postFailureSecretToken, syscall.ECONNREFUSED)}
+			return 0, nil, fmt.Errorf("post failed: %w", dial)
+		}
+		_, err := RunCheckpointRestoreCLI(h.e, "aaaaaaaaaaaa", validID)
+		if err == nil {
+			t.Fatal("restore accepted a transport failure")
+		}
+		if postCalls != 1 {
+			t.Fatalf("post calls = %d, want 1", postCalls)
+		}
+		assertTransportRefusal(t, h.e, out, errb, err, "http://127.0.0.1:3100/api/workflow/checkpoints/restore", "connection-refused")
+		if out.String() != "" {
+			t.Fatalf("stdout = %q", out.String())
+		}
+	})
+	t.Run("secret bearing url", func(t *testing.T) {
+		h := newCheckpointHarness(t)
+		h.e.APIBaseURL = "http://user:" + postFailureSecretPass + "@127.0.0.1:3100/" + postFailureSecretPath + "?token=" + postFailureSecretQuery + "#" + postFailureSecretFrag
+		out, errb := captureStreams(h.e)
+		postCalls := 0
+		h.e.Post = func(string, any) (int, map[string]any, error) {
+			postCalls++
+			return 0, nil, fmt.Errorf("dial failed %s\ninjected-line: %w", postFailureSecretToken, syscall.ECONNREFUSED)
+		}
+		_, err := RunCheckpointRestoreCLI(h.e, "aaaaaaaaaaaa", validID)
+		if err == nil {
+			t.Fatal("restore accepted a transport failure")
+		}
+		if postCalls != 1 {
+			t.Fatalf("post calls = %d, want 1", postCalls)
+		}
+		assertTransportRefusal(t, h.e, out, errb, err, "http://127.0.0.1:3100/<redacted>", "connection-refused",
+			postFailureSecretPass, postFailureSecretPath, postFailureSecretQuery, postFailureSecretFrag)
+		if out.String() != "" {
+			t.Fatalf("stdout = %q", out.String())
+		}
+	})
+	t.Run("ambiguous EOF keeps hub-unconfirmed warning", func(t *testing.T) {
+		h := newCheckpointHarness(t)
+		h.e.APIBaseURL = "http://127.0.0.1:3100"
+		out, errb := captureStreams(h.e)
+		postCalls := 0
+		h.e.Post = func(string, any) (int, map[string]any, error) {
+			postCalls++
+			return 0, nil, fmt.Errorf("raw %s\ninjected-line: %w", postFailureSecretToken, io.EOF)
+		}
+		_, err := RunCheckpointRestoreCLI(h.e, "aaaaaaaaaaaa", validID)
+		refusal, ok := asRefusal(err)
+		wantHint := "hint: request may have reached the hub; inspect the worktree before retrying"
+		if !ok || refusal.Code != "hub-unconfirmed" || refusal.Hint != wantHint {
+			t.Fatalf("refusal = %#v", refusal)
+		}
+		if strings.Contains(refusal.Hint, "POST ") {
+			t.Fatalf("unconfirmed refusal leaked transport hint: %q", refusal.Hint)
+		}
+		if postCalls != 1 {
+			t.Fatalf("post calls = %d, want 1 (no retry)", postCalls)
+		}
+		if code := failRefusal(h.e, err); code != REFUSED {
+			t.Fatalf("code = %d", code)
+		}
+		if out.String() != "" || errb.String() != "hub-unconfirmed\n"+wantHint+"\n" {
+			t.Fatalf("stdout = %q, stderr = %q", out.String(), errb.String())
+		}
+		assertNoPostFailureSecrets(t, "stderr", errb.String(), postFailureSecretToken, "injected-line")
+		assertNoPostFailureSecrets(t, "stdout", out.String(), postFailureSecretToken, "injected-line")
+	})
+	responseCases := []struct {
+		name     string
+		status   int
+		decoded  map[string]any
+		wantCode string
+		wantHint string
+	}{
+		{"409 rejected", 409, nil, "checkpoint-restore-rejected: 409", ""},
+		{"5xx rejected", 500, nil, "checkpoint-restore-rejected: 500", ""},
+		{"unsuccessful body rejected", 200, map[string]any{"ok": false, "error": "checkpoint-restore-failed", "effect": "not-applied", "audit": "recorded"}, "checkpoint-restore-failed", ""},
+	}
+	for _, tc := range responseCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCheckpointHarness(t)
+			h.e.APIBaseURL = "http://127.0.0.1:3100"
+			out, errb := captureStreams(h.e)
+			postCalls := 0
+			h.e.Post = func(string, any) (int, map[string]any, error) {
+				postCalls++
+				return tc.status, tc.decoded, nil
+			}
+			_, err := RunCheckpointRestoreCLI(h.e, "aaaaaaaaaaaa", validID)
+			refusal, ok := asRefusal(err)
+			if !ok || refusal.Code != tc.wantCode || refusal.Hint != tc.wantHint {
+				t.Fatalf("refusal = %#v, want code %q hint %q", refusal, tc.wantCode, tc.wantHint)
+			}
+			if postCalls != 1 {
+				t.Fatalf("post calls = %d, want 1", postCalls)
+			}
+			if code := failRefusal(h.e, err); code != REFUSED {
+				t.Fatalf("code = %d", code)
+			}
+			wantStderr := tc.wantCode + "\n"
+			if tc.wantHint != "" {
+				wantStderr += tc.wantHint + "\n"
+			}
+			if out.String() != "" || errb.String() != wantStderr {
+				t.Fatalf("stdout = %q, stderr = %q", out.String(), errb.String())
+			}
+		})
+	}
+}

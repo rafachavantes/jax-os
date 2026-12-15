@@ -176,12 +176,12 @@ func RunCheckpointRestoreCLI(e *Env, runID, ref string) (string, error) {
 	if !ValidCheckpointCommitID(ref) {
 		return "", Refuse("checkpoint-ref-invalid", checkpointRestoreHint)
 	}
-	status, decoded, err := e.post(e.APIBaseURL+"/api/workflow/checkpoints/restore", map[string]any{
+	status, decoded, err := e.postWorkflow(e.APIBaseURL+"/api/workflow/checkpoints/restore", map[string]any{
 		"run_id": runID, "ref": ref,
 	})
 	if err != nil {
 		if isPreConnectError(err) {
-			return "", Refuse("hub-unreachable")
+			return "", e.hubRefusal(err)
 		}
 		return "", Refuse("hub-unconfirmed", "hint: request may have reached the hub; inspect the worktree before retrying")
 	}

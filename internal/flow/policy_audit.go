@@ -3,6 +3,7 @@ package flow
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -85,7 +86,10 @@ func postMergeAudit(e *Env, project string, payload map[string]any, retryMsg str
 		refusal := e.hubRefusal(err)
 		if hubRetryable(err) {
 			e.printLine("%s\n", retryMsg)
-			refusal.Hint = "hint: " + bound(err.Error(), 200)
+			var rejected *HubRejected
+			if errors.As(err, &rejected) {
+				refusal.Hint = "hint: " + bound(err.Error(), 200)
+			}
 		}
 		return refusal
 	}

@@ -311,9 +311,9 @@ func RunCancel(e *Env, runID string) (string, error) {
 			if raw, ok := ReadCappedNoFollow(spoolPath, 64*1024); ok {
 				var event map[string]any
 				if json.Unmarshal(raw, &event) == nil {
-					status, decoded, err := e.post(e.EventsURL, event)
+					status, decoded, err := e.postWorkflow(e.EventsURL, event)
 					if err != nil {
-						return "", Refuse("hub-unreachable")
+						return "", e.hubRefusal(err)
 					}
 					delivered := status == 409 || (status >= 200 && status < 300 && decoded != nil && decoded["ok"] == true)
 					if !delivered {
@@ -343,9 +343,9 @@ func RunCancel(e *Env, runID string) (string, error) {
 		"run_id": runID, "project": started.Project, "role": started.Role,
 		"type": "run-finished", "source": "deterministic", "emitter": "wrapper", "payload": cancelPayload,
 	}
-	status, decoded, err := e.post(e.EventsURL, body)
+	status, decoded, err := e.postWorkflow(e.EventsURL, body)
 	if err != nil {
-		return "", Refuse("hub-unreachable")
+		return "", e.hubRefusal(err)
 	}
 	if status == 409 {
 		pruneCancelledBuilderCheckpoints(e, started, runID)
