@@ -86,12 +86,8 @@ func assertZeroWrites(t *testing.T, h *DbHandle, fn func()) {
 func TestUsageRollupUnchangedRefreshSkipsSummaryWrites(t *testing.T) {
 	h := openTestHandle(t)
 	claude := baseItem("claude", "m1", "s1", "2026-11-17", 10, 5)
-	opencodeV1 := baseItem("opencode", "ses-a|m1|v1", "ses-a", "2026-11-17", 7, 3)
-	opencodeV1.Agent = "OpenCode"
-	opencodeV1.Projection = ptrOf("v1")
-	opencodeV2 := baseItem("opencode", "ses-a|m2|v2", "ses-a", "2026-11-17", 100, 20)
-	opencodeV2.Agent = "OpenCode"
-	opencodeV2.Projection = ptrOf("v2")
+	opencodeV1 := opencodeItem("ses-a|m1|v1", "ses-a", "2026-11-17", "v1", 7, 3)
+	opencodeV2 := opencodeItem("ses-a|m2|v2", "ses-a", "2026-11-17", "v2", 100, 20)
 	for _, item := range []NativeUsageItem{claude, opencodeV1, opencodeV2} {
 		mustInsertItem(t, h, item)
 	}
@@ -194,14 +190,15 @@ func TestUsageRollupDirtyTriggersCoverEditsMovesAndMetadata(t *testing.T) {
 	assertZeroWrites(t, h, func() { refreshUsage(t, h, usageNow) })
 }
 
+func opencodeItem(itemID, sessionID, day, projection string, input, output int64) NativeUsageItem {
+	item := baseItem("opencode", itemID, sessionID, day, input, output)
+	item.Agent = "OpenCode"
+	item.Projection = ptrOf(projection)
+	return item
+}
+
 func TestUsageRollupOpenCodeGapTriggers(t *testing.T) {
 	h := openTestHandle(t)
-	opencodeItem := func(itemID, sessionID, day, projection string, input, output int64) NativeUsageItem {
-		item := baseItem("opencode", itemID, sessionID, day, input, output)
-		item.Agent = "OpenCode"
-		item.Projection = ptrOf(projection)
-		return item
-	}
 	gaps := func() int {
 		return scanReaderOne[int](t, h.Reader(),
 			"SELECT COALESCE(SUM(v1_gap_items), 0) FROM native_usage_session_days")

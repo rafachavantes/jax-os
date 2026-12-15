@@ -424,7 +424,7 @@ func TestRecomputeCanonicalizesOpenCodeV2OverV1(t *testing.T) {
 	}
 }
 
-func TestApplyFileBatchReusesPreparedStatements(t *testing.T) {
+func TestApplyFileBatchMixedItemsAndSecondBatch(t *testing.T) {
 	handle := openTestHandle(t)
 	first := baseItem("claude", "m1", "s1", "2026-11-17", 10, 5)
 	first.Model = ptrOf("model-a")
@@ -436,20 +436,14 @@ func TestApplyFileBatchReusesPreparedStatements(t *testing.T) {
 	repeat.Model = ptrOf("model-a")
 	repeat.Cwd = ptrOf("/w1")
 	repeat.Cost = &UsageCost{Amount: 2.5, Provenance: "source-reported", Currency: ptrOf("EUR")}
-	v1 := baseItem("opencode", "ses-v1|m1|v1", "ses-v1", "2026-11-17", 7, 3)
-	v1.Agent = "OpenCode"
+	v1 := opencodeItem("ses-v1|m1|v1", "ses-v1", "2026-11-17", "v1", 7, 3)
 	v1.Model = nil
 	v1.Details = NativeItemDetails{}
-	v1.Projection = ptrOf("v1")
-	v2 := baseItem("opencode", "ses-v2|m1|v2", "ses-v2", "2026-11-17", 100, 20)
-	v2.Agent = "OpenCode"
-	v2.Projection = ptrOf("v2")
+	v2 := opencodeItem("ses-v2|m1|v2", "ses-v2", "2026-11-17", "v2", 100, 20)
 	v2.RawModel = ptrOf("opencode/raw-v2")
 	v2.Model = v2.RawModel
 	v2.UpdatedTs = usageNow
-	v2Later := baseItem("opencode", "ses-v2|m2|v2", "ses-v2", "2026-11-17", 40, 10)
-	v2Later.Agent = "OpenCode"
-	v2Later.Projection = ptrOf("v2")
+	v2Later := opencodeItem("ses-v2|m2|v2", "ses-v2", "2026-11-17", "v2", 40, 10)
 	v2Later.UpdatedTs = usageNow - 3600
 	rejected := baseItem("claude", "old", "s1", "2026-08-19", 1, 1)
 	checkpoint := NativeFileCheckpoint{
@@ -505,9 +499,7 @@ func TestApplyFileBatchReusesPreparedStatements(t *testing.T) {
 	second.AllInput, second.AllOutput = in, out
 	second.Details = NativeItemDetails{Input: &in, Output: &out}
 	second.UpdatedTs = usageNow + 60
-	extra := baseItem("opencode", "ses-v3|m1|v1", "ses-v3", "2026-11-17", 11, 4)
-	extra.Agent = "OpenCode"
-	extra.Projection = ptrOf("v1")
+	extra := opencodeItem("ses-v3|m1|v1", "ses-v3", "2026-11-17", "v1", 11, 4)
 	nextCheckpoint := checkpoint
 	nextCheckpoint.Offset = 200
 	result, err = ApplyFileBatch(usageCtx(), handle.Writer(), FileBatch{
@@ -571,12 +563,8 @@ func TestApplyFileBatchRollsBackFailedLaterItem(t *testing.T) {
 
 func TestPersistOpenCodeBatchCursorAndSecondBatch(t *testing.T) {
 	handle := openTestHandle(t)
-	v1 := baseItem("opencode", "ses-a|m1|v1", "ses-a", "2026-11-17", 7, 3)
-	v1.Agent = "OpenCode"
-	v1.Projection = ptrOf("v1")
-	v2 := baseItem("opencode", "ses-a|m2|v2", "ses-a", "2026-11-17", 100, 20)
-	v2.Agent = "OpenCode"
-	v2.Projection = ptrOf("v2")
+	v1 := opencodeItem("ses-a|m1|v1", "ses-a", "2026-11-17", "v1", 7, 3)
+	v2 := opencodeItem("ses-a|m2|v2", "ses-a", "2026-11-17", "v2", 100, 20)
 	rejected := baseItem("opencode", "old|m|v1", "old", "2026-08-19", 1, 1)
 	state := OpenCodeCursorState{
 		V:  1,
