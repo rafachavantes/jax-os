@@ -80,8 +80,8 @@ func hasURLControl(s string) bool {
 func (e *Env) postWorkflow(url string, payload any) (int, map[string]any, error) {
 	start := time.Now()
 	status, decoded, err := e.post(url, payload)
-	elapsed := time.Since(start)
 	if err != nil {
+		elapsed := time.Since(start)
 		var rejected *HubRejected
 		if errors.As(err, &rejected) {
 			return status, decoded, err
