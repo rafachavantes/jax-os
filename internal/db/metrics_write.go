@@ -94,9 +94,6 @@ func BackupDatabaseDaily(ctx context.Context, writer *DbWriter, dbPath string, n
 	writer.mu.Lock()
 	vacuumErr := func() error {
 		defer writer.mu.Unlock()
-		if writer.TraceWrite != nil {
-			writer.TraceWrite(ctx, "backup-locked")
-		}
 		conn, err := writer.db.Conn(ctx)
 		if err != nil {
 			return err

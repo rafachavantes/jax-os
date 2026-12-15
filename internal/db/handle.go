@@ -41,18 +41,11 @@ type DbWriter struct {
 	mu                   sync.Mutex
 	db                   *sql.DB
 	BeforeBeginImmediate func()
-	TraceWrite           func(context.Context, string)
 }
 
 func (w *DbWriter) WriteTx(ctx context.Context, fn func(*Tx) error) error {
-	if w.TraceWrite != nil {
-		w.TraceWrite(ctx, "before-lock")
-	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.TraceWrite != nil {
-		w.TraceWrite(ctx, "after-lock")
-	}
 
 	conn, err := w.db.Conn(ctx)
 	if err != nil {
@@ -63,9 +56,6 @@ func (w *DbWriter) WriteTx(ctx context.Context, fn func(*Tx) error) error {
 	if w.BeforeBeginImmediate != nil {
 		w.BeforeBeginImmediate()
 	}
-	if w.TraceWrite != nil {
-		w.TraceWrite(ctx, "before-begin")
-	}
 	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -74,9 +64,6 @@ func (w *DbWriter) WriteTx(ctx context.Context, fn func(*Tx) error) error {
 		if !committed {
 			// Rollback must survive a cancelled caller context.
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-			if w.TraceWrite != nil {
-				w.TraceWrite(ctx, "rolled-back")
-			}
 		}
 	}()
 
@@ -87,9 +74,6 @@ func (w *DbWriter) WriteTx(ctx context.Context, fn func(*Tx) error) error {
 		return err
 	}
 	committed = true
-	if w.TraceWrite != nil {
-		w.TraceWrite(ctx, "committed")
-	}
 	return nil
 }
 
