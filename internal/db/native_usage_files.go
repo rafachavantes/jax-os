@@ -223,25 +223,6 @@ func ApplyFileBatch(ctx context.Context, writer *DbWriter, batch FileBatch) (Fil
 	return result, err
 }
 
-func ingestUsageItemsTx(ctx context.Context, tx *Tx, items []NativeUsageItem, cutoffDay string, result *FileBatchResult) error {
-	for _, item := range items {
-		if item.Day < cutoffDay {
-			result.Rejected++
-			continue
-		}
-		status, err := upsertNativeUsageItemTx(ctx, tx, item)
-		if err != nil {
-			return err
-		}
-		if status == "inserted" {
-			result.Inserted++
-		} else {
-			result.Updated++
-		}
-	}
-	return nil
-}
-
 func getFileCheckpointTx(ctx context.Context, tx *Tx, source, identity string) (*NativeFileCheckpoint, error) {
 	var row NativeFileCheckpoint
 	var child, discarding, done int64

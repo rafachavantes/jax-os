@@ -213,9 +213,9 @@ func TestUsageRollupOpenCodeGapTriggers(t *testing.T) {
 		t.Fatalf("v1 tokens = %d want 15", got)
 	}
 
-	execWrite(t, h.Writer(),
-		`INSERT INTO native_usage_session_facts (harness, session_id, projection, time_updated)
-		 VALUES ('opencode', 'ses-a', 'v2', 1)`)
+	if err := UpsertOpenCodeSessionFact(usageCtx(), h.Writer(), "ses-a", "v2", 1); err != nil {
+		t.Fatal(err)
+	}
 	assertRollupState(t, h, rollupState{fullRefreshDay: validString("2026-11-18"), dirtyFromDay: validString("2026-11-10")})
 	refreshUsage(t, h, usageNow)
 	assertRollupState(t, h, rollupState{fullRefreshDay: validString("2026-11-18")})

@@ -1,10 +1,26 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
+
+func readStoredNativeItem(t *testing.T, handle *DbHandle, harness, itemID string) NativeUsageItem {
+	t.Helper()
+	var item NativeUsageItem
+	err := handle.Reader().query(usageCtx(), func(conn *sql.Conn) error {
+		var err error
+		item, err = scanNativeItem(conn.QueryRowContext(usageCtx(), nativeItemLookupSQL, harness, itemID))
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read item %s/%s: %v", harness, itemID, err)
+	}
+	return item
+}
 
 func insertLaunchEvent(t *testing.T, handle *DbHandle, at int64, model, worktree, runtimeModel string) {
 	t.Helper()
@@ -405,6 +421,217 @@ func TestRecomputeCanonicalizesOpenCodeV2OverV1(t *testing.T) {
 	}
 	if gaps != 0 {
 		t.Fatalf("gaps = %d", gaps)
+	}
+}
+
+func TestApplyFileBatchReusesPreparedStatements(t *testing.T) {
+	handle := openTestHandle(t)
+	first := baseItem("claude", "m1", "s1", "2026-11-17", 10, 5)
+	first.Model = ptrOf("model-a")
+	first.Cwd = ptrOf("/w1")
+	first.Cost = &UsageCost{Amount: 1.5, Provenance: "source-reported", Currency: ptrOf("USD")}
+	repeat := baseItem("claude", "m1", "s1", "2026-11-17", 25, 9)
+	repeat.Ts = first.Ts + 60
+	repeat.UpdatedTs = repeat.Ts
+	repeat.Model = ptrOf("model-a")
+	repeat.Cwd = ptrOf("/w1")
+	repeat.Cost = &UsageCost{Amount: 2.5, Provenance: "source-reported", Currency: ptrOf("EUR")}
+	v1 := baseItem("opencode", "ses-v1|m1|v1", "ses-v1", "2026-11-17", 7, 3)
+	v1.Agent = "OpenCode"
+	v1.Model = nil
+	v1.Details = NativeItemDetails{}
+	v1.Projection = ptrOf("v1")
+	v2 := baseItem("opencode", "ses-v2|m1|v2", "ses-v2", "2026-11-17", 100, 20)
+	v2.Agent = "OpenCode"
+	v2.Projection = ptrOf("v2")
+	v2.RawModel = ptrOf("opencode/raw-v2")
+	v2.Model = v2.RawModel
+	v2.UpdatedTs = usageNow
+	v2Later := baseItem("opencode", "ses-v2|m2|v2", "ses-v2", "2026-11-17", 40, 10)
+	v2Later.Agent = "OpenCode"
+	v2Later.Projection = ptrOf("v2")
+	v2Later.UpdatedTs = usageNow - 3600
+	rejected := baseItem("claude", "old", "s1", "2026-08-19", 1, 1)
+	checkpoint := NativeFileCheckpoint{
+		Source: "claude", Identity: "p/many.jsonl", Generation: "1:1", Dev: "1", Ino: "1",
+		Size: 300, Mtime: usageNow, Offset: 100, Done: true, ProcessedAt: usageNow,
+	}
+	result, err := ApplyFileBatch(usageCtx(), handle.Writer(), FileBatch{
+		Checkpoint: checkpoint, ExpectedPrior: nil, Now: usageNow,
+		Items: []NativeUsageItem{first, repeat, v1, v2, v2Later, rejected},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inserted != 4 || result.Updated != 1 || result.Rejected != 1 || !result.CheckpointAdvanced {
+		t.Fatalf("first result = %+v", result)
+	}
+	storedCheckpoint, err := GetFileCheckpoint(usageCtx(), handle.Reader(), "claude", "p/many.jsonl")
+	if err != nil || storedCheckpoint == nil || storedCheckpoint.Offset != 100 || !storedCheckpoint.Done {
+		t.Fatalf("checkpoint = %+v err = %v", storedCheckpoint, err)
+	}
+	m1 := readStoredNativeItem(t, handle, "claude", "m1")
+	if m1.AllInput != 25 || m1.AllOutput != 9 || m1.Cost == nil || m1.Cost.Amount != 2.5 ||
+		m1.Cost.Currency == nil || *m1.Cost.Currency != "EUR" || m1.Cwd == nil || *m1.Cwd != "/w1" {
+		t.Fatalf("m1 = %+v", m1)
+	}
+	storedV1 := readStoredNativeItem(t, handle, "opencode", "ses-v1|m1|v1")
+	if storedV1.Day != "2026-11-17" || storedV1.AllInput != 7 || storedV1.AllOutput != 3 ||
+		storedV1.Details.Input != nil || storedV1.Projection == nil || *storedV1.Projection != "v1" {
+		t.Fatalf("v1 = %+v", storedV1)
+	}
+	storedV2 := readStoredNativeItem(t, handle, "opencode", "ses-v2|m1|v2")
+	if storedV2.Model == nil || *storedV2.Model != "opencode/raw-v2" || storedV2.RawModel == nil ||
+		*storedV2.RawModel != "opencode/raw-v2" || storedV2.Projection == nil || *storedV2.Projection != "v2" {
+		t.Fatalf("v2 = %+v", storedV2)
+	}
+	if got := readStoredNativeItem(t, handle, "opencode", "ses-v2|m2|v2").AllInput; got != 40 {
+		t.Fatalf("later v2 input = %d", got)
+	}
+	if count := scanReaderOne[int](t, handle.Reader(), "SELECT COUNT(*) FROM native_usage_items"); count != 4 {
+		t.Fatalf("item count = %d want 4", count)
+	}
+	factTime := func(sessionID, projection string) int64 {
+		return scanReaderOne[int64](t, handle.Reader(),
+			"SELECT time_updated FROM native_usage_session_facts WHERE harness = 'opencode' AND session_id = ? AND projection = ?",
+			sessionID, projection)
+	}
+	if factTime("ses-v1", "v1") != v1.UpdatedTs || factTime("ses-v2", "v2") != usageNow {
+		t.Fatalf("session facts = v1 %d v2 %d", factTime("ses-v1", "v1"), factTime("ses-v2", "v2"))
+	}
+
+	in, out := int64(150), int64(30)
+	second := v2
+	second.AllInput, second.AllOutput = in, out
+	second.Details = NativeItemDetails{Input: &in, Output: &out}
+	second.UpdatedTs = usageNow + 60
+	extra := baseItem("opencode", "ses-v3|m1|v1", "ses-v3", "2026-11-17", 11, 4)
+	extra.Agent = "OpenCode"
+	extra.Projection = ptrOf("v1")
+	nextCheckpoint := checkpoint
+	nextCheckpoint.Offset = 200
+	result, err = ApplyFileBatch(usageCtx(), handle.Writer(), FileBatch{
+		Checkpoint: nextCheckpoint, ExpectedPrior: &checkpoint, Now: usageNow,
+		Items: []NativeUsageItem{second, extra},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inserted != 1 || result.Updated != 1 || result.Rejected != 0 || !result.CheckpointAdvanced {
+		t.Fatalf("second result = %+v", result)
+	}
+	storedCheckpoint, err = GetFileCheckpoint(usageCtx(), handle.Reader(), "claude", "p/many.jsonl")
+	if err != nil || storedCheckpoint == nil || storedCheckpoint.Offset != 200 {
+		t.Fatalf("second checkpoint = %+v err = %v", storedCheckpoint, err)
+	}
+	updatedV2 := readStoredNativeItem(t, handle, "opencode", "ses-v2|m1|v2")
+	if updatedV2.AllInput != 150 || updatedV2.AllOutput != 30 || updatedV2.Details.Input == nil || *updatedV2.Details.Input != 150 {
+		t.Fatalf("updated v2 = %+v", updatedV2)
+	}
+	if factTime("ses-v2", "v2") != usageNow+60 {
+		t.Fatalf("updated v2 fact = %d", factTime("ses-v2", "v2"))
+	}
+	if err := RefreshUsageRollups(usageCtx(), handle.Writer(), usageNow); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := querySnapshot(t, handle, UsageQueryParams{From: ptrOf("2026-11-17"), To: ptrOf("2026-11-17")})
+	if snapshot.TotalTokens != 34+10+180+50+15 {
+		t.Fatalf("snapshot total = %d want %d", snapshot.TotalTokens, 34+10+180+50+15)
+	}
+}
+
+func TestApplyFileBatchRollsBackFailedLaterItem(t *testing.T) {
+	handle := openTestHandle(t)
+	execWrite(t, handle.Writer(),
+		`CREATE TRIGGER fail_later_item BEFORE INSERT ON native_usage_items
+		 WHEN NEW.item_id = 'm2'
+		 BEGIN SELECT RAISE(ABORT, 'later item failed'); END`)
+	checkpoint := NativeFileCheckpoint{
+		Source: "claude", Identity: "p/fail.jsonl", Generation: "1:1", Dev: "1", Ino: "1",
+		Size: 200, Mtime: usageNow, Offset: 100, Done: true, ProcessedAt: usageNow,
+	}
+	_, err := ApplyFileBatch(usageCtx(), handle.Writer(), FileBatch{
+		Checkpoint: checkpoint, ExpectedPrior: nil, Now: usageNow,
+		Items: []NativeUsageItem{
+			baseItem("claude", "m1", "s1", "2026-11-17", 1, 1),
+			baseItem("claude", "m2", "s1", "2026-11-17", 2, 2),
+		},
+	})
+	if err == nil {
+		t.Fatal("expected later item failure")
+	}
+	if count := scanReaderOne[int](t, handle.Reader(), "SELECT COUNT(*) FROM native_usage_items"); count != 0 {
+		t.Fatalf("items after rollback = %d", count)
+	}
+	stored, err := GetFileCheckpoint(usageCtx(), handle.Reader(), "claude", "p/fail.jsonl")
+	if err != nil || stored != nil {
+		t.Fatalf("checkpoint after rollback = %+v err = %v", stored, err)
+	}
+}
+
+func TestPersistOpenCodeBatchCursorAndSecondBatch(t *testing.T) {
+	handle := openTestHandle(t)
+	v1 := baseItem("opencode", "ses-a|m1|v1", "ses-a", "2026-11-17", 7, 3)
+	v1.Agent = "OpenCode"
+	v1.Projection = ptrOf("v1")
+	v2 := baseItem("opencode", "ses-a|m2|v2", "ses-a", "2026-11-17", 100, 20)
+	v2.Agent = "OpenCode"
+	v2.Projection = ptrOf("v2")
+	rejected := baseItem("opencode", "old|m|v1", "old", "2026-08-19", 1, 1)
+	state := OpenCodeCursorState{
+		V:  1,
+		V1: OpenCodeTableCursor{After: ptrOf("10"), Ceiling: ptrOf("20"), Done: false},
+		V2: OpenCodeTableCursor{Done: true},
+	}
+	result, err := PersistOpenCodeBatch(usageCtx(), handle.Writer(), []NativeUsageItem{v1, v2, rejected}, state, usageNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inserted != 2 || result.Updated != 0 || result.Rejected != 1 || result.CheckpointAdvanced {
+		t.Fatalf("result = %+v", result)
+	}
+	cursor, err := GetOpenCodeCursor(usageCtx(), handle.Reader())
+	if err != nil || !reflect.DeepEqual(cursor, state) {
+		t.Fatalf("cursor = %+v want %+v err = %v", cursor, state, err)
+	}
+	in, out := int64(150), int64(30)
+	repeat := v2
+	repeat.AllInput, repeat.AllOutput = in, out
+	repeat.Details = NativeItemDetails{Input: &in, Output: &out}
+	repeat.UpdatedTs = usageNow + 60
+	next := state
+	next.V2.After = ptrOf("30")
+	next.Complete = true
+	result, err = PersistOpenCodeBatch(usageCtx(), handle.Writer(), []NativeUsageItem{repeat}, next, usageNow+60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inserted != 0 || result.Updated != 1 || result.Rejected != 0 || result.CheckpointAdvanced {
+		t.Fatalf("second result = %+v", result)
+	}
+	cursor, err = GetOpenCodeCursor(usageCtx(), handle.Reader())
+	if err != nil || !reflect.DeepEqual(cursor, next) {
+		t.Fatalf("second cursor = %+v want %+v err = %v", cursor, next, err)
+	}
+	if stored := readStoredNativeItem(t, handle, "opencode", "ses-a|m2|v2"); stored.AllInput != 150 || stored.AllOutput != 30 {
+		t.Fatalf("repeat = %+v", stored)
+	}
+}
+
+func TestUpsertNativeUsageItemSingletonStatus(t *testing.T) {
+	handle := openTestHandle(t)
+	old := baseItem("claude", "old-singleton", "s1", "2020-01-01", 3, 1)
+	status, err := UpsertNativeUsageItem(usageCtx(), handle.Writer(), old)
+	if err != nil || status != "inserted" {
+		t.Fatalf("insert = %q %v", status, err)
+	}
+	updated := old
+	updated.AllInput = 6
+	updated.Details = NativeItemDetails{Input: ptrOf(int64(6)), Output: ptrOf(int64(1))}
+	updated.UpdatedTs = old.UpdatedTs + 60
+	status, err = UpsertNativeUsageItem(usageCtx(), handle.Writer(), updated)
+	if err != nil || status != "updated" {
+		t.Fatalf("update = %q %v", status, err)
 	}
 }
 
