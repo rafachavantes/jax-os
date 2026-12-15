@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -460,5 +461,78 @@ func TestCapsuleMergeAskPreservesFractionalFloats(t *testing.T) {
 	}
 	if full.MergeBranch != "feat/x" || full.MergeTarget != "main" {
 		t.Fatalf("expected mergeBranch/mergeTarget when merge_ask=1, got %+v", full)
+	}
+}
+
+func TestWithQueryObserverIsolatesReader(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	insertRawEvent(t, h, "app", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil, map[string]any{})
+	live := LiveSnapshot{
+		PaneIDs: map[string]struct{}{}, PaneCommands: map[string]string{}, PaneDead: map[string]bool{},
+		CodexTerminals: []core.CodexTerminalObservation{},
+	}
+	run := func(reader *DbReader) error {
+		_, err := GetHubData(testCtx(), reader, live, nil, nil, now.UnixMilli(), true, nil, nil, false, nil, nil, nil)
+		return err
+	}
+	const wantQueries = 21
+
+	var sharedCalls int
+	h.Reader().onQuery = func(string) { sharedCalls++ }
+	var observedCalls int
+	observed := h.Reader().WithQueryObserver(func() { observedCalls++ })
+	if observed == h.Reader() {
+		t.Fatal("WithQueryObserver returned the shared reader")
+	}
+	if err := run(observed); err != nil {
+		t.Fatal(err)
+	}
+	if observedCalls != wantQueries {
+		t.Fatalf("observed queries = %d, want %d", observedCalls, wantQueries)
+	}
+	if sharedCalls != wantQueries {
+		t.Fatalf("existing hook was not chained: %d calls, want %d", sharedCalls, wantQueries)
+	}
+
+	observedCalls, sharedCalls = 0, 0
+	if err := run(h.Reader()); err != nil {
+		t.Fatal(err)
+	}
+	if sharedCalls != wantQueries || observedCalls != 0 {
+		t.Fatalf("shared reader work: shared=%d observed=%d, want %d/0", sharedCalls, observedCalls, wantQueries)
+	}
+
+	h.Reader().onQuery = nil
+	observedCalls = 0
+	observed = h.Reader().WithQueryObserver(func() { observedCalls++ })
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs <- run(observed)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		errs <- run(h.Reader())
+	}()
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if observedCalls != wantQueries {
+		t.Fatalf("observed queries with simultaneous shared work = %d, want %d", observedCalls, wantQueries)
 	}
 }

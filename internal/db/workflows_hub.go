@@ -29,6 +29,18 @@ func queryRows(ctx context.Context, reader *DbReader, query string, args []any, 
 	})
 }
 
+func (r *DbReader) WithQueryObserver(observe func()) *DbReader {
+	c := *r
+	prev := c.onQuery
+	c.onQuery = func(q string) {
+		if prev != nil {
+			prev(q)
+		}
+		observe()
+	}
+	return &c
+}
+
 func queryRowScan(ctx context.Context, reader *DbReader, query string, args []any, dest ...any) error {
 	if reader.onQuery != nil {
 		reader.onQuery(query)

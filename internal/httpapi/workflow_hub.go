@@ -2,9 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
@@ -166,7 +169,30 @@ func (s *Server) handleMissionHubGet(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, data)
 }
 
+func (s *Server) hubClock() time.Time {
+	if s.hubNow != nil {
+		return s.hubNow()
+	}
+	return time.Now()
+}
+
+func (s *Server) logSlowHub(format string, args ...any) {
+	if s.hubLogf != nil {
+		s.hubLogf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
 func (s *Server) computeHubData(ctx context.Context) (db.HubEnvelopeData, error) {
+	started := s.hubClock()
+	var queries atomic.Int64
+	defer func() {
+		elapsed := s.hubClock().Sub(started)
+		if elapsed > time.Second {
+			s.logSlowHub("slow_hub duration_ms=%d queries=%d", elapsed.Milliseconds(), queries.Load())
+		}
+	}()
 	scan, root, err := s.scanProjects(ctx)
 	if err != nil {
 		return db.HubEnvelopeData{}, err
@@ -200,8 +226,9 @@ func (s *Server) computeHubData(ctx context.Context) (db.HubEnvelopeData, error)
 		}
 	}
 	liveSnapshot.Incarnation = incarnation
+	reader := s.opts.DB.Reader().WithQueryObserver(func() { queries.Add(1) })
 	return db.GetHubData(
-		ctx, s.opts.DB.Reader(), liveSnapshot, statusMtimes, live.codex,
+		ctx, reader, liveSnapshot, statusMtimes, live.codex,
 		s.opts.Now().UnixMilli(), live.tmuxOK, s.childLogTail(root), s.hubRelToRepos(scan),
 		live.codexAbsent, s.sessionNames(ctx), terminals,
 		func(session string, eventID int64) bool {

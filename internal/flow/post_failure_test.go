@@ -363,7 +363,7 @@ func captureStreams(e *Env) (*bytes.Buffer, *bytes.Buffer) {
 	return &out, &errb
 }
 
-func assertTransportRefusal(t *testing.T, e *Env, out, errb *bytes.Buffer, err error, wantTarget, wantKind string, forbidden ...string) *Refusal {
+func assertTransportRefusal(t *testing.T, e *Env, out, errb *bytes.Buffer, err error, wantTarget, wantKind string, forbidden ...string) {
 	t.Helper()
 	refusal, ok := asRefusal(err)
 	if !ok {
@@ -391,5 +391,4 @@ func assertTransportRefusal(t *testing.T, e *Env, out, errb *bytes.Buffer, err e
 		assertNoPostFailureSecrets(t, "stderr", errb.String(), secret)
 		assertNoPostFailureSecrets(t, "hint", refusal.Hint, secret)
 	}
-	return refusal
 }
