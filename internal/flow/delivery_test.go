@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
+
+const testPRURL = "https://github.com/owner/repo/pull/5"
 
 func gitCmd(t *testing.T, dir string, args ...string) string {
 	t.Helper()
@@ -200,7 +203,7 @@ func TestMergeRefusesPhaseExceedingHubCapBeforeMutations(t *testing.T) {
 		e.DBPath = makeLedger(t)
 		mock := &ghMock{
 			view: map[string]any{
-				"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+				"number": float64(5), "url": testPRURL, "state": "OPEN",
 				"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
 			},
 		}
@@ -438,7 +441,7 @@ func TestPROpenLedgerReconciliationAndNoOp(t *testing.T) {
 	e.DBPath = makeLedger(t)
 	mock := &ghMock{
 		view: map[string]any{
-			"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+			"number": float64(5), "url": testPRURL, "state": "OPEN",
 			"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
 		},
 		listNumbers: []int{5},
@@ -486,10 +489,10 @@ func TestPROpenLedgerReconcilesStaleSHAWithoutPush(t *testing.T) {
 	oldSHA := strings.Repeat("a", 40)
 	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
 		"repo": "owner/repo", "branch": "feat", "sha": oldSHA, "base": "main",
-		"pr_number": float64(5), "pr_url": "https://github.com/owner/repo/pull/5", "kind": "feature",
+		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
 	})
 	mock := &ghMock{view: map[string]any{
-		"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+		"number": float64(5), "url": testPRURL, "state": "OPEN",
 		"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
 	}}
 	realRun := e.Run
@@ -532,17 +535,17 @@ func TestMergePRWithMissionAndRefusals(t *testing.T) {
 	e.DBPath = makeLedger(t)
 	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
 		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
-		"pr_number": float64(5), "pr_url": "https://github.com/owner/repo/pull/5", "kind": "feature",
+		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
 	})
 	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
 	gitCmd(t, repo, "worktree", "add", worktree, "feat")
 	mock := &ghMock{
 		view: map[string]any{
-			"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+			"number": float64(5), "url": testPRURL, "state": "OPEN",
 			"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
 		},
 		viewAfterMerge: map[string]any{
-			"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "MERGED",
+			"number": float64(5), "url": testPRURL, "state": "MERGED",
 			"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "UNKNOWN",
 			"mergeCommit": map[string]any{"oid": strings.Repeat("9", 40)},
 		},
@@ -590,7 +593,7 @@ func TestMergePRHeadMovedAndNotCompleted(t *testing.T) {
 	e.DBPath = makeLedger(t)
 	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
 		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
-		"pr_number": float64(5), "pr_url": "https://github.com/owner/repo/pull/5", "kind": "feature",
+		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
 	})
 	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
 	gitCmd(t, repo, "worktree", "add", worktree, "feat")
@@ -633,13 +636,13 @@ func TestMergePRChecksCommittingChangeRefusedBeforeMerge(t *testing.T) {
 	e.DBPath = makeLedger(t)
 	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
 		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
-		"pr_number": float64(5), "pr_url": "https://github.com/owner/repo/pull/5", "kind": "feature",
+		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
 	})
 	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
 	gitCmd(t, repo, "worktree", "add", worktree, "feat")
 	mock := &ghMock{
 		view: map[string]any{
-			"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+			"number": float64(5), "url": testPRURL, "state": "OPEN",
 			"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
 		},
 	}
@@ -701,7 +704,7 @@ func TestReleaseChecksSymlinkRefusedBeforeWorktreeAdd(t *testing.T) {
 	gitCmd(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
 		"repo": "owner/repo", "branch": "release/2026-01-01-staging-promotion", "sha": sha, "base": "prod",
-		"pr_number": float64(5), "pr_url": "https://github.com/owner/repo/pull/5", "kind": "release",
+		"pr_number": float64(5), "pr_url": testPRURL, "kind": "release",
 	})
 	mock := &ghMock{view: map[string]any{
 		"number": float64(5), "url": "u", "state": "OPEN", "headRefOid": sha,
@@ -742,9 +745,9 @@ func TestPROpenFailedPostReconciledOnRetry(t *testing.T) {
 	project := "proj"
 	e.DBPath = makeLedger(t)
 	_ = project
-	mock := &ghMock{createURL: "https://github.com/owner/repo/pull/5"}
+	mock := &ghMock{createURL: testPRURL}
 	mock.view = map[string]any{
-		"number": float64(5), "url": "https://github.com/owner/repo/pull/5", "state": "OPEN",
+		"number": float64(5), "url": testPRURL, "state": "OPEN",
 		"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
 	}
 	realRun := e.Run
@@ -836,5 +839,182 @@ func TestReleaseCreatesPromotionPR(t *testing.T) {
 	payload := posted[0]["payload"].(map[string]any)
 	if payload["kind"] != "release" || payload["snapshot_sha"] != snapshot || payload["base"] != "prod" {
 		t.Fatalf("payload = %#v", payload)
+	}
+}
+
+func setupPROpenPostEnv(t *testing.T) (*Env, string) {
+	t.Helper()
+	_, e, sha := setupPRRepo(t, "single-branch-pr")
+	e.DBPath = makeLedger(t)
+	mock := &ghMock{
+		createURL: testPRURL,
+		view: map[string]any{
+			"number": float64(5), "url": testPRURL, "state": "OPEN",
+			"headRefOid": sha, "headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
+		},
+	}
+	realRun := e.Run
+	e.Run = func(argv []string, cwd string) RunResult {
+		if result, ok := mock.run(e, argv, cwd); ok {
+			return result
+		}
+		if len(argv) > 1 && argv[0] == "git" && (argv[1] == "push" || argv[1] == "fetch") {
+			return RunResult{}
+		}
+		return realRun(argv, cwd)
+	}
+	return e, sha
+}
+
+func setupLocalMergePostEnv(t *testing.T) (*Env, string, string) {
+	t.Helper()
+	repo, e, _ := makeRepo(t)
+	sha := addFeatureCommit(t, repo, "feat", "feat.txt", "two\n", "feature")
+	return e, repo, sha
+}
+
+type deliveryPostResponseCase struct {
+	name       string
+	status     int
+	decoded    map[string]any
+	wantCode   string
+	wantHint   string
+	wantStderr string
+	wantRetry  bool
+}
+
+func deliveryPostResponseCases() []deliveryPostResponseCase {
+	return []deliveryPostResponseCase{
+		{name: "409 counts as delivered", status: 409},
+		{
+			name:       "5xx retryable keeps rejection hint",
+			status:     503,
+			decoded:    map[string]any{"ok": false, "error": "upstream down"},
+			wantCode:   "hub-rejected: 503 upstream down",
+			wantHint:   "hint: 503 upstream down",
+			wantStderr: "hub-rejected: 503 upstream down\nhint: 503 upstream down\n",
+			wantRetry:  true,
+		},
+		{
+			name:       "unsuccessful body not retried",
+			status:     200,
+			decoded:    map[string]any{"ok": false, "error": "bad payload"},
+			wantCode:   "hub-rejected: 200 bad payload",
+			wantStderr: "hub-rejected: 200 bad payload\n",
+		},
+	}
+}
+
+func TestPROpenPostTransportFailureHintSanitized(t *testing.T) {
+	for _, tc := range postTransportCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sha := setupPROpenPostEnv(t)
+			out, errb := captureStreams(e)
+			stubPostTransport(t, e, tc)
+			_, err := RunPROpen(e, PROpenArgs{Branch: "feat", SHA: sha, Target: "main", Title: "T", From: "claude"})
+			if err == nil {
+				t.Fatal("PR open accepted a transport failure")
+			}
+			assertTransportRefusal(t, e, out, errb, err, tc.wantTarget, tc.wantKind, tc.secrets...)
+			wantRetry := "PR #5 (" + testPRURL + ") is open on GitHub; re-run the same jaxflow pr open to resume\n"
+			if out.String() != wantRetry {
+				t.Fatalf("stdout = %q, want %q", out.String(), wantRetry)
+			}
+		})
+	}
+}
+
+func TestPROpenPostResponseHandling(t *testing.T) {
+	retryLine := "PR #5 (" + testPRURL + ") is open on GitHub; re-run the same jaxflow pr open to resume\n"
+	for _, tc := range deliveryPostResponseCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sha := setupPROpenPostEnv(t)
+			out, errb := captureStreams(e)
+			stubPostOnce(t, e, tc.status, tc.decoded, nil)
+			result, err := RunPROpen(e, PROpenArgs{Branch: "feat", SHA: sha, Target: "main", Title: "T", From: "claude"})
+			if tc.wantCode == "" {
+				if err != nil || result["url"] != testPRURL {
+					t.Fatalf("result = %v, err = %v", result, err)
+				}
+				if strings.Contains(out.String(), "re-run the same jaxflow pr open") {
+					t.Fatalf("stdout = %q", out.String())
+				}
+			} else {
+				refusal, ok := asRefusal(err)
+				if !ok || refusal.Code != tc.wantCode || refusal.Hint != tc.wantHint {
+					t.Fatalf("refusal = %#v", refusal)
+				}
+				if code := failRefusal(e, err); code != REFUSED {
+					t.Fatalf("code = %d", code)
+				}
+				if tc.wantRetry {
+					if out.String() != retryLine {
+						t.Fatalf("stdout = %q, want %q", out.String(), retryLine)
+					}
+				} else if out.String() != "" {
+					t.Fatalf("stdout = %q", out.String())
+				}
+			}
+			if errb.String() != tc.wantStderr {
+				t.Fatalf("stderr = %q, want %q", errb.String(), tc.wantStderr)
+			}
+		})
+	}
+}
+
+func TestMergeAuditPostTransportFailureHintSanitized(t *testing.T) {
+	retryLine := regexp.MustCompile(`^merge commit [0-9a-f]{40} kept; re-run the same jaxflow merge to resume\n$`)
+	for _, tc := range postTransportCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e, repo, sha := setupLocalMergePostEnv(t)
+			out, errb := captureStreams(e)
+			stubPostTransport(t, e, tc)
+			_, err := RunMerge(e, mergeArgs(repo, "feat", sha, "true"))
+			if err == nil {
+				t.Fatal("merge accepted a transport failure")
+			}
+			assertTransportRefusal(t, e, out, errb, err, tc.wantTarget, tc.wantKind, tc.secrets...)
+			if !retryLine.MatchString(out.String()) {
+				t.Fatalf("stdout = %q", out.String())
+			}
+		})
+	}
+}
+
+func TestMergeAuditPostResponseHandling(t *testing.T) {
+	retryLine := regexp.MustCompile(`^(PR #5 merged as [0-9a-f]{40}; re-run the same jaxflow merge to resume|merge commit [0-9a-f]{40} kept; re-run the same jaxflow merge to resume)\n$`)
+	for _, tc := range deliveryPostResponseCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e, repo, sha := setupLocalMergePostEnv(t)
+			out, errb := captureStreams(e)
+			stubPostOnce(t, e, tc.status, tc.decoded, nil)
+			code, err := RunMerge(e, mergeArgs(repo, "feat", sha, "true"))
+			if tc.wantCode == "" {
+				if err != nil || code != OK {
+					t.Fatalf("merge = %d, %v", code, err)
+				}
+				if !strings.Contains(out.String(), "merged ") || retryLine.MatchString(out.String()) {
+					t.Fatalf("stdout = %q", out.String())
+				}
+			} else {
+				refusal, ok := asRefusal(err)
+				if !ok || refusal.Code != tc.wantCode || refusal.Hint != tc.wantHint {
+					t.Fatalf("refusal = %#v", refusal)
+				}
+				if code := failRefusal(e, err); code != REFUSED {
+					t.Fatalf("code = %d", code)
+				}
+				if tc.wantRetry {
+					if !retryLine.MatchString(out.String()) || !strings.HasPrefix(out.String(), "merge commit ") {
+						t.Fatalf("stdout = %q", out.String())
+					}
+				} else if out.String() != "" {
+					t.Fatalf("stdout = %q", out.String())
+				}
+			}
+			if errb.String() != tc.wantStderr {
+				t.Fatalf("stderr = %q, want %q", errb.String(), tc.wantStderr)
+			}
+		})
 	}
 }

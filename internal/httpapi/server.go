@@ -93,6 +93,8 @@ type Server struct {
 	// settings transaction; nil in production.
 	settingsAfterReadHook func()
 	settingsUpdateErrHook func(error)
+	hubNow                func() time.Time
+	hubLogf               func(string, ...any)
 	inspectionTmux        func(context.Context) (string, error)
 	inspectionProc        executions.ProcReader
 	agyStatus             agyStatusStore

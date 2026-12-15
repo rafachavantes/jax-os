@@ -604,3 +604,156 @@ func TestRunCancelTmuxTargetAndEmptySession(t *testing.T) {
 		t.Fatalf("empty session runs=%#v posted=%#v", runs, posted)
 	}
 }
+
+func seedCancelPostEnv(t *testing.T, withSpool bool) (*Env, string) {
+	t.Helper()
+	e, _, _ := testEnv(t)
+	e.DBPath = makeLedger(t)
+	repo := filepath.Join(e.AllowlistRoot, "repo")
+	runID := "aaaaaaaaaaaa"
+	insertEvent(t, e.DBPath, runID, "p", "builder", "run-started", map[string]any{
+		"target": "b", "repo": repo, "session": "s", "caller": "claude", "phase": "ph",
+	})
+	e.Run = func([]string, string) RunResult { return RunResult{} }
+	if withSpool {
+		runDir := filepath.Join(repo, ".local", "runs", runID)
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		spoolEvent, _ := json.Marshal(map[string]any{
+			"type":    "run-finished",
+			"payload": map[string]any{"contract_status": "ok", "result": "success", "stage": "verify", "diagnostic": "spooled"},
+		})
+		if err := os.WriteFile(filepath.Join(runDir, "finished.json"), spoolEvent, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e, runID
+}
+
+func cancelSpoolPath(e *Env, runID string) string {
+	return filepath.Join(e.AllowlistRoot, "repo", ".local", "runs", runID, "finished.json")
+}
+
+func TestRunCancelPostTransportFailureHintSanitized(t *testing.T) {
+	branches := []struct {
+		name    string
+		spooled bool
+	}{{"spooled", true}, {"direct", false}}
+	for _, branch := range branches {
+		for _, tc := range postTransportCases() {
+			t.Run(branch.name+"/"+tc.name, func(t *testing.T) {
+				e, runID := seedCancelPostEnv(t, branch.spooled)
+				out, errb := captureStreams(e)
+				stubPostTransport(t, e, tc)
+				_, err := RunCancel(e, runID)
+				if err == nil {
+					t.Fatal("cancel accepted a transport failure")
+				}
+				assertTransportRefusal(t, e, out, errb, err, tc.wantTarget, tc.wantKind, tc.secrets...)
+				if out.String() != "" {
+					t.Fatalf("stdout = %q", out.String())
+				}
+				if branch.spooled {
+					if _, statErr := os.Stat(cancelSpoolPath(e, runID)); statErr != nil {
+						t.Fatalf("spool was not retained: %v", statErr)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRunCancelPostResponseHandling(t *testing.T) {
+	t.Run("spooled 409 removes spool", func(t *testing.T) {
+		e, runID := seedCancelPostEnv(t, true)
+		out, errb := captureStreams(e)
+		postCalls := 0
+		e.Post = func(string, any) (int, map[string]any, error) {
+			postCalls++
+			return 409, nil, nil
+		}
+		got, err := RunCancel(e, runID)
+		if err != nil || got != "finalized from spool — success · verify — spooled" {
+			t.Fatalf("cancel = %q, %v", got, err)
+		}
+		if postCalls != 1 {
+			t.Fatalf("post calls = %d", postCalls)
+		}
+		if _, statErr := os.Stat(cancelSpoolPath(e, runID)); !os.IsNotExist(statErr) {
+			t.Fatalf("spool survived 409 delivery: %v", statErr)
+		}
+		if out.String() != "" || errb.String() != "" {
+			t.Fatalf("stdout = %q, stderr = %q", out.String(), errb.String())
+		}
+	})
+	t.Run("direct 409 already finished", func(t *testing.T) {
+		e, runID := seedCancelPostEnv(t, false)
+		out, errb := captureStreams(e)
+		postCalls := 0
+		e.Post = func(string, any) (int, map[string]any, error) {
+			postCalls++
+			return 409, nil, nil
+		}
+		_, err := RunCancel(e, runID)
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "already-finished" || refusal.Hint != "" {
+			t.Fatalf("refusal = %#v", refusal)
+		}
+		if postCalls != 1 {
+			t.Fatalf("post calls = %d", postCalls)
+		}
+		if code := failRefusal(e, err); code != REFUSED {
+			t.Fatalf("code = %d", code)
+		}
+		if out.String() != "" || errb.String() != "already-finished\n" {
+			t.Fatalf("stdout = %q, stderr = %q", out.String(), errb.String())
+		}
+	})
+	responseCases := []struct {
+		name      string
+		spooled   bool
+		status    int
+		decoded   map[string]any
+		wantCode  string
+		keepSpool bool
+	}{
+		{"spooled 5xx keeps spool", true, 503, map[string]any{"ok": false, "error": "down"}, "hub-rejected: 503 down", true},
+		{"direct 5xx rejected", false, 503, map[string]any{"ok": false, "error": "down"}, "hub-rejected: 503 down", false},
+		{"spooled unsuccessful keeps spool", true, 200, map[string]any{"ok": false, "error": "nope"}, "hub-rejected: 200 nope", true},
+		{"direct unsuccessful rejected", false, 200, map[string]any{"ok": false, "error": "nope"}, "hub-rejected: 200 nope", false},
+	}
+	for _, tc := range responseCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, runID := seedCancelPostEnv(t, tc.spooled)
+			out, errb := captureStreams(e)
+			postCalls := 0
+			e.Post = func(string, any) (int, map[string]any, error) {
+				postCalls++
+				return tc.status, tc.decoded, nil
+			}
+			_, err := RunCancel(e, runID)
+			refusal, ok := asRefusal(err)
+			if !ok || refusal.Code != tc.wantCode || refusal.Hint != "" {
+				t.Fatalf("refusal = %#v, want code %q", refusal, tc.wantCode)
+			}
+			if postCalls != 1 {
+				t.Fatalf("post calls = %d, want 1 (no retry)", postCalls)
+			}
+			if code := failRefusal(e, err); code != REFUSED {
+				t.Fatalf("code = %d", code)
+			}
+			if out.String() != "" || errb.String() != tc.wantCode+"\n" {
+				t.Fatalf("stdout = %q, stderr = %q", out.String(), errb.String())
+			}
+			_, statErr := os.Stat(cancelSpoolPath(e, runID))
+			if tc.keepSpool {
+				if statErr != nil {
+					t.Fatalf("spool was not retained: %v", statErr)
+				}
+			} else if !os.IsNotExist(statErr) {
+				t.Fatalf("unexpected spool: %v", statErr)
+			}
+		})
+	}
+}

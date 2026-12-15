@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -577,22 +576,65 @@ func TestDispatchResumeAndWorkerAllowCheckpointedTrackedEdits(t *testing.T) {
 }
 
 func TestDispatchBuildRollsBackOnHubUnreachable(t *testing.T) {
-	h := newDispatchHarness(t)
-	h.e.Post = func(url string, payload any) (int, map[string]any, error) {
-		return 0, nil, errors.New("connection refused")
+	for _, tc := range postTransportCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDispatchHarness(t)
+			h.runIDs = []string{"aaaaaaaaaaaa"}
+			writeClaudeSettings(t, filepath.Join(h.e.UserHome, ".claude"), "jaxflow-hook claude-callback")
+			out, errb := captureStreams(h.e)
+			stubPostTransport(t, h.e, tc)
+			planPath := h.writeFile("plan.md", "# Plan\n", 0o600)
+			_, err := DispatchBuild(h.e, BuildArgs{
+				Plan: planPath, Phase: "p1", Branch: "feat/p1", Whitelist: "internal/", Verify: "true",
+			})
+			if err == nil {
+				t.Fatal("build dispatch accepted a transport failure")
+			}
+			assertTransportRefusal(t, h.e, out, errb, err, tc.wantTarget, tc.wantKind, tc.secrets...)
+			for _, argv := range h.tmuxCalls {
+				if len(argv) > 1 && argv[1] == "new-session" {
+					t.Fatalf("worker was launched after a failed POST: %v", argv)
+				}
+			}
+			if _, statErr := os.Stat(filepath.Join(h.repo, ".local", "runs", "aaaaaaaaaaaa")); !os.IsNotExist(statErr) {
+				t.Fatalf("manifest survived rollback: %v", statErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(h.root, "control-feat-p1")); !os.IsNotExist(statErr) {
+				t.Fatalf("worktree survived rollback: %v", statErr)
+			}
+			if code := h.e.run([]string{"git", "show-ref", "--verify", "--quiet", "refs/heads/feat/p1"}, h.repo).Code; code == 0 {
+				t.Fatal("branch survived rollback")
+			}
+		})
 	}
-	planPath := h.writeFile("plan.md", "# Plan\n", 0o600)
-	_, err := DispatchBuild(h.e, BuildArgs{
-		Plan: planPath, Phase: "p1", Branch: "feat/p1", Whitelist: "internal/", Verify: "true",
-	})
-	if refusal, ok := asRefusal(err); !ok || refusal.Code != "hub-unreachable" {
-		t.Fatalf("err = %v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(h.root, "control-feat-p1")); !os.IsNotExist(statErr) {
-		t.Fatalf("worktree survived rollback: %v", statErr)
-	}
-	if code := h.e.run([]string{"git", "show-ref", "--verify", "--quiet", "refs/heads/feat/p1"}, h.repo).Code; code == 0 {
-		t.Fatal("branch survived rollback")
+}
+
+func TestDispatchReviewRollsBackOnHubUnreachable(t *testing.T) {
+	for _, tc := range postTransportCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDispatchHarness(t)
+			h.runIDs = []string{"bbbbbbbbbbbb"}
+			specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+			writeClaudeSettings(t, filepath.Join(h.e.UserHome, ".claude"), "jaxflow-hook claude-callback")
+			out, errb := captureStreams(h.e)
+			stubPostTransport(t, h.e, tc)
+			_, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+			if err == nil {
+				t.Fatal("review dispatch accepted a transport failure")
+			}
+			assertTransportRefusal(t, h.e, out, errb, err, tc.wantTarget, tc.wantKind, tc.secrets...)
+			for _, argv := range h.tmuxCalls {
+				if len(argv) > 1 && argv[1] == "new-session" {
+					t.Fatalf("reviewer was launched after a failed POST: %v", argv)
+				}
+			}
+			if _, statErr := os.Stat(filepath.Join(h.repo, ".local", "runs", "bbbbbbbbbbbb")); !os.IsNotExist(statErr) {
+				t.Fatalf("manifest survived rollback: %v", statErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(h.repo, ".local", "reports", "bbbbbbbbbbbb.tests.txt")); !os.IsNotExist(statErr) {
+				t.Fatalf("tests marker survived rollback: %v", statErr)
+			}
+		})
 	}
 }
 
