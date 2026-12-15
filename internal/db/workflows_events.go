@@ -164,6 +164,11 @@ func insertWorkflowEventTx(ctx context.Context, tx *Tx, ev core.IngressEvent, we
 			return core.WorkflowEventRow{}, err
 		}
 	}
+	if err := applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{
+		EventID: id, EventType: ev.Type, Project: ev.Project, RunID: ev.RunID, Payload: payload,
+	}); err != nil {
+		return core.WorkflowEventRow{}, err
+	}
 	return core.WorkflowEventRow{
 		ID: id, Ts: ts, RunID: ev.RunID, Project: ev.Project, Role: ev.Role, Type: ev.Type,
 		Source: source, Emitter: ev.Emitter, Payload: payload, Delivery: delivery,
@@ -373,8 +378,16 @@ func ClassifyDeferredWorkflowEvent(ctx context.Context, writer *DbWriter, id int
 			return err
 		}
 		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
 		settled = n == 1
-		return err
+		if !settled {
+			return nil
+		}
+		return applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{
+			EventID: id, EventType: "turn-stopped", EventEdited: true,
+		})
 	})
 	return settled, err
 }
@@ -382,13 +395,30 @@ func ClassifyDeferredWorkflowEvent(ctx context.Context, writer *DbWriter, id int
 // UpsertWorkflowSession keeps exactly one row per (pane, tmux_incarnation).
 func UpsertWorkflowSession(ctx context.Context, writer *DbWriter, sess core.WorkflowSessionInput, now time.Time) error {
 	return writer.WriteTx(ctx, func(tx *Tx) error {
-		_, err := tx.ExecContext(ctx,
+		var oldProject sql.NullString
+		err := tx.QueryRowContext(ctx,
+			"SELECT project FROM workflow_sessions WHERE pane = ? AND tmux_incarnation = ?",
+			sess.Pane, sess.TmuxIncarnation).Scan(&oldProject)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO workflow_sessions (session, pane, tmux_incarnation, project, role, registered_at)
 			 VALUES (?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(pane, tmux_incarnation) DO UPDATE SET
 			   session = excluded.session, project = excluded.project, role = excluded.role, registered_at = excluded.registered_at`,
-			sess.Session, sess.Pane, sess.TmuxIncarnation, sess.Project, sess.Role, FormatTS(now))
-		return err
+			sess.Session, sess.Pane, sess.TmuxIncarnation, sess.Project, sess.Role, FormatTS(now)); err != nil {
+			return err
+		}
+		var old *string
+		if oldProject.Valid {
+			value := oldProject.String
+			old = &value
+		}
+		pane, incarnation := sess.Pane, sess.TmuxIncarnation
+		return applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{
+			RegistrationPane: &pane, RegistrationIncarnation: &incarnation, OldRegistrationProject: old,
+		})
 	})
 }
 

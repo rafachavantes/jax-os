@@ -142,7 +142,7 @@ func TestMigrationFreshToV20(t *testing.T) {
 		"native_usage_rollup_state", "native_usage_session_days",
 		"native_usage_session_facts", "native_usage_sources", "project_prefs",
 		"rule_docs", "workflow_afk", "workflow_answer_claims", "workflow_events",
-		"workflow_sessions",
+		"workflow_run_state", "workflow_session_state", "workflow_sessions",
 	}
 	gotTables := readerStrings(t, h.Reader(), "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
 	sort.Strings(gotTables)

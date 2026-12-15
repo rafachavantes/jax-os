@@ -164,6 +164,9 @@ func ClaimStructuredAnswer(ctx context.Context, writer *DbWriter, req core.Answe
 			row.ID, toolUseID, mutationID, FormatTS(now)); err != nil {
 			return err
 		}
+		if err := applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{SourceEventID: row.ID}); err != nil {
+			return err
+		}
 		tool := toolUseID
 		outcome = ClaimOutcome{OK: true, Claim: AnswerClaim{
 			QuestionEventID: row.ID, ToolUseID: &tool, Kind: "structured", Project: project,
@@ -287,6 +290,9 @@ func ClaimFreeformAnswer(ctx context.Context, writer *DbWriter, req core.AnswerR
 			`INSERT INTO workflow_answer_claims (source_event_id, kind, tool_use_id, mutation_id, status, claimed_at)
 			 VALUES (?, 'freeform', NULL, ?, 'injecting', ?)`,
 			row.ID, mutationID, FormatTS(now)); err != nil {
+			return err
+		}
+		if err := applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{SourceEventID: row.ID}); err != nil {
 			return err
 		}
 		copiedText := text

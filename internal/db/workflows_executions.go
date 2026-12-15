@@ -73,6 +73,38 @@ func contractOf(payload map[string]any) string {
 	return raw
 }
 
+type workflowRunResult struct {
+	Role           string
+	ContractStatus string
+	Outcome        string
+	Known          bool
+}
+
+// deriveWorkflowRunResult is the shared role/contract/outcome rule used by the
+// execution projection and the persisted run-state facts. Warnings and reader
+// filters remain at each reader boundary.
+func deriveWorkflowRunResult(role string, finishPayload map[string]any) workflowRunResult {
+	contract := contractOf(finishPayload)
+	result := workflowRunResult{Role: role, ContractStatus: contract, Outcome: "unknown"}
+	switch {
+	case contract == "cancelled" || contract == "interrupted":
+		result.Outcome = contract
+		result.Known = true
+	case role == "builder":
+		if raw, ok := finishPayload["result"].(string); ok && containsValue(core.Results, raw) {
+			result.Outcome = raw
+			result.Known = true
+		}
+	case role == "reviewer":
+		raw, ok := finishPayload["verdict"].(string)
+		if contract == "ok" && ok && containsValue(core.Verdicts, raw) {
+			result.Outcome = raw
+			result.Known = true
+		}
+	}
+	return result
+}
+
 func finiteTimestamp(ts *string) (int64, bool) {
 	if ts == nil || *ts == "" || len(*ts) > executionTsMax {
 		return 0, false
@@ -155,9 +187,13 @@ func BuildExecutionRow(facts ExecutionFacts) *ExecutionRow {
 	}
 	terminal := finish != nil && (start == nil || finish.ID > start.ID)
 	var contractStatus *string
+	outcome := "open"
+	var resolved workflowRunResult
 	if terminal {
-		status := contractOf(finishPayload)
+		resolved = deriveWorkflowRunResult(*role, finishPayload)
+		status := resolved.ContractStatus
 		contractStatus = &status
+		outcome = resolved.Outcome
 	}
 	warnings := make([]string, 0)
 	if start == nil {
@@ -178,27 +214,12 @@ func BuildExecutionRow(facts ExecutionFacts) *ExecutionRow {
 			warnings = append(warnings, "kind-role-conflict")
 		}
 	}
-	outcome := "open"
-	if terminal {
-		if contractStatus != nil && (*contractStatus == "cancelled" || *contractStatus == "interrupted") {
-			outcome = *contractStatus
-		} else if role != nil && *role == "builder" {
-			if raw, ok := finishPayload["result"].(string); ok && containsValue(core.Results, raw) {
-				outcome = raw
-			} else {
-				outcome = "unknown"
-				warnings = append(warnings, "result-unknown")
-			}
-		} else if role != nil && *role == "reviewer" {
-			raw, ok := finishPayload["verdict"].(string)
-			if contractStatus != nil && *contractStatus == "ok" && ok && containsValue(core.Verdicts, raw) {
-				outcome = raw
-			} else {
-				outcome = "unknown"
-				warnings = append(warnings, "verdict-unknown")
-			}
-		} else {
-			outcome = "unknown"
+	if terminal && !resolved.Known {
+		switch *role {
+		case "builder":
+			warnings = append(warnings, "result-unknown")
+		case "reviewer":
+			warnings = append(warnings, "verdict-unknown")
 		}
 	}
 	if contractStatus != nil && *contractStatus == "missing" {

@@ -43,11 +43,13 @@ func FinishAnswer(ctx context.Context, writer *DbWriter, claim AnswerClaim, ok b
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery)
 			 VALUES (?, NULL, ?, ?, 'question-answered', 'deterministic', 'jaxos', ?, 'local')`,
-			FormatTS(now), claim.Project, claim.Role, string(encoded))
-		return err
+			FormatTS(now), claim.Project, claim.Role, string(encoded)); err != nil {
+			return err
+		}
+		return applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{SourceEventID: claim.QuestionEventID})
 	})
 }
 
@@ -72,6 +74,9 @@ func FailAnswerFinalization(ctx context.Context, writer *DbWriter, claim AnswerC
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE workflow_answer_claims SET status = 'failed' WHERE source_event_id = ? AND status = 'injecting'",
 			claim.QuestionEventID); err != nil {
+			return err
+		}
+		if err := applyWorkflowStateChangeTx(ctx, tx, workflowStateChange{SourceEventID: claim.QuestionEventID}); err != nil {
 			return err
 		}
 		failed = true
