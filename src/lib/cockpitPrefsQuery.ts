@@ -1,7 +1,7 @@
 "use client";
 import { apiFetch } from "@/api/client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { fetchEnvelope } from "./api";
 import {
   applySavedOrder, dropEntry, moveEntry, setEntryWidth, visibleLayout,
@@ -58,14 +58,17 @@ export function useCockpitPrefsMutation() {
   });
 }
 
+export async function applyCockpitSnapshot(client: QueryClient, snapshot: CockpitSnapshot): Promise<void> {
+  const queryKey = ["mission", "cockpit-prefs"];
+  await client.cancelQueries({ queryKey, exact: true });
+  const current = client.getQueryData<{ ok: true; data: CockpitSnapshot } | { ok: false; error: string }>(queryKey);
+  if (current && current.ok && current.data.revision > snapshot.revision) return;
+  client.setQueryData(queryKey, { ok: true, data: snapshot });
+}
+
 export function useCockpitWrites() {
   const client = useQueryClient();
-  const apply = (snapshot: CockpitSnapshot) => {
-    const current = client.getQueryData<{ ok: true; data: CockpitSnapshot } | { ok: false; error: string }>(["mission", "cockpit-prefs"]);
-    if (current && current.ok && current.data.revision > snapshot.revision) return;
-    void client.cancelQueries({ queryKey: ["mission", "cockpit-prefs"], exact: true });
-    client.setQueryData(["mission", "cockpit-prefs"], { ok: true, data: snapshot });
-  };
+  const apply = (snapshot: CockpitSnapshot) => applyCockpitSnapshot(client, snapshot);
   return { apply, saveLayout, resetLayout, savePrScope };
 }
 
