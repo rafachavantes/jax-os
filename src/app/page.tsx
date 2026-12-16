@@ -193,14 +193,15 @@ function HomeCockpit() {
   // disabled inside ProjectsColumn.
   const cockpit = useCockpitSnapshot();
   const cockpitSnapshot = cockpit.data?.data ?? null;
-  const preferencesUnavailable = cockpit.isError && cockpitSnapshot === null;
+  const hasSnapshot = cockpitSnapshot !== null;
+  const preferencesUnavailable = cockpit.isError && !hasSnapshot;
   const prScope = cockpitSnapshot?.prScope ?? "mine";
-  const prs = useMission<Record<string, PrResult>>("prs", 60_000, cockpitSnapshot !== null, `scope=${prScope}`);
+  const prs = useMission<Record<string, PrResult>>("prs", 60_000, hasSnapshot, `scope=${prScope}`);
   const prsEnvelope = useMemo(() => {
     if (preferencesUnavailable) return { ok: false as const, error: "preferences unavailable" };
-    if (cockpitSnapshot === null) return undefined;
+    if (!hasSnapshot) return undefined;
     return missionEnvelope(prs);
-  }, [preferencesUnavailable, cockpitSnapshot, prs.data, prs.isError, prs.error, prs.errorUpdatedAt]);
+  }, [preferencesUnavailable, hasSnapshot, prs.data, prs.isError, prs.error, prs.errorUpdatedAt]);
 
   // enhancement overlay: counts failure hides quietly (spec carve-out) — the kanban page raises
   // the visible warning for the same Linear outage.
@@ -227,7 +228,7 @@ function HomeCockpit() {
   // Restore the saved #main-content offset ONCE, only when the real board is committed: both
   // required sources succeeded and readiness is ready. At most three animation frames wait for
   // the rendered range; a genuinely shorter board clamps once, a later poll never resets.
-  const boardReady = initialized && base.readiness.kind === "ready";
+  const boardReady = initialized && homeBoardReady(base.readiness);
   useEffect(() => {
     if (restoredRef.current || !boardReady) return;
     const element = document.getElementById("main-content");
@@ -267,7 +268,7 @@ function HomeCockpit() {
     { isError: hubIsError, dataUpdatedAt: hubDataUpdatedAt },
     view === "activity" ? { isError: Boolean(activity.isError), dataUpdatedAt: activity.dataUpdatedAt ?? 0 } : undefined,
     { isError: Boolean(counts.isError), dataUpdatedAt: counts.dataUpdatedAt ?? 0 },
-    cockpitSnapshot !== null ? { isError: Boolean(prs.isError), dataUpdatedAt: prs.dataUpdatedAt ?? 0 } : undefined,
+    hasSnapshot ? { isError: Boolean(prs.isError), dataUpdatedAt: prs.dataUpdatedAt ?? 0 } : undefined,
   ].find((q) => q?.isError);
   const lastGood = staleSource && staleSource.dataUpdatedAt > 0 ? staleSource.dataUpdatedAt : undefined;
 

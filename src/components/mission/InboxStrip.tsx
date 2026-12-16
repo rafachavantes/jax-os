@@ -291,7 +291,7 @@ export function InboxStrip({ mission, onExpand, ttydEnabled = true }: Props) {
   // metadata never gates the strip.
   const presentation = stripPresentation(readiness, model);
   const cardsByDir = useMemo(() => new Map(model.cards.map((c) => [c.dir, c])), [model.cards]);
-  const stuckCards = useMemo(() => stuckBoardCards(model), [model.cards]);
+  const stuckCards = useMemo(() => stuckBoardCards(model), [model]);
 
   // Round-1 F6: presentation.title.count (mission.ts:620, Part 1) folds in PR rows; Decision 8 excludes them — computed here from model.inbox instead of editing Part 1's own type.
   const needsYouCount = model.inbox.filter((row) => row.kind !== "pr").length;

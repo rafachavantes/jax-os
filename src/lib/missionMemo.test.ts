@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installTestDom } from "@/spa/testDom";
 import { SETTINGS_QUERY_KEY } from "@/lib/settingsQuery";
+import { useCockpitSnapshot } from "@/lib/cockpitPrefsQuery";
 import { missionQueryKey } from "@/lib/useMission";
 import { MissionBoardProvider, useMissionBoard } from "@/features/mission/MissionBoardProvider";
 
@@ -170,12 +171,14 @@ const SETTINGS_GITHUB_OFF = {
 
 function BoardProbe() {
   const { base, summary, dataStamp, projectsIsError, hubIsError } = useMissionBoard();
+  const cockpit = useCockpitSnapshot();
   return createElement("div", {
     "data-testid": "board-probe",
     "data-ready": base.readiness.kind,
     "data-stamp": String(dataStamp),
     "data-counts": JSON.stringify(summary.counts),
     "data-errors": `${projectsIsError}:${hubIsError}`,
+    "data-cockpit-revision": cockpit.data?.data?.revision,
   });
 }
 
@@ -255,6 +258,22 @@ describe("shared mission board state (real mounted Home + Topbar under one provi
       expect(dom.findByTestId("projects-col")?.getAttribute("data-counts")).toBe(WORKING_COUNTS);
       expect(dom.findByTestId("projects-col")?.getAttribute("data-cards")).toContain('"status":"ok"');
       expect(dom.findByTestId("inbox-strip")?.getAttribute("data-cards")).toContain('"status":"loading"');
+
+      const prQuery = client.getQueryCache().find({ queryKey: missionQueryKey("prs", "scope=mine") });
+      await act(async () => {
+        prQuery?.setState({ data: undefined, status: "error", error: new Error("PRs unavailable"), errorUpdatedAt: t + 1 });
+      });
+      await vi.waitFor(() => {
+        expect(dom.findByTestId("projects-col")?.getAttribute("data-cards")).toContain('"status":"error"');
+      });
+      spyHarness.withMissionOverlaysCalls.length = 0;
+      await act(async () => {
+        client.setQueryData(["mission", "cockpit-prefs"], { ok: true, data: { revision: 2, layout: null, prScope: "mine" } });
+      });
+      await vi.waitFor(() => {
+        expect(dom.findByTestId("board-probe")?.getAttribute("data-cockpit-revision")).toBe("2");
+      });
+      expect(spyHarness.withMissionOverlaysCalls).toHaveLength(0);
 
       // A structurally equal hub success with a newer timestamp is one new base projection.
       spyHarness.buildMissionBaseCalls.length = 0;
