@@ -245,13 +245,11 @@ func TestWorkflowPollForwardSignsAndAcks(t *testing.T) {
 
 func TestWorkflowPollReapIsolatesPerItemErrors(t *testing.T) {
 	ph := newPollHarness(t)
-	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
-		_, err := tx.ExecContext(context.Background(),
-			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery)
-			 VALUES (?, 'aaabbbcccddd', 'proj', 'builder', 'run-started', 'deterministic', 'wrapper', '{"repo":123}', 'local')`,
-			db.FormatTS(ph.now))
-		return err
-	}); err != nil {
+	malformedRun := "aaabbbcccddd"
+	if _, err := db.InsertWorkflowEvent(context.Background(), ph.h.Writer(), core.IngressEvent{
+		RunID: &malformedRun, Project: "proj", Role: "builder", Type: "run-started",
+		Source: "deterministic", Emitter: "wrapper", Payload: map[string]any{"repo": 123},
+	}, false, false, ph.now); err != nil {
 		t.Fatal(err)
 	}
 	goodRun := "aaaaaaaaaaaa"

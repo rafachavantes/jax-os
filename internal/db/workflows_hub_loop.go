@@ -3,7 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"sort"
 	"strings"
 )
 
@@ -17,77 +17,153 @@ func normalizeLoopPhase(s string) string {
 	return out.String()
 }
 
-func loopRunRowsFor(ctx context.Context, reader *DbReader, project string) ([]loopRunRow, error) {
-	rows := make([]loopRunRow, 0)
-	err := queryRows(ctx, reader,
-		`SELECT id, run_id, ts, payload FROM workflow_events
-		 WHERE project = ? AND type = 'run-started' AND role IN ('builder', 'reviewer')
-		 ORDER BY ts, id`, []any{project}, func(qr *sql.Rows) error {
-			for qr.Next() {
+type hubLoopFinish struct {
+	contract string
+	verdict  *string
+}
+
+type hubLoopMerge struct {
+	ts     string
+	branch string
+}
+
+type hubLoopData struct {
+	starts   map[string][]loopRunRow
+	finishes map[string]hubLoopFinish
+	merges   map[string][]hubLoopMerge
+}
+
+func newHubLoopData() *hubLoopData {
+	return &hubLoopData{
+		starts:   make(map[string][]loopRunRow),
+		finishes: make(map[string]hubLoopFinish),
+		merges:   make(map[string][]hubLoopMerge),
+	}
+}
+
+func (s *hubSnapshot) loadHubLoopData(projects []string) (*hubLoopData, error) {
+	data := newHubLoopData()
+	if len(projects) == 0 {
+		return data, nil
+	}
+	projectsJSON, err := hubJSONList(projects)
+	if err != nil {
+		return nil, err
+	}
+	err = s.queryRows(
+		`SELECT project, id, run_id, ts,
+		        CASE WHEN json_valid(payload) AND json_type(payload, '$.kind') = 'text'
+		             THEN json_extract(payload, '$.kind') END,
+		        CASE WHEN json_valid(payload) AND json_type(payload, '$.phase') = 'text'
+		             THEN json_extract(payload, '$.phase') END,
+		        CASE WHEN json_valid(payload) AND json_type(payload, '$.target') = 'text'
+		             THEN json_extract(payload, '$.target') END,
+		        CASE WHEN json_valid(payload) AND json_type(payload, '$.builder_run_id') = 'text'
+		             THEN json_extract(payload, '$.builder_run_id') END
+		 FROM workflow_events
+		 WHERE project IN (SELECT value FROM json_each(?))
+		   AND type = 'run-started' AND run_id IS NOT NULL AND role IN ('builder', 'reviewer')
+		   AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END IN ('spec', 'plan', 'diff', 'build')
+		 ORDER BY project, ts, id`, []any{projectsJSON}, func(rows *sql.Rows) error {
+			for rows.Next() {
+				var project string
 				var id int64
 				var runID, ts string
-				var payload sql.NullString
-				if err := qr.Scan(&id, &runID, &ts, &payload); err != nil {
+				var kind, phase, branch, builderRunID sql.NullString
+				if err := rows.Scan(&project, &id, &runID, &ts, &kind, &phase, &branch, &builderRunID); err != nil {
 					return err
 				}
-				p := map[string]any{}
-				if payload.Valid {
-					p = parseStoredPayload(payload.String)
+				row := loopRunRow{
+					ID: id, RunID: runID, Ts: ts,
+					Kind: kind.String, Phase: phase.String, Branch: branch.String,
 				}
-				kind, _ := p["kind"].(string)
-				phase, _ := p["phase"].(string)
-				branch, _ := p["target"].(string)
-				var builderRunID *string
-				if raw, ok := p["builder_run_id"].(string); ok {
-					builderRunID = &raw
+				if builderRunID.Valid {
+					value := builderRunID.String
+					row.BuilderRunID = &value
 				}
-				rows = append(rows, loopRunRow{
-					ID: id, RunID: runID, Ts: ts, Kind: kind, Phase: phase, Branch: branch, BuilderRunID: builderRunID,
-				})
+				data.starts[project] = append(data.starts[project], row)
 			}
 			return nil
 		})
 	if err != nil {
 		return nil, err
 	}
-	filtered := rows[:0]
-	for _, row := range rows {
-		if row.Kind == "spec" || row.Kind == "plan" || row.Kind == "diff" || row.Kind == "build" {
-			filtered = append(filtered, row)
+	diffRunIDs := make(map[string]struct{})
+	for _, rows := range data.starts {
+		for _, row := range rows {
+			if row.Kind == "diff" {
+				diffRunIDs[row.RunID] = struct{}{}
+			}
 		}
 	}
-	return filtered, nil
-}
-
-func loopRunFinished(ctx context.Context, reader *DbReader, runID string) (string, *string, error) {
-	var payload sql.NullString
-	err := queryRowScan(ctx, reader,
-		"SELECT payload FROM workflow_events WHERE run_id = ? AND type = 'run-finished' LIMIT 1", []any{runID}, &payload)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, nil
+	if len(diffRunIDs) > 0 {
+		diffIDs := make([]string, 0, len(diffRunIDs))
+		for runID := range diffRunIDs {
+			diffIDs = append(diffIDs, runID)
+		}
+		sort.Strings(diffIDs)
+		diffJSON, err := hubJSONList(diffIDs)
+		if err != nil {
+			return nil, err
+		}
+		err = s.queryRows(
+			`SELECT run_id,
+			        CASE WHEN json_valid(payload) AND json_type(payload, '$.contract_status') = 'text'
+			             THEN json_extract(payload, '$.contract_status') END,
+			        CASE WHEN json_valid(payload) AND json_type(payload, '$.verdict') = 'text'
+			             THEN json_extract(payload, '$.verdict') END
+			 FROM workflow_events
+			 WHERE type = 'run-finished' AND run_id IN (SELECT value FROM json_each(?))
+			 ORDER BY id`, []any{diffJSON}, func(rows *sql.Rows) error {
+				for rows.Next() {
+					var runID string
+					var contract, verdict sql.NullString
+					if err := rows.Scan(&runID, &contract, &verdict); err != nil {
+						return err
+					}
+					if _, exists := data.finishes[runID]; exists {
+						continue
+					}
+					finish := hubLoopFinish{contract: contract.String}
+					if verdict.Valid {
+						value := verdict.String
+						finish.verdict = &value
+					}
+					data.finishes[runID] = finish
+				}
+				return nil
+			})
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return "", nil, err
-	}
-	p := map[string]any{}
-	if payload.Valid {
-		p = parseStoredPayload(payload.String)
-	}
-	contract, _ := p["contract_status"].(string)
-	var verdict *string
-	if raw, ok := p["verdict"].(string); ok {
-		verdict = &raw
-	}
-	return contract, verdict, nil
-}
-
-func getLoopSummary(ctx context.Context, reader *DbReader, project string) (*LoopSummary, error) {
-	rows, err := loopRunRowsFor(ctx, reader, project)
+	err = s.queryRows(
+		`SELECT project, ts,
+		        CASE WHEN json_valid(payload) AND json_type(payload, '$.branch') = 'text'
+		             THEN json_extract(payload, '$.branch') END
+		 FROM workflow_events
+		 WHERE project IN (SELECT value FROM json_each(?)) AND type = 'merge-approved'
+		 ORDER BY project, ts, id`, []any{projectsJSON}, func(rows *sql.Rows) error {
+			for rows.Next() {
+				var project, ts string
+				var branch sql.NullString
+				if err := rows.Scan(&project, &ts, &branch); err != nil {
+					return err
+				}
+				data.merges[project] = append(data.merges[project], hubLoopMerge{ts: ts, branch: branch.String})
+			}
+			return nil
+		})
 	if err != nil {
 		return nil, err
 	}
+	return data, nil
+}
+
+func (data *hubLoopData) summaryFor(project string) *LoopSummary {
+	rows := data.starts[project]
 	if len(rows) == 0 {
-		return nil, nil
+		return nil
 	}
 	seed := rows[len(rows)-1]
 	builds := make([]loopRunRow, 0)
@@ -195,41 +271,18 @@ func getLoopSummary(ctx context.Context, reader *DbReader, project string) (*Loo
 	approved := false
 	for _, diff := range diffs {
 		rounds++
-		contract, verdict, err := loopRunFinished(ctx, reader, diff.RunID)
-		if err != nil {
-			return nil, err
+		finish, ok := data.finishes[diff.RunID]
+		if !ok {
+			continue
 		}
-		if contract == "ok" && verdict != nil && (*verdict == "approve" || *verdict == "approve-with-changes") {
+		if finish.contract == "ok" && finish.verdict != nil && (*finish.verdict == "approve" || *finish.verdict == "approve-with-changes") {
 			approved = true
 			break
 		}
 	}
 	var wallDays *float64
 	if len(anchors) > 0 {
-		type mergeRow struct {
-			Ts      string
-			Payload map[string]any
-		}
-		merges := make([]mergeRow, 0)
-		err := queryRows(ctx, reader,
-			`SELECT ts, payload FROM workflow_events WHERE project = ? AND type = 'merge-approved' ORDER BY ts`,
-			[]any{project}, func(qr *sql.Rows) error {
-				for qr.Next() {
-					var row mergeRow
-					var payload sql.NullString
-					if err := qr.Scan(&row.Ts, &payload); err != nil {
-						return err
-					}
-					if payload.Valid {
-						row.Payload = parseStoredPayload(payload.String)
-					}
-					merges = append(merges, row)
-				}
-				return nil
-			})
-		if err != nil {
-			return nil, err
-		}
+		merges := data.merges[project]
 		var mergeTs *string
 		for _, branch := range anchorBranches {
 			var windowStart *string
@@ -255,15 +308,14 @@ func getLoopSummary(ctx context.Context, reader *DbReader, project string) (*Loo
 				}
 			}
 			for _, merge := range merges {
-				branchValue, _ := merge.Payload["branch"].(string)
-				if branchValue != branch || merge.Ts < *windowStart {
+				if merge.branch != branch || merge.ts < *windowStart {
 					continue
 				}
-				if laterBuild != nil && merge.Ts >= laterBuild.Ts {
+				if laterBuild != nil && merge.ts >= laterBuild.Ts {
 					continue
 				}
-				if mergeTs == nil || merge.Ts < *mergeTs {
-					ts := merge.Ts
+				if mergeTs == nil || merge.ts < *mergeTs {
+					ts := merge.ts
 					mergeTs = &ts
 				}
 				break
@@ -298,5 +350,18 @@ func getLoopSummary(ctx context.Context, reader *DbReader, project string) (*Loo
 	return &LoopSummary{
 		SpecCount: len(specs), PlanCount: len(plans), BuildCount: len(anchors), DiffCount: len(diffs),
 		Rounds: rounds, Approved: approved, WallDays: wallDays,
-	}, nil
+	}
+}
+
+func getLoopSummary(ctx context.Context, reader *DbReader, project string) (*LoopSummary, error) {
+	var summary *LoopSummary
+	err := withHubSnapshot(ctx, reader, func(s *hubSnapshot) error {
+		data, err := s.loadHubLoopData([]string{project})
+		if err != nil {
+			return err
+		}
+		summary = data.summaryFor(project)
+		return nil
+	})
+	return summary, err
 }

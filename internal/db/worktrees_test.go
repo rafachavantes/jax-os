@@ -9,11 +9,24 @@ import (
 func insertRunEvent(t *testing.T, h *DbHandle, ts, runID, project, role, emitter, typ, payload string) {
 	t.Helper()
 	err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-		_, err := tx.ExecContext(testCtx(),
+		result, err := tx.ExecContext(testCtx(),
 			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, harness_session, payload, delivery)
 			 VALUES (?, ?, ?, ?, ?, 'deterministic', ?, NULL, ?, 'local')`,
 			ts, runID, project, role, typ, emitter, payload)
-		return err
+		if err != nil {
+			return err
+		}
+		if typ != "run-started" && typ != "run-finished" {
+			return nil
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		run := runID
+		return applyWorkflowStateChangeTx(testCtx(), tx, workflowStateChange{
+			EventID: id, EventType: typ, Project: project, RunID: &run, Payload: parseStoredPayload(payload),
+		})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -34,12 +47,13 @@ func TestQueryWorktreeLedgerRows(t *testing.T) {
 	insertRunEvent(t, h, "2026-12-03T11:00:00.000Z", "run-2", "demo", "builder", "wrapper", "run-started", `{"target":"feat/b"}`)
 	insertRunEvent(t, h, "2026-12-03T11:00:00.000Z", "run-3", "other", "builder", "wrapper", "run-started", `{"target":"feat/c"}`)
 	insertRunEvent(t, h, "2026-12-03T12:00:00.000Z", "run-4", "demo", "reviewer", "wrapper", "run-started", `{"target":"feat/d"}`)
+	insertRunEvent(t, h, "2026-12-03T11:10:00.000Z", "run-2", "demo", "builder", "wrapper", "run-started", `{"target":"feat/b2"}`)
 
 	got, err = QueryWorktreeLedgerRows(testCtx(), h.Reader(), "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("rows = %+v", got)
 	}
 	if got[0].RunID != "run-1" || got[0].StartedPayload == nil || *got[0].StartedPayload != `{"target":"feat/a"}` ||
@@ -48,6 +62,9 @@ func TestQueryWorktreeLedgerRows(t *testing.T) {
 	}
 	if got[1].RunID != "run-2" || got[1].FinishedPayload != nil || got[1].FinishedAt != nil {
 		t.Fatalf("running row = %+v", got[1])
+	}
+	if got[2].RunID != "run-2" || got[2].StartedPayload == nil || *got[2].StartedPayload != `{"target":"feat/b2"}` {
+		t.Fatalf("second attempt row = %+v", got[2])
 	}
 }
 
@@ -66,10 +83,20 @@ func TestQueryBuildRunSessions(t *testing.T) {
 	insertRunEvent(t, h, "2026-12-03T11:00:00.000Z", "run-2", "demo", "reviewer", "wrapper", "run-started", `{}`)
 
 	err = h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-		_, err := tx.ExecContext(testCtx(),
+		result, err := tx.ExecContext(testCtx(),
 			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, harness_session, delivery)
 			 VALUES ('2026-12-03T10:03:00.000Z', 'run-1', 'demo', 'builder', 'run-started', 'deterministic', 'wrapper', 'ses-latest', 'local')`)
-		return err
+		if err != nil {
+			return err
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		run := "run-1"
+		return applyWorkflowStateChangeTx(testCtx(), tx, workflowStateChange{
+			EventID: id, EventType: "run-started", Project: "demo", RunID: &run,
+		})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,9 +149,15 @@ func TestWorktreeQueriesUsePartialExecutionIndex(t *testing.T) {
 		t.Fatalf("worktreeLedgerQuery must not scan workflow_events:\n%s", ledgerPlan)
 	}
 
+	if !strings.Contains(buildRunSessionsQuery, "r.latest_start_id") {
+		t.Fatalf("buildRunSessionsQuery must select the state start ID:\n%s", buildRunSessionsQuery)
+	}
 	sessionsPlan := strings.Join(explainQueryPlan(t, h, buildRunSessionsQuery, "demo"), "\n")
-	if !strings.Contains(sessionsPlan, "USING INDEX workflow_events_executions") {
-		t.Fatalf("buildRunSessionsQuery must use workflow_events_executions:\n%s", sessionsPlan)
+	if !strings.Contains(sessionsPlan, "SEARCH r USING INDEX sqlite_autoindex_workflow_run_state_1 (project=?)") {
+		t.Fatalf("buildRunSessionsQuery must search workflow_run_state by project:\n%s", sessionsPlan)
+	}
+	if !strings.Contains(sessionsPlan, "SEARCH s USING INTEGER PRIMARY KEY (rowid=?)") {
+		t.Fatalf("buildRunSessionsQuery must join the selected event ID by primary key:\n%s", sessionsPlan)
 	}
 	if strings.Contains(sessionsPlan, "SCAN workflow_events") {
 		t.Fatalf("buildRunSessionsQuery must not scan workflow_events:\n%s", sessionsPlan)

@@ -431,16 +431,21 @@ type RunStartedCandidate struct {
 	Payload map[string]any
 }
 
+const unfinishedRunStartedQuery = `SELECT s.run_id,s.project,s.role,s.ts,s.payload
+ FROM workflow_run_state r
+ CROSS JOIN workflow_events s ON s.project=r.project AND s.run_id=r.run_id
+ WHERE r.latest_start_id IS NOT NULL AND r.latest_finish_id IS NULL
+   AND NOT EXISTS (SELECT 1 FROM workflow_run_state f
+                   WHERE f.run_id=r.run_id AND f.latest_finish_id IS NOT NULL)
+   AND s.run_id IS NOT NULL AND s.type IN ('run-started','run-finished')
+   AND s.type='run-started'
+ ORDER BY s.id`
+
 // ListUnfinishedRunStarted returns the reaper's candidate set.
 func ListUnfinishedRunStarted(ctx context.Context, reader *DbReader) ([]RunStartedCandidate, error) {
 	out := make([]RunStartedCandidate, 0)
 	err := reader.query(ctx, func(conn *sql.Conn) error {
-		rows, err := conn.QueryContext(ctx,
-			`SELECT s.run_id, s.project, s.role, s.ts, s.payload FROM workflow_events s
-			 WHERE s.type = 'run-started' AND s.run_id IS NOT NULL AND NOT EXISTS (
-			   SELECT 1 FROM workflow_events f WHERE f.run_id = s.run_id AND f.type = 'run-finished'
-			 )
-			 ORDER BY s.id`)
+		rows, err := conn.QueryContext(ctx, unfinishedRunStartedQuery)
 		if err != nil {
 			return err
 		}

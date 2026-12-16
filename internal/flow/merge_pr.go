@@ -270,7 +270,10 @@ func runMergePR(e *Env, args MergeArgs, repo, project, caller, target, phase str
 	if err != nil {
 		return 0, err
 	}
-	recorded := findRecordedPR(e, project, args.Branch)
+	recorded, err := findRecordedPR(e, project, args.Branch)
+	if err != nil {
+		return 0, err
+	}
 	number := 0
 	found := false
 	if recorded != nil {

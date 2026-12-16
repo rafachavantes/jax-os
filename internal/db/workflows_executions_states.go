@@ -56,24 +56,31 @@ func GetCurrentRunStates(ctx context.Context, reader *DbReader, selectors []Exec
     uniq AS (SELECT DISTINCT project, run_id FROM raw_sel),
     ev AS (
       SELECT e.id, e.project, e.run_id, e.type, e.role, e.emitter, e.ts, ` + executionScalarColumns("e.") + `
-      FROM workflow_events e
+      FROM uniq u
+      JOIN workflow_events e ON e.project = u.project AND e.run_id = u.run_id
       WHERE ` + executionEventBase("e.") + `
-        AND EXISTS (SELECT 1 FROM uniq u WHERE u.project = e.project AND u.run_id = e.run_id)
-    ), ` + executionGrouped + `
-    SELECT uniq.project AS destination, uniq.run_id AS runId, r.latest_id AS latestId,
-      r.start_id AS startId, evs.role AS startRole, evs.ts AS startTs, sr.payload AS startPayload,
-      r.finish_id AS finishId, evf.role AS finishRole, evf.ts AS finishTs, fr.payload AS finishPayload,
-      fsr.ts AS firstStartTs, ffr.ts AS lastFinishTs,
+    ),
+    fc AS (
+      SELECT ev.project, ev.run_id,
+        COUNT(DISTINCT ev.role || '|' || ev.contract || '|' ||
+          COALESCE(ev.result, '') || '|' || COALESCE(ev.verdict, '')) AS conflicts
+      FROM ev
+      JOIN workflow_run_state r ON r.project = ev.project AND r.run_id = ev.run_id
+      WHERE ev.type = 'run-finished' AND ev.role IN ('builder','reviewer')
+        AND (r.latest_start_id IS NULL OR ev.id > r.latest_start_id)
+      GROUP BY ev.project, ev.run_id
+    )
+    SELECT k.project AS destination, k.run_id AS runId,
+      MAX(COALESCE(s.id, 0), COALESCE(f.id, 0)) AS latestId,
+      s.id AS startId, s.role AS startRole, s.ts AS startTs, s.payload AS startPayload,
+      f.id AS finishId, f.role AS finishRole, f.ts AS finishTs, f.payload AS finishPayload,
+      r.first_start_ts AS firstStartTs, r.latest_finish_ts AS lastFinishTs,
       CASE WHEN COALESCE(fc.conflicts, 0) > 1 THEN 1 ELSE 0 END AS finishConflict
-    FROM uniq
-    LEFT JOIN r ON r.project = uniq.project AND r.run_id = uniq.run_id
-    LEFT JOIN ev evs ON evs.id = r.start_id
-    LEFT JOIN ev evf ON evf.id = r.finish_id
-    LEFT JOIN workflow_events sr ON sr.id = r.start_id
-    LEFT JOIN workflow_events fr ON fr.id = r.finish_id
-    LEFT JOIN ev fsr ON fsr.id = r.first_start_id
-    LEFT JOIN ev ffr ON ffr.id = r.last_finish_id
-    LEFT JOIN fc ON fc.project = r.project AND fc.run_id = r.run_id`
+    FROM raw_sel k
+    JOIN workflow_run_state r ON r.project = k.project AND r.run_id = k.run_id
+    LEFT JOIN workflow_events s ON s.id = r.latest_start_id
+    LEFT JOIN workflow_events f ON f.id = r.latest_finish_id
+    LEFT JOIN fc ON fc.project = k.project AND fc.run_id = k.run_id`
 	type stateRow struct {
 		destination    string
 		runID          string

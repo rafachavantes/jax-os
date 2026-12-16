@@ -299,25 +299,30 @@ func ReviewerHeadMatches(e *Env, dbPath, builderRunID, expectedHead, repo string
 	if _, err := os.Stat(dbPath); err != nil {
 		return false
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)")
+	l, err := openRO(dbPath)
 	if err != nil {
 		return false
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = l.Close() }()
 	var raw sql.NullString
-	err = db.QueryRow(
-		"SELECT json_extract(payload, '$.head_sha') FROM workflow_events WHERE run_id = ? AND role = 'builder' AND type = 'run-finished' ORDER BY id DESC LIMIT 1",
+	err = l.db.QueryRow(
+		`SELECT f.payload FROM workflow_run_state r JOIN workflow_events f ON f.id = r.latest_finish_id
+		 WHERE r.run_id = ? AND f.role = 'builder' ORDER BY f.id DESC LIMIT 1`,
 		builderRunID,
 	).Scan(&raw)
-	if err != nil || !raw.Valid || !isHexSHA(raw.String) {
+	if err != nil || !raw.Valid {
 		return false
 	}
-	if raw.String == expectedHead {
+	head := strValue(decodePayload(raw.String), "head_sha")
+	if !isHexSHA(head) {
+		return false
+	}
+	if head == expectedHead {
 		return true
 	}
 	if repo == "" {
 		return false
 	}
-	ancestor := e.run([]string{"git", "merge-base", "--is-ancestor", raw.String, expectedHead}, repo)
+	ancestor := e.run([]string{"git", "merge-base", "--is-ancestor", head, expectedHead}, repo)
 	return ancestor.Code == 0
 }

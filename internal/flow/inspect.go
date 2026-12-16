@@ -9,19 +9,31 @@ import (
 	"time"
 )
 
-func RunStatus(e *Env, runID string) string {
+func RunStatus(e *Env, runID string) (string, error) {
 	l, err := openRO(e.DBPath)
 	if err != nil {
-		return "unknown"
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
+		return "unknown", nil
 	}
 	defer func() { _ = l.Close() }()
 	started, err := l.LoadStarted(runID)
-	if err != nil || started == nil {
-		return "unknown"
+	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
+		return "unknown", nil
+	}
+	if started == nil {
+		return "unknown", nil
 	}
 	finished, err := l.LoadFinished(runID)
 	if err != nil {
-		return "unknown"
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
+		return "unknown", nil
 	}
 	var text string
 	if finished != nil {
@@ -82,7 +94,7 @@ func RunStatus(e *Env, runID string) string {
 	if chain := chainBlock(e, runID); chain != "" {
 		text = chain + "\n" + text
 	}
-	return text
+	return text, nil
 }
 
 func valueOrDash(v any, present bool) any {
@@ -95,6 +107,9 @@ func valueOrDash(v any, present bool) any {
 func RunResultCmd(e *Env, runID string) (string, error) {
 	l, err := openRO(e.DBPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
 		return "", Refuse("unknown-run")
 	}
 	defer func() { _ = l.Close() }()
@@ -251,6 +266,9 @@ func pruneCancelledBuilderCheckpoints(e *Env, started *startedRow, runID string)
 func RunCancel(e *Env, runID string) (string, error) {
 	l, err := openRO(e.DBPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
 		return "", Refuse("unknown-run")
 	}
 	started, err := l.LoadStarted(runID)

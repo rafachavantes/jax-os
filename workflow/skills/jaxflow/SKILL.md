@@ -600,6 +600,12 @@ jaxflow wait <run_id> [--timeout <seconds>]   # blocks until the completion line
                           # conversation or when direct callbacks are unavailable).
 ```
 
+Compatibility: these inspection commands and the other required-read commands (`status`, `result`,
+`wait`, `cancel`, `checkpoint list/diff/restore`, `build --resume`, `review --diff`/`--since`,
+`pr open`, `merge`, `release`) refuse a ledger below schema 21 with `ledger-not-migrated` and a
+ledger newer than this binary with `unsupported-schema-version`, both exit 2 with the code on
+stderr and no other output. Commands that need no ledger stay independent of it.
+
 `result` refuses `run-not-finished` while the run has no terminal row (it is still running:
 use `status` or `wait`) and `unknown-run` when no `run-started` row exists. `wait` refuses
 `run-id-invalid` for a malformed id and `unknown-run` when no `run-started` row exists. It is read-only on the ledger and deletes only its own `.line` file; symlinked

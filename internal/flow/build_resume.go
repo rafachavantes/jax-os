@@ -15,10 +15,18 @@ var resumeOutcomeSet = map[string]bool{"failure": true, "blocked": true}
 func resumeRows(e *Env, dbPath, resumeID string) (map[string]any, map[string]any, error) {
 	l, err := openRO(dbPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return nil, nil, refusal
+		}
 		return nil, nil, Refuse("resume-ineligible")
 	}
 	defer func() { _ = l.Close() }()
 	started, finished, _, err := l.BuilderRunRows(resumeID)
+	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return nil, nil, refusal
+		}
+	}
 	if err != nil || started == nil || finished == nil {
 		return nil, nil, Refuse("resume-ineligible")
 	}
@@ -320,11 +328,19 @@ func dispatchResumeBuild(e *Env, args BuildArgs, repo, project, caller, callerSe
 
 	l, err := openRO(dbPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
 		return "", Refuse("resume-ineligible")
 	}
 	startedNow, finishedNow, _, rowsErr := l.BuilderRunRows(resumeID)
 	latest, latestErr := l.LatestBuilderAttempt(project, repo, branch)
 	_ = l.Close()
+	if rowsErr != nil {
+		if refusal, ok := asRefusal(rowsErr); ok {
+			return "", refusal
+		}
+	}
 	if rowsErr != nil || latestErr != nil || startedNow == nil || finishedNow == nil {
 		return "", Refuse("resume-ineligible")
 	}

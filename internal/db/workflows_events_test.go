@@ -392,17 +392,8 @@ func TestListPendingDeferredAndSessions(t *testing.T) {
 func TestStalenessEvaluationAndDedup(t *testing.T) {
 	h := openMemory(t)
 	setAfkAllForward(t, h)
-	err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-		_, err := tx.ExecContext(testCtx(),
-			`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation)
-			 VALUES (?, ?, 'lead', 'turn-stopped', 'deterministic', 'claude-stop', ?, 'local', '%1', ?)`,
-			FormatTS(baseNow.Add(-3*time.Hour)), testProject,
-			`{"capsule_status":"unknown","capsule_rule":"abandoned"}`, testIncarnation)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	insertStaleEvent(t, h, FormatTS(baseNow.Add(-3*time.Hour)), testProject, "lead", "turn-stopped", "claude-stop",
+		`{"capsule_status":"unknown","capsule_rule":"abandoned"}`, strPtr("%1"), strPtr(testIncarnation), nil)
 	live := map[string]struct{}{"%1": {}}
 	result, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, live, strPtr(testIncarnation), nil, true)
 	if err != nil {
@@ -437,16 +428,9 @@ func TestStalenessEvaluationUsesCommittedWALSnapshot(t *testing.T) {
 	setAfkAllForward(t, h)
 	var oldID int64
 	if err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-		result, err := tx.ExecContext(testCtx(),
-			`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation)
-			 VALUES (?, ?, 'lead', 'turn-stopped', 'deterministic', 'claude-stop', ?, 'local', '%1', ?)`,
-			FormatTS(baseNow.Add(-3*time.Hour)), testProject,
-			`{"capsule_status":"unknown","capsule_rule":"abandoned"}`, testIncarnation)
-		if err != nil {
-			return err
-		}
-		oldID, err = result.LastInsertId()
-		return err
+		oldID = insertStaleEventTx(t, tx, FormatTS(baseNow.Add(-3*time.Hour)), testProject, "lead", "turn-stopped", "claude-stop",
+			`{"capsule_status":"unknown","capsule_rule":"abandoned"}`, strPtr("%1"), strPtr(testIncarnation), nil)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -454,12 +438,8 @@ func TestStalenessEvaluationUsesCommittedWALSnapshot(t *testing.T) {
 	live := map[string]struct{}{"%1": {}}
 	var candidate StalenessCandidate
 	if err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-		if _, err := tx.ExecContext(testCtx(),
-			`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation)
-			 VALUES (?, ?, 'lead', 'turn-started', 'deterministic', 'claude-pretool', '{}', 'local', '%1', ?)`,
-			FormatTS(baseNow.Add(-time.Minute)), testProject, testIncarnation); err != nil {
-			return err
-		}
+		insertStaleEventTx(t, tx, FormatTS(baseNow.Add(-time.Minute)), testProject, "lead", "turn-started", "claude-pretool", `{}`,
+			strPtr("%1"), strPtr(testIncarnation), nil)
 		type evalOutcome struct {
 			result StalenessResult
 			err    error
@@ -495,29 +475,17 @@ func TestStalenessEvaluationUsesCommittedWALSnapshot(t *testing.T) {
 }
 
 func TestStalenessBoundaryCases(t *testing.T) {
-	insert := func(t *testing.T, h *DbHandle, columns string, args ...any) int64 {
+	insert := func(t *testing.T, h *DbHandle, ts, eventType, emitter, payload string) int64 {
 		t.Helper()
-		var id int64
-		if err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-			result, err := tx.ExecContext(testCtx(), "INSERT INTO workflow_events "+columns, args...)
-			if err != nil {
-				return err
-			}
-			id, err = result.LastInsertId()
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return id
+		return insertStaleEvent(t, h, ts, testProject, "lead", eventType, emitter, payload,
+			strPtr("%1"), strPtr(testIncarnation), nil)
 	}
-	const eventColumns = `(ts, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation)
-		VALUES (?, ?, 'lead', ?, 'deterministic', ?, ?, 'local', '%1', ?)`
 
 	t.Run("no stop", func(t *testing.T) {
 		h := openMemory(t)
 		setAfkAllForward(t, h)
-		startID := insert(t, h, eventColumns,
-			FormatTS(baseNow.Add(-3*time.Hour)), testProject, "turn-started", "claude-pretool", "{}", testIncarnation)
+		startID := insert(t, h,
+			FormatTS(baseNow.Add(-3*time.Hour)), "turn-started", "claude-pretool", "{}")
 		result, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, map[string]struct{}{"%1": {}}, strPtr(testIncarnation), nil, true)
 		if err != nil {
 			t.Fatal(err)
@@ -530,11 +498,11 @@ func TestStalenessBoundaryCases(t *testing.T) {
 	t.Run("latest start supersedes stop", func(t *testing.T) {
 		h := openMemory(t)
 		setAfkAllForward(t, h)
-		insert(t, h, eventColumns,
-			FormatTS(baseNow.Add(-3*time.Hour)), testProject, "turn-stopped", "claude-stop",
-			`{"capsule_status":"waiting","capsule_minutes":10}`, testIncarnation)
-		startID := insert(t, h, eventColumns,
-			FormatTS(baseNow.Add(-2*time.Hour-30*time.Minute)), testProject, "turn-started", "claude-pretool", "{}", testIncarnation)
+		insert(t, h,
+			FormatTS(baseNow.Add(-3*time.Hour)), "turn-stopped", "claude-stop",
+			`{"capsule_status":"waiting","capsule_minutes":10}`)
+		startID := insert(t, h,
+			FormatTS(baseNow.Add(-2*time.Hour-30*time.Minute)), "turn-started", "claude-pretool", "{}")
 		result, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, map[string]struct{}{"%1": {}}, strPtr(testIncarnation), nil, true)
 		if err != nil {
 			t.Fatal(err)
@@ -547,9 +515,9 @@ func TestStalenessBoundaryCases(t *testing.T) {
 	t.Run("settled stop skips fallback", func(t *testing.T) {
 		h := openMemory(t)
 		setAfkAllForward(t, h)
-		insert(t, h, eventColumns,
-			FormatTS(baseNow.Add(-3*time.Hour)), testProject, "turn-stopped", "claude-stop",
-			`{"capsule_status":"done"}`, testIncarnation)
+		insert(t, h,
+			FormatTS(baseNow.Add(-3*time.Hour)), "turn-stopped", "claude-stop",
+			`{"capsule_status":"done"}`)
 		result, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, map[string]struct{}{"%1": {}}, strPtr(testIncarnation), nil, true)
 		if err != nil {
 			t.Fatal(err)
@@ -565,22 +533,10 @@ func TestStalenessCodexLaterStartSuppressesPriorStop(t *testing.T) {
 	snap := &core.CodexSnapshot{Ok: true, Threads: []core.CodexThread{{ThreadID: threadID, Status: "idle"}}}
 	h := openMemory(t)
 	setAfkAllForward(t, h)
-	if err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-		if _, err := tx.ExecContext(testCtx(),
-			`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, harness_session)
-			 VALUES (?, ?, 'lead', 'turn-stopped', 'deterministic', 'codex-stop', ?, 'local', ?)`,
-			FormatTS(baseNow.Add(-3*time.Hour)), testProject,
-			`{"capsule_status":"waiting","capsule_minutes":10}`, threadID); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(testCtx(),
-			`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, harness_session)
-			 VALUES (?, ?, 'lead', 'turn-started', 'deterministic', 'codex-userprompt', '{}', 'local', ?)`,
-			FormatTS(baseNow.Add(-time.Hour)), testProject, threadID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	insertStaleEvent(t, h, FormatTS(baseNow.Add(-3*time.Hour)), testProject, "lead", "turn-stopped", "codex-stop",
+		`{"capsule_status":"waiting","capsule_minutes":10}`, nil, nil, &threadID)
+	insertStaleEvent(t, h, FormatTS(baseNow.Add(-time.Hour)), testProject, "lead", "turn-started", "codex-userprompt",
+		`{}`, nil, nil, &threadID)
 	result, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, nil, nil, snap, true)
 	if err != nil {
 		t.Fatal(err)
@@ -593,17 +549,8 @@ func TestStalenessCodexLaterStartSuppressesPriorStop(t *testing.T) {
 func TestStalenessPossiblyStuckWaiting(t *testing.T) {
 	h := openMemory(t)
 	setAfkAllForward(t, h)
-	err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-		_, err := tx.ExecContext(testCtx(),
-			`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation)
-			 VALUES (?, ?, 'lead', 'turn-stopped', 'deterministic', 'claude-stop', ?, 'local', '%1', ?)`,
-			FormatTS(baseNow.Add(-2*time.Hour)), testProject,
-			`{"capsule_status":"waiting","capsule_minutes":10}`, testIncarnation)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	insertStaleEvent(t, h, FormatTS(baseNow.Add(-2*time.Hour)), testProject, "lead", "turn-stopped", "claude-stop",
+		`{"capsule_status":"waiting","capsule_minutes":10}`, strPtr("%1"), strPtr(testIncarnation), nil)
 	result, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, map[string]struct{}{"%1": {}}, strPtr(testIncarnation), nil, true)
 	if err != nil {
 		t.Fatal(err)
@@ -624,17 +571,8 @@ func TestStalenessCodexExcludesPendingAttentionAndRunInFlight(t *testing.T) {
 	}
 	insertOldCodexStop := func(t *testing.T, h *DbHandle) {
 		t.Helper()
-		err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-			_, err := tx.ExecContext(testCtx(),
-				`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, harness_session)
-				 VALUES (?, ?, 'lead', 'turn-stopped', 'deterministic', 'codex-stop', ?, 'local', ?)`,
-				FormatTS(baseNow.Add(-3*time.Hour)), testProject,
-				`{"capsule_status":"unknown","capsule_rule":"abandoned"}`, threadID)
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		insertStaleEvent(t, h, FormatTS(baseNow.Add(-3*time.Hour)), testProject, "lead", "turn-stopped", "codex-stop",
+			`{"capsule_status":"unknown","capsule_rule":"abandoned"}`, nil, nil, &threadID)
 	}
 
 	t.Run("pendingAttention suppresses evaluate and insert revalidation", func(t *testing.T) {
@@ -649,16 +587,8 @@ func TestStalenessCodexExcludesPendingAttentionAndRunInFlight(t *testing.T) {
 		}
 
 		// Record codex-permission attention with no later turn-started.
-		err = h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-			_, err := tx.ExecContext(testCtx(),
-				`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, harness_session)
-				 VALUES (?, ?, 'lead', 'attention-needed', 'deterministic', 'codex-permission', '{"reason":"approval"}', 'local', ?)`,
-				FormatTS(baseNow.Add(-3*time.Hour+time.Second)), testProject, threadID)
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		insertStaleEvent(t, h, FormatTS(baseNow.Add(-3*time.Hour+time.Second)), testProject, "lead", "attention-needed", "codex-permission",
+			`{"reason":"approval"}`, nil, nil, &threadID)
 
 		res, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, nil, nil, snap, true)
 		if err != nil || len(res.Candidates) != 0 {
@@ -682,15 +612,8 @@ func TestStalenessCodexExcludesPendingAttentionAndRunInFlight(t *testing.T) {
 
 		// Insert a caller_session-only run-started row with NULL harness_session
 		// (matching legacy or caller-linked rows where linkage lives only in payload).
-		if err := h.Writer().WriteTx(testCtx(), func(tx *Tx) error {
-			_, execErr := tx.ExecContext(testCtx(),
-				`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery, harness_session)
-				 VALUES (?, 'bbbbbbbbbbbb', 'p1', 'builder', 'run-started', 'deterministic', 'wrapper', ?, 'local', NULL)`,
-				FormatTS(baseNow), `{"caller":"codex","caller_session":"`+threadID+`"}`)
-			return execErr
-		}); err != nil {
-			t.Fatal(err)
-		}
+		insertStaleEvent(t, h, FormatTS(baseNow), "p1", "builder", "run-started", "wrapper",
+			`{"run_id":"bbbbbbbbbbbb","caller":"codex","caller_session":"`+threadID+`"}`, nil, nil, nil)
 
 		res, err := EvaluateStaleness(testCtx(), h.Reader(), baseNow, nil, nil, snap, true)
 		if err != nil || len(res.Candidates) != 0 {

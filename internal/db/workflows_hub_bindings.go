@@ -1,7 +1,6 @@
 package db
 
 import (
-	"context"
 	"sort"
 
 	"github.com/rafachavantes/jax-os/internal/core"
@@ -73,21 +72,11 @@ type seatEntry struct {
 	callers []string
 }
 
-func buildRunBindings(
-	ctx context.Context,
-	reader *DbReader,
+func collectSeatEntries(
 	projects []string,
 	seatsByProject map[string][]HubSessionSeat,
 	panesByProject map[string][]HubPane,
-	tmuxSourceOK bool,
-	codexSource string,
-) *runBindingIndex {
-	index := &runBindingIndex{
-		byOwner:              make(map[string][]runRef),
-		byDestination:        make(map[string][]boundOwner),
-		unknownByDestination: make(map[string]bool),
-		unknownRuns:          make(map[string]struct{}),
-	}
+) []seatEntry {
 	seats := make([]seatEntry, 0)
 	for _, project := range projects {
 		for _, seat := range seatsByProject[project] {
@@ -97,11 +86,73 @@ func buildRunBindings(
 			seats = append(seats, seatEntry{project: project, seat: seat, callers: seatCallers(seat, panesByProject[project])})
 		}
 	}
-	markUnknown := func(dest, runID string) {
-		index.unknownByDestination[dest] = true
-		if runID != "" {
-			index.unknownRuns[runBindingKey(dest, runID)] = struct{}{}
+	return seats
+}
+
+type runBindingIndex struct {
+	byOwner              map[string][]runRef
+	byDestination        map[string][]boundOwner
+	unknownByDestination map[string]bool
+	unknownRuns          map[string]struct{}
+}
+
+func newRunBindingIndex() *runBindingIndex {
+	return &runBindingIndex{
+		byOwner:              make(map[string][]runRef),
+		byDestination:        make(map[string][]boundOwner),
+		unknownByDestination: make(map[string]bool),
+		unknownRuns:          make(map[string]struct{}),
+	}
+}
+
+func (index *runBindingIndex) markUnknown(dest, runID string) {
+	index.unknownByDestination[dest] = true
+	if runID != "" {
+		index.unknownRuns[runBindingKey(dest, runID)] = struct{}{}
+	}
+}
+
+type bindCandidate struct {
+	row     runRow
+	runID   string
+	session *string
+	caller  *string
+}
+
+func buildBaseRunBindings(
+	projects []string,
+	seatsByProject map[string][]HubSessionSeat,
+	panesByProject map[string][]HubPane,
+	sel *hubRunSelection,
+	tmuxSourceOK bool,
+	codexSource string,
+) *runBindingIndex {
+	index := newRunBindingIndex()
+	seats := collectSeatEntries(projects, seatsByProject, panesByProject)
+	type seatCallerKey struct{ session, caller string }
+	seatsBySessionCaller := make(map[seatCallerKey][]seatEntry)
+	for _, seat := range seats {
+		if seat.seat.SessionID == nil {
+			continue
 		}
+		for _, caller := range seat.callers {
+			key := seatCallerKey{session: *seat.seat.SessionID, caller: caller}
+			seatsBySessionCaller[key] = append(seatsBySessionCaller[key], seat)
+		}
+	}
+	completed := append([]hubBindingCandidate{}, sel.completedList...)
+	sort.SliceStable(completed, func(i, j int) bool {
+		if completed[i].Project != completed[j].Project {
+			return completed[i].Project < completed[j].Project
+		}
+		if completed[i].Session != completed[j].Session {
+			return completed[i].Session < completed[j].Session
+		}
+		return completed[i].Caller < completed[j].Caller
+	})
+	completedByProject := make(map[string][]hubBindingCandidate)
+	for _, candidate := range completed {
+		completedByProject[candidate.Project] = append(completedByProject[candidate.Project], candidate)
 	}
 	for _, dest := range projects {
 		local := make(map[string]struct{})
@@ -110,42 +161,24 @@ func buildRunBindings(
 				local[*seat.SessionID] = struct{}{}
 			}
 		}
-		type candidate struct {
-			row     runRow
-			runID   string
-			session *string
-			caller  *string
-		}
-		rows := make([]candidate, 0)
-		active, err := unfinishedRunStartedRows(ctx, reader, dest, nil)
-		if err != nil {
-			continue
-		}
-		for _, row := range active {
+		rows := make([]bindCandidate, 0)
+		for _, row := range sel.activeByProject[dest] {
 			runID := ""
 			if row.RunID != nil {
 				runID = *row.RunID
 			}
-			session := row.HarnessSession
-			rows = append(rows, candidate{row: row, runID: runID, session: session, caller: callerOfRow(row)})
+			rows = append(rows, bindCandidate{
+				row: row, runID: runID, session: row.HarnessSession, caller: callerOfRow(row),
+			})
 		}
-		for _, owner := range seats {
-			if owner.project == dest || owner.seat.SessionID == nil {
+		for _, candidate := range completedByProject[dest] {
+			if candidate.StartRow == nil {
 				continue
 			}
-			for _, caller := range owner.callers {
-				result, err := sessionResultCandidate(ctx, reader, dest, *owner.seat.SessionID, []string{caller})
-				if err != nil || result == nil || result.RunID == nil {
-					continue
-				}
-				start, err := latestStartRowFor(ctx, reader, dest, *result.RunID)
-				if err != nil || start == nil || start.HarnessSession == nil || *start.HarnessSession != *owner.seat.SessionID {
-					continue
-				}
-				rows = append(rows, candidate{
-					row: *start, runID: *result.RunID, session: start.HarnessSession, caller: callerOfRow(*start),
-				})
-			}
+			rows = append(rows, bindCandidate{
+				row: *candidate.StartRow, runID: candidate.RunID,
+				session: candidate.StartRow.HarnessSession, caller: callerOfRow(*candidate.StartRow),
+			})
 		}
 		for _, entry := range rows {
 			if entry.caller == nil || entry.session == nil {
@@ -155,26 +188,21 @@ func buildRunBindings(
 				continue
 			}
 			if !callerEvidenceComplete(*entry.caller, tmuxSourceOK, codexSource) {
-				markUnknown(dest, entry.runID)
+				index.markUnknown(dest, entry.runID)
 				continue
 			}
 			matches := make([]seatEntry, 0)
-			for _, candidateSeat := range seats {
+			for _, candidateSeat := range seatsBySessionCaller[seatCallerKey{session: *entry.session, caller: *entry.caller}] {
 				if candidateSeat.project == dest {
 					continue
 				}
-				if candidateSeat.seat.SessionID == nil || *candidateSeat.seat.SessionID != *entry.session {
-					continue
-				}
-				if containsCaller(candidateSeat.callers, *entry.caller) {
-					matches = append(matches, candidateSeat)
-				}
+				matches = append(matches, candidateSeat)
 			}
 			if len(matches) == 0 {
 				continue
 			}
 			if len(matches) > 1 {
-				markUnknown(dest, entry.runID)
+				index.markUnknown(dest, entry.runID)
 				continue
 			}
 			owner := matches[0]
@@ -199,64 +227,38 @@ func buildRunBindings(
 				index.byOwner[*owner.seat.SessionID] = append(index.byOwner[*owner.seat.SessionID], runRef{project: dest, runID: entry.runID})
 			}
 		}
-		if !tmuxSourceOK || codexSource == "failed" || codexSource == "truncated" {
-			owners := index.byDestination[dest]
-			openSessions := make([]string, 0, len(local))
-			for session := range local {
-				openSessions = append(openSessions, session)
-			}
-			sort.Strings(openSessions)
-			unowned, err := unownedLastRunFor(ctx, reader, dest, nil, openSessions, owners)
-			if err != nil {
-				continue
-			}
-			unlinkedLast, err := lastRunFor(ctx, reader, dest, nil, &runScope{kind: "unlinked", openSessions: openSessions, boundOwners: owners})
-			if err != nil {
-				continue
-			}
-			for _, result := range []*HubLastRun{unowned, unlinkedLast} {
-				if result == nil {
-					continue
-				}
-				unknown, err := resultOwnershipUnknown(ctx, reader, dest, result.RunID, local, owners, seats, tmuxSourceOK, codexSource)
-				if err == nil && unknown {
-					markUnknown(dest, result.RunID)
-				}
-			}
-		}
 	}
 	return index
 }
 
 func resultOwnershipUnknown(
-	ctx context.Context,
-	reader *DbReader,
-	dest, runID string,
+	candidate *hubLastRunCandidate,
+	dest string,
 	local map[string]struct{},
 	owners []boundOwner,
 	seats []seatEntry,
 	tmuxSourceOK bool,
 	codexSource string,
-) (bool, error) {
-	start, err := latestStartRowFor(ctx, reader, dest, runID)
-	if err != nil || start == nil {
-		return false, err
+) bool {
+	if candidate == nil || candidate.StartRow == nil {
+		return false
 	}
+	start := candidate.StartRow
 	caller := callerOfRow(*start)
 	if caller == nil || start.HarnessSession == nil {
-		return false, nil
+		return false
 	}
 	session := *start.HarnessSession
 	if _, isLocal := local[session]; isLocal {
-		return false, nil
+		return false
 	}
 	for _, owner := range owners {
 		if owner.session == session && containsCaller(owner.callers, *caller) {
-			return false, nil
+			return false
 		}
 	}
 	if !callerEvidenceComplete(*caller, tmuxSourceOK, codexSource) {
-		return true, nil
+		return true
 	}
 	count := 0
 	for _, seat := range seats {
@@ -267,5 +269,40 @@ func resultOwnershipUnknown(
 			count++
 		}
 	}
-	return count > 1, nil
+	return count > 1
+}
+
+func finalizeRunBindingUnknowns(
+	index *runBindingIndex,
+	projects []string,
+	seatsByProject map[string][]HubSessionSeat,
+	sel *hubRunSelection,
+	panesByProject map[string][]HubPane,
+	tmuxSourceOK bool,
+	codexSource string,
+) {
+	if tmuxSourceOK && codexSource != "failed" && codexSource != "truncated" {
+		return
+	}
+	seats := collectSeatEntries(projects, seatsByProject, panesByProject)
+	for _, dest := range projects {
+		owners := index.byDestination[dest]
+		local := make(map[string]struct{})
+		for _, seat := range seatsByProject[dest] {
+			if seat.SessionID != nil {
+				local[*seat.SessionID] = struct{}{}
+			}
+		}
+		openSessions := localSessions(seatsByProject[dest])
+		unowned := sel.unownedLastRunCandidate(dest, openSessions, owners)
+		unlinked := sel.unlinkedLastRun[dest]
+		for _, candidate := range []*hubLastRunCandidate{unowned, unlinked} {
+			if candidate == nil {
+				continue
+			}
+			if resultOwnershipUnknown(candidate, dest, local, owners, seats, tmuxSourceOK, codexSource) {
+				index.markUnknown(dest, candidate.RunID)
+			}
+		}
+	}
 }

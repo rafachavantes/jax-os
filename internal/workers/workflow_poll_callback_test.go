@@ -2,7 +2,6 @@ package workers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/host"
 	"github.com/rafachavantes/jax-os/internal/workflow"
@@ -169,22 +169,16 @@ func TestWorkflowPollReapNoCallbackSuppressesAgyDirectAndFile(t *testing.T) {
 	ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{"no_callback":true}`)
 	// The ingress schema rejects unknown run-started keys, so seed the legacy
 	// no_callback payload directly (the reaper still honors candidate payloads).
-	legacyPayload, err := json.Marshal(map[string]any{
+	legacyPayload := map[string]any{
 		"phase": "p1", "runtime": "codex", "kind": "spec", "target": "x",
 		"caller": "agy", "caller_session": testCallbackSession,
 		"model": "m", "effort": "high", "session": "sess-" + runID, "repo": ph.repo,
 		"no_callback": true,
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	if err := ph.h.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
-		_, err := tx.ExecContext(context.Background(),
-			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery)
-			 VALUES (?, ?, 'proj', 'builder', 'run-started', 'deterministic', 'wrapper', ?, 'local')`,
-			ph.now.UTC().Format(time.RFC3339Nano), runID, string(legacyPayload))
-		return err
-	}); err != nil {
+	if _, err := db.InsertWorkflowEvent(context.Background(), ph.h.Writer(), core.IngressEvent{
+		RunID: &runID, Project: "proj", Role: "builder", Type: "run-started",
+		Source: "deterministic", Emitter: "wrapper", Payload: legacyPayload,
+	}, false, false, ph.now); err != nil {
 		t.Fatal(err)
 	}
 	ph.now = ph.now.Add(time.Minute)

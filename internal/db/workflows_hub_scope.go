@@ -1,69 +1,142 @@
 package db
 
 import (
-	"context"
 	"database/sql"
-	"errors"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 )
 
-func currentProjectOfPaneKey(ctx context.Context, reader *DbReader, key string) (*string, error) {
-	var sessionProject, registeredAt string
-	sessionErr := queryRowScan(ctx, reader,
-		"SELECT project, registered_at FROM workflow_sessions WHERE pane_key = ?", []any{key}, &sessionProject, &registeredAt)
-	var eventProject, eventTs string
-	eventErr := queryRowScan(ctx, reader,
-		`SELECT project, ts FROM workflow_events WHERE pane_key = ? AND `+paneAgentFilter+` ORDER BY id DESC LIMIT 1`,
-		[]any{key}, &eventProject, &eventTs)
-	if sessionErr != nil && !errors.Is(sessionErr, sql.ErrNoRows) {
-		return nil, sessionErr
-	}
-	if eventErr != nil && !errors.Is(eventErr, sql.ErrNoRows) {
-		return nil, eventErr
-	}
-	if sessionErr == nil && eventErr == nil {
-		if eventTs > registeredAt {
-			return &eventProject, nil
-		}
-		return &sessionProject, nil
-	}
-	if sessionErr == nil {
-		return &sessionProject, nil
-	}
-	if eventErr == nil {
-		return &eventProject, nil
-	}
-	return nil, nil
+type latestPaneEvent struct {
+	Project string
+	Ts      string
+	Harness sql.NullString
 }
 
-func currentProjectByPaneKey(ctx context.Context, reader *DbReader, live LiveSnapshot) (map[string]string, error) {
-	result := make(map[string]string)
+type hubPaneRegistration struct {
+	Session      string
+	Pane         string
+	Incarnation  string
+	Project      string
+	Role         string
+	RegisteredAt string
+}
+
+func (r hubPaneRegistration) key() string { return core.PaneKey(r.Pane, r.Incarnation) }
+
+func livePaneKeys(live LiveSnapshot) []string {
 	if live.Incarnation == nil || len(live.PaneIDs) == 0 {
-		return result, nil
+		return nil
 	}
 	panes := make([]string, 0, len(live.PaneIDs))
 	for pane := range live.PaneIDs {
 		panes = append(panes, pane)
 	}
 	sort.Strings(panes)
+	keys := make([]string, 0, len(panes))
 	for _, pane := range panes {
-		key := core.PaneKey(pane, *live.Incarnation)
-		project, err := currentProjectOfPaneKey(ctx, reader, key)
-		if err != nil {
-			return nil, err
-		}
-		if project != nil {
-			result[key] = *project
-		}
+		keys = append(keys, core.PaneKey(pane, *live.Incarnation))
+	}
+	return keys
+}
+
+func (s *hubSnapshot) latestPaneEventsForKeys(keys []string) (map[string]latestPaneEvent, error) {
+	result := make(map[string]latestPaneEvent)
+	if len(keys) == 0 {
+		return result, nil
+	}
+	list, err := hubJSONList(keys)
+	if err != nil {
+		return nil, err
+	}
+	err = s.queryRows(
+		`SELECT pane_key, project, ts, harness_session FROM workflow_events
+		 WHERE pane_key IN (SELECT value FROM json_each(?)) AND `+paneAgentFilter+`
+		 ORDER BY id DESC`, []any{list}, func(rows *sql.Rows) error {
+			for rows.Next() {
+				var key, project, ts string
+				var harness sql.NullString
+				if err := rows.Scan(&key, &project, &ts, &harness); err != nil {
+					return err
+				}
+				if _, seen := result[key]; !seen {
+					result[key] = latestPaneEvent{Project: project, Ts: ts, Harness: harness}
+				}
+			}
+			return nil
+		})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
 
-func hubMembership(ctx context.Context, reader *DbReader, byKey map[string]string, nowMs int64) ([]string, bool, error) {
+func (s *hubSnapshot) registrationsForKeys(keys []string) (map[string]hubPaneRegistration, error) {
+	result := make(map[string]hubPaneRegistration)
+	if len(keys) == 0 {
+		return result, nil
+	}
+	list, err := hubJSONList(keys)
+	if err != nil {
+		return nil, err
+	}
+	err = s.queryRows(
+		`SELECT session, pane, tmux_incarnation, project, role, registered_at FROM workflow_sessions
+		 WHERE pane_key IN (SELECT value FROM json_each(?))`, []any{list}, func(rows *sql.Rows) error {
+			for rows.Next() {
+				var row hubPaneRegistration
+				if err := rows.Scan(&row.Session, &row.Pane, &row.Incarnation, &row.Project, &row.Role, &row.RegisteredAt); err != nil {
+					return err
+				}
+				result[row.key()] = row
+			}
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func resolveCurrentProjects(keys []string, events map[string]latestPaneEvent, registrations map[string]hubPaneRegistration) map[string]string {
+	result := make(map[string]string)
+	for _, key := range keys {
+		event, hasEvent := events[key]
+		registration, hasRegistration := registrations[key]
+		switch {
+		case hasEvent && hasRegistration:
+			if event.Ts > registration.RegisteredAt {
+				result[key] = event.Project
+			} else {
+				result[key] = registration.Project
+			}
+		case hasRegistration:
+			result[key] = registration.Project
+		case hasEvent:
+			result[key] = event.Project
+		}
+	}
+	return result
+}
+
+func (s *hubSnapshot) currentProjectByPaneKey(live LiveSnapshot) (map[string]string, error) {
+	keys := livePaneKeys(live)
+	if len(keys) == 0 {
+		return map[string]string{}, nil
+	}
+	events, err := s.latestPaneEventsForKeys(keys)
+	if err != nil {
+		return nil, err
+	}
+	registrations, err := s.registrationsForKeys(keys)
+	if err != nil {
+		return nil, err
+	}
+	return resolveCurrentProjects(keys, events, registrations), nil
+}
+
+func (s *hubSnapshot) hubMembership(byKey map[string]string, nowMs int64) ([]string, bool, error) {
 	keys := make([]string, 0, len(byKey))
 	for key := range byKey {
 		keys = append(keys, key)
@@ -82,9 +155,10 @@ func hubMembership(ctx context.Context, reader *DbReader, byKey map[string]strin
 	windowStart := core.FormatTS(time.UnixMilli(nowMs - HubWindowMs))
 	type historicalRow struct{ project, newest string }
 	historicalAll := make([]historicalRow, 0)
-	err := queryRows(ctx, reader,
-		`SELECT project, MAX(ts) AS newest FROM workflow_events
-		 WHERE emitter != 'jaxos' AND ts > ? GROUP BY project ORDER BY newest DESC`,
+	err := s.queryRows(
+		`SELECT project, MAX(ts) AS newest FROM workflow_events INDEXED BY workflow_events_ts
+		 WHERE ts > ? AND emitter != 'jaxos'
+		 GROUP BY project ORDER BY newest DESC`,
 		[]any{windowStart}, func(rows *sql.Rows) error {
 			for rows.Next() {
 				var row historicalRow
@@ -113,8 +187,6 @@ func hubMembership(ctx context.Context, reader *DbReader, byKey map[string]strin
 	return projects, truncated, nil
 }
 
-// --- scoped event queries ----------------------------------------------------
-
 type runScope struct {
 	kind         string
 	session      string
@@ -126,229 +198,3 @@ type boundOwner struct {
 	session string
 	callers []string
 }
-
-func runScopeClause(scope *runScope, sessionExpr string) (string, []any) {
-	if scope == nil {
-		return "", nil
-	}
-	if scope.kind == "session" {
-		return " AND " + sessionExpr + " = ?", []any{scope.session}
-	}
-	if len(scope.openSessions) == 0 {
-		return "", nil
-	}
-	marks := make([]string, len(scope.openSessions))
-	params := make([]any, len(scope.openSessions))
-	for i, session := range scope.openSessions {
-		marks[i] = "?"
-		params[i] = session
-	}
-	return " AND (" + sessionExpr + " IS NULL OR " + sessionExpr + " NOT IN (" + strings.Join(marks, ", ") + "))", params
-}
-
-func boundRunPredicate(sessionExpr, payloadExpr string, owners []boundOwner) (string, []any) {
-	if len(owners) == 0 {
-		return "", nil
-	}
-	parts := make([]string, 0, len(owners))
-	params := make([]any, 0)
-	for _, owner := range owners {
-		marks := make([]string, len(owner.callers))
-		for i := range owner.callers {
-			marks[i] = "?"
-		}
-		parts = append(parts, "(COALESCE("+sessionExpr+", '') = ? AND COALESCE(json_extract("+payloadExpr+", '$.caller'), '') IN ("+strings.Join(marks, ", ")+"))")
-		params = append(params, owner.session)
-		for _, caller := range owner.callers {
-			params = append(params, caller)
-		}
-	}
-	return "(" + strings.Join(parts, " OR ") + ")", params
-}
-
-func notBoundClause(sessionExpr, payloadExpr string, owners []boundOwner) (string, []any) {
-	query, params := boundRunPredicate(sessionExpr, payloadExpr, owners)
-	if query == "" {
-		return "", nil
-	}
-	return " AND NOT " + query, params
-}
-
-func ownedRunIDsSQL(project string, scope *runScope) (string, []any) {
-	clause, clauseParams := runScopeClause(scope, "harness_session")
-	boundSQL := ""
-	var boundParams []any
-	if scope.kind == "unlinked" {
-		boundSQL, boundParams = notBoundClause("harness_session", "payload", scope.boundOwners)
-	}
-	query := `SELECT run_id FROM (SELECT run_id, harness_session, payload, MAX(id) FROM workflow_events
-		WHERE project = ? AND type = 'run-started' AND emitter != 'jaxos' AND run_id IS NOT NULL
-		GROUP BY run_id) WHERE 1=1` + clause + boundSQL
-	params := []any{project}
-	params = append(params, clauseParams...)
-	params = append(params, boundParams...)
-	return query, params
-}
-
-func scopedEventClause(project string, scope *runScope, alias string) (string, []any) {
-	if scope == nil {
-		return "", nil
-	}
-	runsSQL, runsParams := ownedRunIDsSQL(project, scope)
-	if scope.kind == "unlinked" {
-		return " AND " + alias + "run_id IS NOT NULL AND " + alias + "run_id IN (" + runsSQL + ")", runsParams
-	}
-	sessionEvents := "SELECT id FROM workflow_events WHERE project = ? AND harness_session = ?"
-	return " AND ((" + alias + "harness_session = ? AND " + alias + "run_id IS NULL)" +
-			" OR (" + alias + "run_id IS NOT NULL AND " + alias + "run_id IN (" + runsSQL + "))" +
-			" OR (" + alias + "emitter = 'jaxos' AND " + alias + "harness_session IS NULL AND (" +
-			"json_extract(" + alias + "payload, '$.question_event_id') IN (" + sessionEvents + ")" +
-			" OR json_extract(" + alias + "payload, '$.reference_event_id') IN (" + sessionEvents + "))))",
-		append([]any{scope.session}, append(runsParams, project, scope.session, project, scope.session)...)
-}
-
-func getProjectTimeline(ctx context.Context, reader *DbReader, project string, scope *runScope) ([]HubTimelineEvent, error) {
-	ownSQL, ownParams := scopedEventClause(project, scope, "e.")
-	params := append([]any{project}, ownParams...)
-	events := make([]HubTimelineEvent, 0)
-	err := queryRows(ctx, reader,
-		`SELECT e.id, e.ts, e.type, e.pane, e.role, e.emitter, e.payload
-		 FROM workflow_events e WHERE e.project = ? AND e.type NOT IN (`+hookTelemetrySQL+`) AND e.type <> '`+launchRecordType+`'`+ownSQL+`
-		 ORDER BY e.id DESC LIMIT ?`,
-		append(params, timelineLimit), func(rows *sql.Rows) error {
-			for rows.Next() {
-				var event HubTimelineEvent
-				var pane, role, payload sql.NullString
-				if err := rows.Scan(&event.ID, &event.Ts, &event.Type, &pane, &role, &event.Emitter, &payload); err != nil {
-					return err
-				}
-				if pane.Valid {
-					v := pane.String
-					event.Pane = &v
-				}
-				if role.Valid {
-					v := role.String
-					event.Role = &v
-				}
-				if payload.Valid {
-					event.Payload = core.ProjectPayload(event.Type, parseStoredPayload(payload.String))
-				}
-				events = append(events, event)
-			}
-			return nil
-		})
-	return events, err
-}
-
-// heartbeatFromRows folds indexed rows into 60 one-minute buckets.
-func heartbeatFromRows(rows map[string]int, nowMs int64) []int {
-	out := make([]int, 0, heartbeatBuckets)
-	for i := heartbeatBuckets - 1; i >= 0; i-- {
-		minute := core.FormatTS(time.UnixMilli(nowMs - int64(i)*60_000))[:16]
-		out = append(out, rows[minute])
-	}
-	return out
-}
-
-func heartbeatFor(ctx context.Context, reader *DbReader, project string, nowMs int64, scope *runScope) ([]int, error) {
-	oldestMinute := core.FormatTS(time.UnixMilli(nowMs - 59*60_000))[:16]
-	windowStart := oldestMinute + ":00.000Z"
-	ownSQL, ownParams := scopedEventClause(project, scope, "e.")
-	params := append([]any{project, windowStart}, ownParams...)
-	buckets := make(map[string]int)
-	err := queryRows(ctx, reader,
-		`SELECT strftime('%Y-%m-%dT%H:%M', e.ts) AS minute, COUNT(*) AS n
-		 FROM workflow_events e WHERE e.project = ? AND e.ts >= ? AND e.emitter != 'jaxos'`+ownSQL+`
-		 GROUP BY minute`, params, func(rows *sql.Rows) error {
-			for rows.Next() {
-				var minute string
-				var count int
-				if err := rows.Scan(&minute, &count); err != nil {
-					return err
-				}
-				buckets[minute] = count
-			}
-			return nil
-		})
-	if err != nil {
-		return nil, err
-	}
-	return heartbeatFromRows(buckets, nowMs), nil
-}
-
-func lastActionFor(ctx context.Context, reader *DbReader, project string, nowMs int64, scope *runScope) (*LastAction, error) {
-	cutoff := core.FormatTS(time.UnixMilli(nowMs - LastActionWindow))
-	ownSQL, ownParams := scopedEventClause(project, scope, "e.")
-	params := append([]any{project, cutoff}, ownParams...)
-	var ts string
-	var tool sql.NullString
-	err := queryRowScan(ctx, reader,
-		`SELECT e.ts, json_extract(e.payload, '$.tool') FROM workflow_events e
-		 WHERE e.project = ? AND e.type = 'tool-used' AND e.ts >= ?`+ownSQL+`
-		 ORDER BY e.ts DESC, e.id DESC LIMIT 1`, params, &ts, &tool)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !tool.Valid || tool.String == "" {
-		return nil, nil
-	}
-	return &LastAction{Tool: tool.String, Ts: ts}, nil
-}
-
-func openSubagentCountFor(ctx context.Context, reader *DbReader, project string, scopeSQL string, scopeParams []any, nowMs int64) (int, error) {
-	query := `SELECT s.ts, json_extract(s.payload, '$.agent_id') AS agentId FROM workflow_events s
-		WHERE s.project = ? AND ` + scopeSQL + ` AND s.type = 'subagent-started'
-		AND json_extract(s.payload, '$.agent_id') IS NOT NULL
-		AND NOT EXISTS (
-			SELECT 1 FROM workflow_events e WHERE e.project = ? AND ` + scopeSQL + `
-			AND e.type = 'subagent-stopped'
-			AND json_extract(e.payload, '$.agent_id') = json_extract(s.payload, '$.agent_id')
-			AND e.id > s.id)`
-	args := []any{project}
-	args = append(args, scopeParams...)
-	args = append(args, project)
-	args = append(args, scopeParams...)
-	count := 0
-	err := queryRows(ctx, reader, query, args, func(rows *sql.Rows) error {
-		for rows.Next() {
-			var ts string
-			var agentID sql.NullString
-			if err := rows.Scan(&ts, &agentID); err != nil {
-				return err
-			}
-			if !agentID.Valid || agentID.String == "" {
-				continue
-			}
-			parsed, ok := ParseWorkflowTs(ts)
-			if ok && nowMs-parsed > SubagentOrphanMs {
-				continue
-			}
-			count++
-		}
-		return nil
-	})
-	return count, err
-}
-
-func countFreshEvents(ctx context.Context, reader *DbReader, project, statusMtime string) (int, error) {
-	var count int
-	err := queryRowScan(ctx, reader,
-		"SELECT COUNT(*) FROM workflow_events WHERE project = ? AND emitter != 'jaxos' AND ts > ?",
-		[]any{project, statusMtime}, &count)
-	return count, err
-}
-
-func newestEventTs(ctx context.Context, reader *DbReader, project string) (*string, error) {
-	var ts sql.NullString
-	err := queryRowScan(ctx, reader,
-		"SELECT MAX(ts) FROM workflow_events WHERE project = ? AND emitter != 'jaxos'", []any{project}, &ts)
-	if err != nil || !ts.Valid {
-		return nil, err
-	}
-	return &ts.String, nil
-}
-
-// GetHubData assembles the mission hub envelope from one live snapshot.

@@ -85,7 +85,10 @@ func openPR(e *Env, repo, project, caller, branch, sha, target, title, bodyFile,
 	if strings.HasPrefix(branch, "release/") {
 		kind = "release"
 	}
-	recorded := findRecordedPR(e, project, branch)
+	recorded, err := findRecordedPR(e, project, branch)
+	if err != nil {
+		return nil, err
+	}
 	number := 0
 	found := false
 	if recorded != nil {
@@ -235,6 +238,9 @@ func RunPROpen(e *Env, args PROpenArgs) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireCompatibleLedger(e); err != nil {
+		return nil, err
+	}
 	return openPR(e, repo, project, caller, args.Branch, args.SHA, args.Target, args.Title, bodyFile, "")
 }
 
@@ -277,7 +283,13 @@ func RunRelease(e *Env, args ReleaseArgs) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	latest := findLatestReleasePR(e, project, repoSlug)
+	if err := requireCompatibleLedger(e); err != nil {
+		return nil, err
+	}
+	latest, err := findLatestReleasePR(e, project, repoSlug)
+	if err != nil {
+		return nil, err
+	}
 	if latest != nil && strings.HasPrefix(strValue(latest, "branch"), "release/") {
 		number, _ := latest["pr_number"].(float64)
 		view, viewErr := ghPRView(e, repo, repoSlug, int(number), false)

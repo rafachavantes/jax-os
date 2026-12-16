@@ -549,11 +549,17 @@ func pruneCheckpointsForRun(e *Env, repo, rootID, runID string) {
 func ensureNoActiveBuilderRuns(e *Env, project, repo, branch, runID string) error {
 	l, err := openRO(e.DBPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return refusal
+		}
 		return Refuse("checkpoint-run-active")
 	}
 	defer func() { _ = l.Close() }()
 	started, finished, _, rowsErr := l.BuilderRunRows(runID)
 	if rowsErr != nil {
+		if refusal, ok := asRefusal(rowsErr); ok {
+			return refusal
+		}
 		return Refuse("checkpoint-run-active")
 	}
 	sessions := map[string]bool{}
@@ -867,10 +873,18 @@ func RestoreCheckpoint(e *Env, runID, ref string) (CheckpointRestoreResult, erro
 	}
 	l, err := openRO(e.DBPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return CheckpointRestoreResult{}, refusal
+		}
 		return CheckpointRestoreResult{}, Refuse("unknown-run")
 	}
 	started, _, project, rowsErr := l.BuilderRunRows(runID)
 	_ = l.Close()
+	if rowsErr != nil {
+		if refusal, ok := asRefusal(rowsErr); ok {
+			return CheckpointRestoreResult{}, refusal
+		}
+	}
 	if rowsErr != nil || started == nil {
 		return CheckpointRestoreResult{}, Refuse("unknown-run")
 	}

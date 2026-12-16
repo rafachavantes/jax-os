@@ -157,9 +157,9 @@ func (s *Server) childLogTail(reposRoot string) db.ChildLogTailFn {
 	}
 }
 
-// ponytail: the projection re-reads the event log on every compute (~1k
-// queries), so all polling clients share one result for 2 s and overlapping
-// requests join the running compute. Stored run/session state replaces this.
+// All polling clients share one hub projection for 2 s and overlapping
+// requests join the running compute; each cold compute reads maintained state
+// and batched evidence from one SQLite snapshot.
 func (s *Server) handleMissionHubGet(w http.ResponseWriter, r *http.Request) {
 	data, err := s.hubDataCache.GetOrCompute(r.Context(), "hub", s.computeHubData)
 	if err != nil {
