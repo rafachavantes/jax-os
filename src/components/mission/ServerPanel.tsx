@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Cpu, HardDrive, MemoryStick } from "lucide-react";
 import { fetchEnvelope } from "@/lib/api";
 import { RelativeTime } from "@/components/RelativeTime";
-import type { HealthPayload, HealthLatest } from "@/types/health";
+import type { HealthLatestPayload, HealthLatest } from "@/types/health";
 import type { Alert, PackageRow, ZombieRow } from "@/types/health";
 import type { ResourcesSection } from "@/types/health";
 import { SourceWarning } from "./SourceWarning";
@@ -70,9 +70,9 @@ function alertCount(rows: Alert[]): number {
 export function ServerPanel() {
   const t = useTranslations("mission.server");
   const health = useQuery({
-    queryKey: ["health", "24h"],
-    queryFn: ({ signal }) => fetchEnvelope<HealthPayload>("/api/health", signal),
-    refetchInterval: 10_000,
+    queryKey: ["health", "latest"],
+    queryFn: ({ signal }) => fetchEnvelope<HealthLatestPayload>("/api/health?view=latest", signal),
+    refetchInterval: 60_000,
   });
   const alerts = useQuery({
     queryKey: ["mission", "alerts"],

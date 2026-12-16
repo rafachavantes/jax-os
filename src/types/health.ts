@@ -14,6 +14,9 @@ export type HealthLatest = {
   swapUsedMb: number | null; diskUsedGb: number | null; diskTotalGb: number | null;
   load1: number | null; load5: number | null; load15: number | null; uptimeS: number | null;
 };
+export type HealthLatestPayload = {
+  latest: HealthLatest | null;
+};
 export type HealthPayload = {
   latest: HealthLatest | null;
   series: MetricPoint[];

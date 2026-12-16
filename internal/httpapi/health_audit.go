@@ -21,7 +21,20 @@ func parseHealthRange(raw string) db.HealthRange {
 	return db.Range24h
 }
 
+type healthLatestPayload struct {
+	Latest *db.HealthLatest `json:"latest"`
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "latest" {
+		latest, err := db.QueryLatestMetric(r.Context(), s.opts.DB.Reader())
+		if err != nil {
+			writeCollectorErr(w, err)
+			return
+		}
+		writeOK(w, healthLatestPayload{Latest: latest})
+		return
+	}
 	hostname, err := s.opts.Hostname()
 	if err != nil {
 		writeCollectorErr(w, err)

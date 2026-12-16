@@ -106,6 +106,37 @@ func rawPoints(ctx context.Context, conn *sql.Conn, sinceIso string) ([]MetricPo
 	return out, rows.Err()
 }
 
+func queryLatestMetric(ctx context.Context, conn *sql.Conn) (*HealthLatest, error) {
+	var latest HealthLatest
+	err := conn.QueryRowContext(ctx,
+		`SELECT ts, cpu_pct, mem_used_mb, mem_total_mb, swap_used_mb, disk_used_gb, disk_total_gb,
+		        load1, load5, load15, uptime_s FROM metrics ORDER BY ts DESC, id DESC LIMIT 1`).
+		Scan(&latest.Ts, &latest.CpuPct, &latest.MemUsedMb, &latest.MemTotalMb, &latest.SwapUsedMb,
+			&latest.DiskUsedGb, &latest.DiskTotalGb, &latest.Load1, &latest.Load5, &latest.Load15, &latest.UptimeS)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &latest, nil
+}
+
+// QueryLatestMetric returns only the newest metrics row, or nil when the table
+// is empty, without reading series, spark or services.
+func QueryLatestMetric(ctx context.Context, reader *DbReader) (*HealthLatest, error) {
+	var latest *HealthLatest
+	err := reader.query(ctx, func(conn *sql.Conn) error {
+		var err error
+		latest, err = queryLatestMetric(ctx, conn)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return latest, nil
+}
+
 // QueryMetrics mirrors src/server/db/metrics.ts:40-118.
 func QueryMetrics(ctx context.Context, reader *DbReader, rng HealthRange, now time.Time, cores int, hostname string) (HealthPayload, error) {
 	nowMs := now.UnixMilli()
@@ -116,19 +147,14 @@ func QueryMetrics(ctx context.Context, reader *DbReader, rng HealthRange, now ti
 		Hostname: hostname,
 	}
 	err := reader.query(ctx, func(conn *sql.Conn) error {
-		var latest HealthLatest
-		err := conn.QueryRowContext(ctx,
-			`SELECT ts, cpu_pct, mem_used_mb, mem_total_mb, swap_used_mb, disk_used_gb, disk_total_gb,
-			        load1, load5, load15, uptime_s FROM metrics ORDER BY ts DESC, id DESC LIMIT 1`).
-			Scan(&latest.Ts, &latest.CpuPct, &latest.MemUsedMb, &latest.MemTotalMb, &latest.SwapUsedMb,
-				&latest.DiskUsedGb, &latest.DiskTotalGb, &latest.Load1, &latest.Load5, &latest.Load15, &latest.UptimeS)
-		if err == sql.ErrNoRows {
-			return nil
-		}
+		latest, err := queryLatestMetric(ctx, conn)
 		if err != nil {
 			return err
 		}
-		payload.Latest = &latest
+		if latest == nil {
+			return nil
+		}
+		payload.Latest = latest
 
 		var servicesRaw string
 		if err := conn.QueryRowContext(ctx, "SELECT services FROM metrics ORDER BY ts DESC, id DESC LIMIT 1").Scan(&servicesRaw); err != nil {

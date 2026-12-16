@@ -9,11 +9,11 @@ import pt from "../../../messages/pt-BR.json";
 
 const harness = vi.hoisted(() => ({
   results: new Map<string, { data: unknown; isError: boolean }>(),
-  calls: [] as { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => unknown }[],
+  calls: [] as { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => unknown; refetchInterval?: number }[],
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: (opts: { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => unknown }) => {
+  useQuery: (opts: { queryKey: unknown[]; queryFn: (ctx: { signal?: AbortSignal }) => unknown; refetchInterval?: number }) => {
     harness.calls.push(opts);
     return harness.results.get(opts.queryKey.join(":")) ?? { data: undefined, isError: false };
   },
@@ -85,12 +85,24 @@ describe("meterValues / meterPercent / groupZombies (retained pure helpers)", ()
 });
 
 describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
-  it("polls the existing health + alerts endpoints and renders glanceable links to stable health anchors", async () => {
-    harness.results.set("health:24h", health());
+  it("polls only the latest health sample + alerts endpoints and renders glanceable links to stable health anchors", async () => {
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", { data: { ok: true, data: [] }, isError: false });
     harness.results.set("environment:resources", resources());
     const { html } = renderIntl(createElement(ServerPanel));
-    expect(harness.calls.map((c) => c.queryKey.join(":"))).toEqual(["health:24h", "mission:alerts", "environment:resources"]);
+    expect(harness.calls.map((c) => c.queryKey.join(":"))).toEqual(["health:latest", "mission:alerts", "environment:resources"]);
+    const healthCall = harness.calls.find((call) => call.queryKey.join(":") === "health:latest");
+    expect(healthCall?.refetchInterval).toBe(60_000);
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+      JSON.stringify({ ok: true, data: { latest: LATEST } }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ));
+    try {
+      await expect(healthCall!.queryFn({})).resolves.toEqual({ ok: true, data: { latest: LATEST } });
+      expect(fetchMock).toHaveBeenCalledWith("/api/health?view=latest", { signal: undefined });
+    } finally {
+      fetchMock.mockRestore();
+    }
     expect(html).toContain('href="/health#cpu"');
     expect(html).toContain('href="/health#mem"');
     expect(html).toContain('href="/health#disk"');
@@ -104,7 +116,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("shows a pending skeleton first and says unavailable only after a failed environment read", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", { data: { ok: true, data: [] }, isError: false });
     const pending = renderIntl(createElement(ServerPanel)).html;
     expect(pending).toContain("/tmp");
@@ -115,7 +127,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("shows the independent measured /tmp capacity when the environment source answers", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", { data: { ok: true, data: [] }, isError: false });
     harness.results.set("environment:resources", resources());
     const { html } = renderIntl(createElement(ServerPanel));
@@ -124,7 +136,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("shows retained temporary capacity as stale with its original last-good time", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", { data: { ok: true, data: [] }, isError: false });
     harness.results.set("environment:resources", {
       data: { ok: true, data: {
@@ -141,7 +153,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("renders a temporary-capacity skeleton on the first render, never an unavailable claim", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", { data: { ok: true, data: [] }, isError: false });
     const { html } = renderIntl(createElement(ServerPanel));
     expect(html).toContain("animate-pulse");
@@ -149,7 +161,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("counts each count-less disk/load/source warning once and keeps row counts exact", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", {
       data: { ok: true, data: [
         { kind: "zombies", count: 2, rows: [] },
@@ -162,7 +174,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("excludes a pending package check from the count and labels it neutrally", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", {
       data: { ok: true, data: [
         { kind: "zombies", count: 2, rows: [] },
@@ -176,7 +188,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("counts the cached failure once while a pending refresh contributes zero", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", {
       data: { ok: true, data: [
         { kind: "updates", count: 3, rows: [] },
@@ -190,7 +202,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
   });
 
   it("shows the alert count (summed from existing sources) and a source warning on failure", () => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", {
       data: { ok: true, data: [{ kind: "zombies", count: 2, rows: [] }, { kind: "updates", count: 3, rows: [] }] }, isError: false,
     });
@@ -204,7 +216,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
     for (const key of ["cpu", "mem", "disk", "tmp"]) {
       expect(pending).toContain(`href="/health#${key}"`);
     }
-    harness.results.set("health:24h", { data: undefined, isError: true });
+    harness.results.set("health:latest", { data: undefined, isError: true });
     const failed = renderIntl(createElement(ServerPanel)).html;
     expect(failed).toContain("Server metrics unavailable");
     for (const key of ["cpu", "mem", "disk", "tmp"]) {
@@ -219,7 +231,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
     ));
     try {
       renderIntl(createElement(ServerPanel));
-      const healthCall = harness.calls.find((call) => call.queryKey.join(":") === "health:24h");
+      const healthCall = harness.calls.find((call) => call.queryKey.join(":") === "health:latest");
       expect(healthCall).toBeDefined();
       await expect(healthCall!.queryFn({})).rejects.toThrow("unavailable");
     } finally {
@@ -231,7 +243,7 @@ describe("ServerPanel — compact resource strip (M2 plan Task 5)", () => {
     const { html } = renderIntl(createElement(ServerPanel));
     expect(html).toContain("animate-pulse");
     expect(html).not.toContain("42%");
-    harness.results.set("health:24h", { data: undefined, isError: true });
+    harness.results.set("health:latest", { data: undefined, isError: true });
     expect(renderIntl(createElement(ServerPanel)).html).toContain("Server metrics unavailable");
   });
 });
@@ -320,7 +332,7 @@ describe("both actual catalogs resolve every server key (plan Task 5)", () => {
   };
 
   it.each(["en-US", "pt-BR"] as const)("%s renders ServerPanel and ServerAlerts with no MISSING_MESSAGE or literal key", (locale) => {
-    harness.results.set("health:24h", health());
+    harness.results.set("health:latest", health());
     harness.results.set("mission:alerts", alerts);
     harness.results.set("environment:resources", resources());
     const panel = renderIntl(createElement(ServerPanel), locale);
