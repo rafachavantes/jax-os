@@ -18,9 +18,17 @@ func TestWriteCallbackFileAt(t *testing.T) {
 	defer func() { _ = unix.Close(fd) }()
 
 	for _, name := range []string{"", ".", "..", "../outside", "a/b", "a\\b", "a\x00b"} {
+		// An invalid descriptor exposes a lookup before name validation as EBADF.
+		if err := WriteCallbackFileAt(-1, name, nil, 0); !errors.Is(err, ErrUnsafePath) {
+			t.Fatalf("name %q with invalid descriptor returned %v", name, err)
+		}
 		if err := WriteCallbackFileAt(fd, name, nil, 0); !errors.Is(err, ErrUnsafePath) {
 			t.Fatalf("name %q returned %v", name, err)
 		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("directory after invalid names = %v, %v", entries, err)
 	}
 	if err := WriteCallbackFileAt(fd, "safe.line", []byte("payload\n"), 0); err != nil {
 		t.Fatalf("safe write after invalid inputs: %v", err)
