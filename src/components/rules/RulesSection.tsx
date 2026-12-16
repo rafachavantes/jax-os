@@ -182,13 +182,14 @@ const STATUS_TAG: Record<"synced" | "drifted" | "missing", "tagSuccess" | "tagWa
   missing: "tag",
 };
 
-export function RulesSection() {
+export function RulesSection({ active = true }: { active?: boolean } = {}) {
   const t = useTranslations("rules");
   const queryClient = useQueryClient();
   const q = useQuery({
     queryKey: ["rules"],
     queryFn: ({ signal }) => fetchEnvelope<RulesData>("/api/rules", signal),
     refetchInterval: 60_000,
+    enabled: active,
   });
   const [slot, setSlot] = useState<RuleSlot>("global");
   const [spanIndex, setSpanIndex] = useState<number | null>(null);

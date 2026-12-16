@@ -1,6 +1,7 @@
+import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import {
-  applySnapshot, beginSave, cancelOrganize, draftDrop, draftMove, draftWidth, enterOrganize,
+  applyCockpitSnapshot, applySnapshot, beginSave, cancelOrganize, draftDrop, draftMove, draftWidth, enterOrganize,
   initialOrganizeState, reloadOrganize, saveConflicted, saveFailed, saveSucceeded,
 } from "./cockpitPrefsQuery";
 import type { CockpitSnapshot, LayoutEntry } from "./cockpitLayout";
@@ -14,6 +15,7 @@ const rev2: CockpitSnapshot = {
   revision: 2, prScope: "mine",
   layout: [{ project: "B", width: "full" }, { project: "A", width: "half" }, { project: "C", width: "third" }],
 };
+const rev3: CockpitSnapshot = { ...rev2, revision: 3 };
 const cards = [{ dir: "A" }, { dir: "B" }, { dir: "C" }];
 
 describe("Organize draft survives polling (plan Task 2)", () => {
@@ -103,6 +105,29 @@ describe("PR scope cache isolation (plan Task 2)", () => {
     expect(missionQueryKey("projects")).toEqual(["mission", "projects", null]);
   });
 });
+
+describe("confirmed cockpit snapshot publication", () => {
+  it("re-reads after cancelling a held read before publishing", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["mission", "cockpit-prefs"];
+    client.setQueryData(queryKey, { ok: true, data: rev1 });
+    const held = client.fetchQuery({
+      queryKey,
+      queryFn: ({ signal }) => new Promise<{ ok: true; data: CockpitSnapshot }>((resolve) => {
+        signal.addEventListener("abort", () => {
+          client.setQueryData(queryKey, { ok: true, data: rev3 });
+          resolve({ ok: true, data: rev1 });
+        }, { once: true });
+      }),
+    }).catch(() => undefined);
+
+    await applyCockpitSnapshot(client, rev2);
+    await held;
+    expect(client.getQueryData<{ ok: true; data: CockpitSnapshot }>(queryKey)?.data).toEqual(rev3);
+    client.clear();
+  });
+});
+
 describe("a pending layout write freezes the draft (plan Task 3)", () => {
   it("width, move and drop return the same saving state — newer edits cannot be silently lost", () => {
     const saving = beginSave(enterOrganize(rev1, cards));

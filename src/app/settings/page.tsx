@@ -3,8 +3,9 @@
 import { useTranslations } from "use-intl";
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { nextToolsTab, resolveToolsTab, visibleToolsTabs, type ToolsTab } from "@/lib/agent-settings";
-import { agentsOf, useGeneralSettings } from "@/lib/settingsQuery";
+import { agentsOf, SETTINGS_QUERY_KEY, useGeneralSettings } from "@/lib/settingsQuery";
 import { GeneralSettingsSection } from "../../components/tools/GeneralSettingsSection";
 import { AgentSettingsSection } from "@/components/tools/AgentSettingsSection";
 import { MissionSettingsSection } from "@/components/tools/MissionSettingsSection";
@@ -17,6 +18,7 @@ import { toolStyles as css } from "@/components/tools/toolStyles";
 export default function SettingsPage() {
   const t = useTranslations("tools");
   const tTitle = useTranslations("title");
+  const queryClient = useQueryClient();
   const [selected, setTab] = useState<ToolsTab>("general");
   // fail open while the settings are unknown; a selected tab that disappears falls back to General.
   const tabs = visibleToolsTabs(agentsOf(useGeneralSettings().data));
@@ -26,6 +28,15 @@ export default function SettingsPage() {
   const tabRefs = useRef<Partial<Record<ToolsTab, HTMLButtonElement | null>>>({});
   const location = useLocation();
   const [pendingUpdatesScroll, setPendingUpdatesScroll] = useState(false);
+  const lastTab = useRef<ToolsTab | null>(null);
+
+  useEffect(() => {
+    const entered = tab !== lastTab.current;
+    lastTab.current = tab;
+    if (tab === "general" && entered) {
+      void queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY, exact: true }, { cancelRefetch: false });
+    }
+  }, [tab, queryClient]);
 
   useEffect(() => {
     if (location.hash === "#updates") {
@@ -100,7 +111,7 @@ export default function SettingsPage() {
         hidden={tab !== "general"}
       >
         <GeneralSettingsSection />
-        <UpdatesSection />
+        <UpdatesSection active={tab === "general"} />
       </div>
       <div
         role="tabpanel"
@@ -115,7 +126,7 @@ export default function SettingsPage() {
             setTab("providers");
           }}
         />
-        <MissionSettingsSection />
+        <MissionSettingsSection active={tab === "agents"} />
       </div>
       {tabs.includes("providers") ? (
         <div
@@ -125,6 +136,7 @@ export default function SettingsPage() {
           hidden={tab !== "providers"}
         >
           <OpenCodeProvidersSection
+            active={tab === "providers"}
             initialConnectionId={providerConnection}
             onOpenAgents={() => setTab("agents")}
           />
@@ -136,7 +148,7 @@ export default function SettingsPage() {
         aria-labelledby="tools-tab-rules"
         hidden={tab !== "rules"}
       >
-        <RulesSection />
+        <RulesSection active={tab === "rules"} />
       </div>
       <div
         role="tabpanel"
@@ -145,7 +157,7 @@ export default function SettingsPage() {
         hidden={tab !== "inventory"}
         className="flex flex-col gap-[22px]"
       >
-        <InventorySection />
+        <InventorySection active={tab === "inventory"} />
       </div>
     </div>
   );

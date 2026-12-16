@@ -36,13 +36,14 @@ async function postInventory<T>(body: unknown): Promise<PostResult<T>> {
 
 const CHANGES: readonly InventoryChange[] = ["disable", "enable", "remove-registration", "remove-installation"];
 
-export function InventorySection() {
+export function InventorySection({ active = true }: { active?: boolean } = {}) {
   const t = useTranslations("tools.inv");
   const tTools = useTranslations("tools");
   const q = useQuery({
     queryKey: ["tools-inventory"],
     queryFn: ({ signal }) => fetchEnvelope<InventoryData>("/api/tools", signal),
     refetchInterval: 60_000,
+    enabled: active,
   });
   const inventoryMutation = useMutation({ mutationFn: (body: unknown) => postInventory<unknown>(body) });
   const [query, setQuery] = useState("");

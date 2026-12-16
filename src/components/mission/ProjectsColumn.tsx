@@ -181,7 +181,7 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     setOrganize(started);
     try {
       const result = (await cockpitMutation.mutateAsync({ action: "layout-save", expectedRevision: started.baseRevision!, projects: started.draft! })) as CockpitWriteData;
-      writes.apply(result.snapshot);
+      await writes.apply(result.snapshot);
       setOrganize(result.conflict ? saveConflicted(started, result.snapshot) : saveSucceeded(result.snapshot));
     } catch (e) {
       setOrganize(saveFailed(started, e instanceof Error ? e.message : String(e)));
@@ -200,7 +200,7 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     setOrganize(started);
     try {
       const result = (await cockpitMutation.mutateAsync({ action: "layout-reset", expectedRevision: revision })) as CockpitWriteData;
-      writes.apply(result.snapshot);
+      await writes.apply(result.snapshot);
       setOrganize(result.conflict ? saveConflicted(started, result.snapshot) : saveSucceeded(result.snapshot));
     } catch (e) {
       setOrganize(saveFailed(started, e instanceof Error ? e.message : String(e)));
@@ -225,7 +225,7 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     setScopeError(null);
     try {
       const next = (await cockpitMutation.mutateAsync({ action: "pr-scope", scope })) as CockpitSnapshot;
-      writes.apply(next);
+      await writes.apply(next);
     } catch (e) {
       setScopeError(e instanceof Error ? e.message : String(e));
     } finally {

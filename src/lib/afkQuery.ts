@@ -157,12 +157,13 @@ export async function fetchAfkSettings(
   return { ok: true, data: reconcileAfkFetch(queryClient, fetchGen, env.data) };
 }
 
-export function useAfkSettings(refetchInterval?: number) {
+export function useAfkSettings(refetchInterval?: number, enabled = true) {
   const queryClient = useQueryClient();
   return useQuery<Envelope<AfkSettings>>({
     queryKey: AFK_QUERY_KEY,
     queryFn: ({ signal }) => fetchAfkSettings(queryClient, signal),
     refetchInterval,
+    enabled,
   });
 }
 

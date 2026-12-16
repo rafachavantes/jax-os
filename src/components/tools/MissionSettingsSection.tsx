@@ -75,10 +75,10 @@ const FORWARD_TYPE_LABEL_KEYS: Partial<Record<EventType, string>> = {
   "mission-status-updated": "forwardTypeMissionStatusUpdated",
 };
 
-export function MissionSettingsSection({ initialForwardSaving = false }: { initialForwardSaving?: boolean }) {
+export function MissionSettingsSection({ initialForwardSaving = false, active = true }: { initialForwardSaving?: boolean; active?: boolean }) {
   const t = useTranslations("tools");
 
-  const afkQuery = useAfkSettings(30_000);
+  const afkQuery = useAfkSettings(30_000, active);
   // No component-local draft (plan review round 2 F2): the checklist reads straight off the
   // query cache, which postForwardTypes patches optimistically and rolls back on failure.
   const forwardTypes = afkQuery.data?.ok ? afkQuery.data.data.forwardTypes : null;

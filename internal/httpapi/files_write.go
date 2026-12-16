@@ -57,6 +57,10 @@ func mapFileEffect(err error) error {
 	return err
 }
 
+func mutationPathApplied[T any](out db.RunMutationOutcome[T]) bool {
+	return out.OK || out.Effect == core.MutationEffectApplied
+}
+
 func mutationFailureBody[T any](out db.RunMutationOutcome[T]) map[string]any {
 	return map[string]any{
 		"ok":     false,
@@ -152,6 +156,9 @@ func (s *Server) handleFilesCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return struct{}{}, nil
 	}, nil, nil, s.opts.Now())
+	if mutationPathApplied(out) {
+		s.filesIndexCache.Clear()
+	}
 	if out.OK {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
@@ -189,6 +196,9 @@ func (s *Server) handleFilesRename(w http.ResponseWriter, r *http.Request) {
 		}
 		return struct{}{}, nil
 	}, nil, nil, s.opts.Now())
+	if mutationPathApplied(out) {
+		s.filesIndexCache.Clear()
+	}
 	if out.OK {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
@@ -222,6 +232,9 @@ func (s *Server) handleFilesDelete(w http.ResponseWriter, r *http.Request) {
 	}, func(value files.TrashResult) map[string]any {
 		return map[string]any{"trashRel": value.TrashRel}
 	}, nil, s.opts.Now())
+	if mutationPathApplied(out) {
+		s.filesIndexCache.Clear()
+	}
 	if out.OK {
 		s.sweepExpiredTrash(r, base, root)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trashRel": out.Value.TrashRel})
@@ -279,6 +292,9 @@ func (s *Server) handleFilesTrashRestore(w http.ResponseWriter, r *http.Request)
 		}
 		return result, nil
 	}, nil, nil, s.opts.Now())
+	if mutationPathApplied(out) {
+		s.filesIndexCache.Clear()
+	}
 	if out.OK {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restoredRel": out.Value.RestoredRel})
 		return
@@ -382,6 +398,9 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		return struct{}{}, nil
 	}, nil, nil, s.opts.Now())
+	if mutationPathApplied(out) {
+		s.filesIndexCache.Clear()
+	}
 	if out.OK {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return

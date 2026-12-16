@@ -5,6 +5,7 @@ import { useTranslations } from "use-intl";
 import type { SidebarMode } from "@/lib/nav";
 import type { Theme } from "@/components/ThemeToggle";
 import { writeSidebarPref } from "@/lib/preferences";
+import { MissionRefreshOwner } from "@/lib/useMissionRefresh";
 import { UnsavedFilesNotice, useFilesEditWorkspace } from "./files/FilesWorkspaceProvider";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -51,6 +52,7 @@ export function Shell({
 
   return (
     <div className="flex h-screen w-full overflow-hidden">
+      <MissionRefreshOwner />
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-[100] focus:rounded-md focus:bg-brand focus:px-3 focus:py-1.5 focus:text-sm focus:font-semibold focus:text-on-brand"

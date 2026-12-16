@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronDown, ChevronRight, Clock3, File, FolderGit2, GitBranch, Hourglass } from "lucide-react";
 import { useTranslations } from "use-intl";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/lib/mission";
 import { settleAnswer, useAnswerDraftStore } from "@/components/mission/AnswerDrafts";
 import { useGeneralSettings } from "@/lib/settingsQuery";
+import { HUB_QUERY_KEY } from "@/lib/prefsAction";
 import { RelativeTime } from "@/components/RelativeTime";
 import { ActiveRunLine, Heartbeat, LastLine, LastRunLine, PrefsButtons, PrSummary, RuntimeAvatar, SessionLines } from "./CardMetadata";
 import { ActionRow, actionEventId, pendingUiAction } from "./PendingActions";
@@ -18,6 +19,7 @@ import { BORDER_CLASS, STATE_STYLES } from "./cardStyles";
 
 export function ProjectCard({ card, issues, expanded, onToggle, rootAttrs }: { card: MissionCard; issues?: number; expanded: boolean; onToggle: () => void; rootAttrs?: { "data-card-key": string; className: string } }) {
   const t = useTranslations("mission");
+  const queryClient = useQueryClient();
   const { data: settings } = useGeneralSettings();
   // F1/F3 (diff review e52d9e6dc555): loading/error settings keep the pre-fetch assumed-enabled
   // behavior — only an explicit ok:true with github off suppresses the PR section.
@@ -59,6 +61,7 @@ export function ProjectCard({ card, issues, expanded, onToggle, rootAttrs }: { c
     if (!result.ok) { setActionError(result.error); return; }
     const eventId = answerEventId(body);
     if (eventId !== null) setAnsweredEventId(eventId);
+    void queryClient.invalidateQueries({ queryKey: HUB_QUERY_KEY, exact: true });
   }
 
   return (

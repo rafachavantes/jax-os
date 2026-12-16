@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -327,5 +328,82 @@ func TestAuditPagination(t *testing.T) {
 	third := dataOf(t, env.do(t, "GET", "/api/audit?kind=page-kind&limit=10&cursor="+url.QueryEscape(nextCursor2), "", nil))
 	if rows := jsonRows(t, third); len(rows) != 5 || third["nextCursor"] != nil {
 		t.Fatalf("third page = %v", third)
+	}
+}
+
+func TestHealthLatestView(t *testing.T) {
+	env := newTestEnv(t, nil)
+
+	empty := dataOf(t, env.do(t, "GET", "/api/health?view=latest", "", nil))
+	if len(empty) != 1 {
+		t.Fatalf("empty latest data = %v", empty)
+	}
+	if latest, ok := empty["latest"]; !ok || latest != nil {
+		t.Fatalf("empty latest payload = %v", empty)
+	}
+
+	env.write(t, func(tx *db.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			`INSERT INTO metrics (ts, cpu_pct, mem_used_mb, mem_total_mb, swap_used_mb, disk_used_gb, disk_total_gb, load1, load5, load15, uptime_s, services)
+			 VALUES ('2026-12-03T09:50:00.000Z', 10, 100, 1000, 0, 5, 20, 1, 2, 3, 100, '{"units":{"old":"active"},"containers":[]}'),
+			        ('2026-12-03T09:50:00.000Z', 20, 200, 1000, 0, 6, 20, 2, 3, 4, 200, '{"units":{"new":"active"},"containers":[]}'),
+			        ('2026-12-03T08:00:00.000Z', 30, 300, 1000, 0, 7, 20, 3, 4, 5, 300, '{"units":{},"containers":[]}')`)
+		return err
+	})
+
+	rec := env.do(t, "GET", "/api/health?view=latest", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("latest status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	data := dataOf(t, rec)
+	if len(data) != 1 {
+		t.Fatalf("latest data keys = %v", data)
+	}
+	for _, key := range []string{"series", "seriesMax", "spark", "services", "cores", "hostname", "collectedAgoS"} {
+		if _, present := data[key]; present {
+			t.Fatalf("latest response unexpectedly included %q: %v", key, data)
+		}
+	}
+	latest, ok := data["latest"].(map[string]any)
+	if !ok {
+		t.Fatalf("latest = %v", data["latest"])
+	}
+	if latest["ts"] != "2026-12-03T09:50:00.000Z" || latest["cpuPct"] != float64(20) ||
+		latest["memUsedMb"] != float64(200) || latest["uptimeS"] != float64(200) {
+		t.Fatalf("latest row = %v", latest)
+	}
+
+	rangeData := dataOf(t, env.do(t, "GET", "/api/health?range=24h", "", nil))
+	if series, ok := rangeData["series"].([]any); !ok || len(series) != 3 {
+		t.Fatalf("range series = %v", rangeData["series"])
+	}
+
+	failed := newTestEnv(t, nil)
+	if err := failed.handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body := decodeBody(t, failed.do(t, "GET", "/api/health?view=latest", "", nil))
+	if body["ok"] != false || body["error"] == nil || body["error"] == "" {
+		t.Fatalf("closed DB body = %v", body)
+	}
+	if _, present := body["data"]; present {
+		t.Fatalf("failure envelope carried data: %v", body)
+	}
+
+	canceledEnv := newTestEnv(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := request("GET", "/api/health?view=latest", "").WithContext(ctx)
+	rec = httptest.NewRecorder()
+	canceledEnv.srv.Handler().ServeHTTP(rec, req)
+	canceled := map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &canceled); err != nil {
+		t.Fatalf("decode canceled body %q: %v", rec.Body.String(), err)
+	}
+	if canceled["ok"] != false || canceled["error"] == nil || canceled["error"] == "" {
+		t.Fatalf("canceled body = %v", canceled)
 	}
 }

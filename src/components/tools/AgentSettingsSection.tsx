@@ -65,6 +65,7 @@ export function AgentSettingsSection({
     queryKey: ["agent-settings"],
     queryFn: ({ signal }) => fetchEnvelope<Payload>("/api/agent-settings", signal),
     refetchInterval: 10_000,
+    enabled: active,
   });
   const agents = agentsOf(useGeneralSettings().data);
 

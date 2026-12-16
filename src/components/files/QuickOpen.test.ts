@@ -1,6 +1,6 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // F1-7: render tests need `open`/`query`/`selected`/`index` state forced open, so useState
 // is stubbed to return fixed values in call order (same technique as FileSearch.test.tsx's
@@ -17,7 +17,8 @@ const harness = vi.hoisted(() => ({
     builtAt: "",
   } as unknown,
   callIndex: 0,
-  ws: { selected: null as { root: "repos" | "vault"; rel: string; isDir: boolean } | null, scope: { kind: "all" } as { kind: "all" } | { kind: "repo"; name: string } | { kind: "vault" } },
+  passThroughState: false,
+  ws: { selected: null as { root: "repos" | "vault"; rel: string; isDir: boolean } | null, scope: { kind: "all" } as { kind: "all" } | { kind: "repo"; name: string } | { kind: "vault" }, indexVersion: 0 },
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -25,6 +26,7 @@ vi.mock("react", async (importOriginal) => {
   return {
     ...actual,
     useState: (initial: unknown) => {
+      if (harness.passThroughState) return actual.useState(initial);
       const values = [harness.open, harness.query, harness.selected, harness.index];
       const i = harness.callIndex++;
       return i < values.length ? [values[i], vi.fn()] : actual.useState(initial);
@@ -39,7 +41,74 @@ vi.mock("use-intl", () => ({
 vi.mock("./ScopeChip", () => ({ ScopeChip: () => null }));
 vi.mock("./FilesWorkspaceProvider", () => ({ useFilesTreeWorkspace: () => harness.ws }));
 
+import { installTestDom } from "@/spa/testDom";
 import { fuzzyScore, indexFetchUrl, quickOpenEmptyState, QuickOpen, rankHits, shouldApplyIndexFetch, type IndexHit } from "./QuickOpen";
+
+type PendingIndexRequest = { url: string; signal?: AbortSignal; resolve: (body: unknown) => void };
+
+function jsonFetchResponse(body: unknown, ok = true) {
+  return { ok, status: ok ? 200 : 500, json: async () => body } as unknown as Response;
+}
+
+async function mountOpenQuickOpen(scope: { kind: "all" } | { kind: "repo"; name: string } | { kind: "vault" } = { kind: "repo", name: "proj" }) {
+  harness.passThroughState = true;
+  harness.ws = { selected: null, scope, indexVersion: 0 };
+  const requests: PendingIndexRequest[] = [];
+  vi.stubGlobal("fetch", vi.fn((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    return new Promise<Response>((resolve) => {
+      requests.push({
+        url,
+        signal: init?.signal ?? undefined,
+        resolve: (body) => resolve(jsonFetchResponse(body)),
+      });
+    });
+  }));
+  const dom = installTestDom();
+  await dom.mountAsync(createElement(QuickOpen, {
+    onOpenFilePinned: () => {}, activeFile: null, scopeOverride: null, onScopeChange: () => {},
+  }));
+  return { dom, requests };
+}
+
+async function pressKey(dom: ReturnType<typeof installTestDom>, key: string, opts: { metaKey?: boolean; target?: "document" | "element"; element?: Parameters<typeof dom.click>[0] } = {}) {
+  const event = new dom.window.KeyboardEvent("keydown", { bubbles: true });
+  Object.assign(event, { key, metaKey: Boolean(opts.metaKey), ctrlKey: false });
+  const target = opts.element ?? dom.document;
+  act(() => { target.dispatchEvent(event as never); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+}
+
+async function typeQuery(dom: ReturnType<typeof installTestDom>, value: string) {
+  const input = dom.findByTag("input")[0];
+  await act(async () => {
+    dom.document.activeElement = dom.document.body;
+    input.dispatchEvent(new dom.window.Event("focusin", { bubbles: true }));
+    input.value = value;
+    input.dispatchEvent(new dom.window.Event("keyup", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  return input;
+}
+
+async function settle() {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+}
+
+
+async function pressInputKey(dom: ReturnType<typeof installTestDom>, input: ReturnType<ReturnType<typeof installTestDom>["findByTag"]>[number], key: string) {
+  const propsKey = Object.keys(input).find((entry) => entry.startsWith("__reactProps$"));
+  if (!propsKey) throw new Error("input has no React props");
+  const props = (input as unknown as Record<string, { onKeyDown?: (event: { key: string; preventDefault: () => void }) => void }>)[propsKey];
+  await act(async () => {
+    props.onKeyDown?.({ key, preventDefault: () => {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function resultButton(dom: ReturnType<typeof installTestDom>, name: string) {
+  return dom.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes(name))[0] ?? null;
+}
 
 function render() {
   harness.callIndex = 0;
@@ -167,5 +236,143 @@ describe("shouldApplyIndexFetch (round-2 F3 — stale-scope response guard)", ()
     expect(shouldApplyIndexFetch(1, 1)).toBe(true);
     expect(shouldApplyIndexFetch(1, 2)).toBe(false); // scope changed again before request 1's response arrived
     expect(shouldApplyIndexFetch(2, 2)).toBe(true);
+  });
+});
+
+describe("QuickOpen confirmed-change refresh (Task 5)", () => {
+  afterEach(() => {
+    harness.passThroughState = false;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("supersedes a held pre-write response on confirmed change without resetting query text or selection", async () => {
+    const { dom, requests } = await mountOpenQuickOpen();
+    await pressKey(dom, "k", { metaKey: true });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe("/api/files/index?scope=repo%3Aproj");
+    await typeQuery(dom, "a");
+    expect(dom.findByTag("input")[0].value).toBe("a");
+
+    harness.ws = { ...harness.ws, indexVersion: 1 };
+    dom.rerender(createElement(QuickOpen, { onOpenFilePinned: () => {}, activeFile: null, scopeOverride: null, onScopeChange: () => {} }));
+    await settle();
+    expect(requests).toHaveLength(2);
+    expect(requests[0].signal?.aborted).toBe(true);
+    requests[1].resolve({
+      ok: true,
+      data: [
+        { root: "repos", rel: "proj/a1.ts", name: "a1.ts" },
+        { root: "repos", rel: "proj/a2.ts", name: "a2.ts" },
+      ],
+      truncated: false, truncatedRoots: [], builtAt: "2",
+    });
+    await settle();
+    expect(resultButton(dom, "a1.ts")).not.toBeNull();
+    expect(resultButton(dom, "a2.ts")).not.toBeNull();
+    expect(dom.findByTag("input")[0].value).toBe("a");
+
+    const input = dom.findByTag("input")[0];
+    await pressInputKey(dom, input, "ArrowDown");
+    expect(resultButton(dom, "a2.ts")?.className).toContain("bg-brand");
+
+    harness.ws = { ...harness.ws, indexVersion: 2 };
+    dom.rerender(createElement(QuickOpen, { onOpenFilePinned: () => {}, activeFile: null, scopeOverride: null, onScopeChange: () => {} }));
+    await settle();
+    expect(requests).toHaveLength(3);
+    requests[2].resolve({
+      ok: true,
+      data: [
+        { root: "repos", rel: "proj/a1.ts", name: "a1.ts" },
+        { root: "repos", rel: "proj/a2.ts", name: "a2.ts" },
+        { root: "repos", rel: "proj/a3.ts", name: "a3.ts" },
+      ],
+      truncated: false, truncatedRoots: [], builtAt: "3",
+    });
+    await settle();
+    expect(resultButton(dom, "a3.ts")).not.toBeNull();
+    expect(dom.findByTag("input")[0].value).toBe("a");
+    expect(resultButton(dom, "a2.ts")?.className).toContain("bg-brand");
+
+    requests[0].resolve({
+      ok: true,
+      data: [{ root: "repos", rel: "proj/stale.ts", name: "stale.ts" }],
+      truncated: false, truncatedRoots: [], builtAt: "1",
+    });
+    await settle();
+    expect(resultButton(dom, "stale.ts")).toBeNull();
+    expect(resultButton(dom, "a2.ts")?.className).toContain("bg-brand");
+    dom.unmount();
+  });
+
+  it("aborts on close and fetches fresh current index only when reopened", async () => {
+    const { dom, requests } = await mountOpenQuickOpen();
+    await pressKey(dom, "k", { metaKey: true });
+    expect(requests).toHaveLength(1);
+    await pressKey(dom, "Escape");
+    expect(dom.findByTag("input")).toHaveLength(0);
+    expect(requests[0].signal?.aborted).toBe(true);
+
+    harness.ws = { ...harness.ws, indexVersion: 1 };
+    dom.rerender(createElement(QuickOpen, { onOpenFilePinned: () => {}, activeFile: null, scopeOverride: null, onScopeChange: () => {} }));
+    await settle();
+    expect(requests).toHaveLength(1);
+
+    await pressKey(dom, "k", { metaKey: true });
+    expect(requests).toHaveLength(2);
+    requests[1].resolve({
+      ok: true,
+      data: [{ root: "repos", rel: "proj/reopened.ts", name: "reopened.ts" }],
+      truncated: false, truncatedRoots: [], builtAt: "4",
+    });
+    await settle();
+    expect(dom.findByTag("input")[0].value).toBe("");
+    await typeQuery(dom, "reopened");
+    expect(resultButton(dom, "reopened.ts")).not.toBeNull();
+    dom.unmount();
+  });
+
+  it("resets and cancels on a scope swap, ignoring the old scope's late response", async () => {
+    const { dom, requests } = await mountOpenQuickOpen({ kind: "repo", name: "proj" });
+    await pressKey(dom, "k", { metaKey: true });
+    await typeQuery(dom, "proj");
+    expect(requests[0].url).toBe("/api/files/index?scope=repo%3Aproj");
+
+    harness.ws = { ...harness.ws, scope: { kind: "repo", name: "other" } };
+    dom.rerender(createElement(QuickOpen, { onOpenFilePinned: () => {}, activeFile: null, scopeOverride: null, onScopeChange: () => {} }));
+    await settle();
+    expect(requests).toHaveLength(2);
+    expect(requests[1].url).toBe("/api/files/index?scope=repo%3Aother");
+    expect(requests[0].signal?.aborted).toBe(true);
+    expect(dom.findByTag("input")[0].value).toBe("");
+
+    requests[1].resolve({
+      ok: true,
+      data: [{ root: "repos", rel: "other/current.ts", name: "current.ts" }],
+      truncated: false, truncatedRoots: [], builtAt: "5",
+    });
+    await settle();
+    await typeQuery(dom, "current");
+    expect(resultButton(dom, "current.ts")).not.toBeNull();
+    requests[0].resolve({
+      ok: true,
+      data: [{ root: "repos", rel: "proj/old.ts", name: "old.ts" }],
+      truncated: false, truncatedRoots: [], builtAt: "0",
+    });
+    await settle();
+    expect(resultButton(dom, "old.ts")).toBeNull();
+    expect(resultButton(dom, "current.ts")).not.toBeNull();
+    dom.unmount();
+  });
+
+  it("shows the unavailable warning on a refused index response while keeping the typed query", async () => {
+    const { dom, requests } = await mountOpenQuickOpen();
+    await pressKey(dom, "k", { metaKey: true });
+    await typeQuery(dom, "needle");
+    requests[0].resolve({ ok: false, error: "unavailable" });
+    await settle();
+    expect(dom.container.textContent).toContain("unavailable");
+    expect(dom.findByTag("input")[0].value).toBe("needle");
+    dom.unmount();
   });
 });

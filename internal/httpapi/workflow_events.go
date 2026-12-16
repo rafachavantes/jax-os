@@ -100,6 +100,10 @@ func (s *Server) handleWorkflowEventsPost(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusOK, core.RedactSecrets(err.Error()))
 		return
 	}
+	if event.Type == "turn-started" || event.Type == "turn-stopped" {
+		s.hubDataCache.Invalidate("hub")
+		s.publishMissionChange()
+	}
 	data := map[string]any{"id": row.ID, "ts": row.Ts, "delivery": row.Delivery}
 	if row.Delivery != "pending" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "forwarded": false, "data": data})

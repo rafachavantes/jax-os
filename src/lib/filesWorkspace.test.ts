@@ -374,7 +374,7 @@ describe("createFilesController production path", () => {
     return { promise, resolve };
   }
 
-  function make(fetchJson = vi.fn(), fetchRaw = vi.fn(), recordRecent = vi.fn(), revealLine = vi.fn(), recordRecentRepo = vi.fn()) {
+  function make(fetchJson = vi.fn(), fetchRaw = vi.fn(), recordRecent = vi.fn(), revealLine = vi.fn(), recordRecentRepo = vi.fn(), refreshIndex = vi.fn()) {
     const saveBlob = vi.fn();
     const sweep = vi.fn();
     const ctl = createFilesController({
@@ -388,9 +388,10 @@ describe("createFilesController production path", () => {
         recordRecent,
         revealLine,
         recordRecentRepo,
+        refreshIndex,
       }),
     });
-    return { ctl, fetchJson, fetchRaw, saveBlob, sweep, recordRecent, revealLine, recordRecentRepo };
+    return { ctl, fetchJson, fetchRaw, saveBlob, sweep, recordRecent, revealLine, recordRecentRepo, refreshIndex };
   }
 
   it("reserves synchronously so a second same-turn rename does not fetch", () => {
@@ -732,6 +733,71 @@ describe("createFilesController production path", () => {
       expect(ctl.treeSnapshot()).toBe(before);
       ctl.toggle("repos:src");
       expect(ctl.treeSnapshot()).not.toBe(before);
+    });
+  });
+
+  describe("confirmed path changes refresh the open index (Task 5)", () => {
+    it("refreshes only from known-applied create, rename, delete, restore and upload effects, keeping applied-unrecorded warnings", async () => {
+      const fetchJson = vi.fn()
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: false, effect: "applied" })
+        .mockResolvedValueOnce({ ok: true })
+        .mockResolvedValueOnce({ ok: true, trashRel: ".jax-trash/T/dir/a.txt" })
+        .mockResolvedValueOnce({ ok: false, effect: "applied", restoredRel: "dir/a.txt" })
+        .mockResolvedValueOnce({ ok: true });
+      const { ctl, refreshIndex, sweep } = make(fetchJson);
+
+      ctl.beginCreate("repos", "dir", "file");
+      ctl.commitInline("a.txt");
+      await vi.waitFor(() => expect(refreshIndex).toHaveBeenCalledTimes(1));
+
+      ctl.beginCreate("repos", "dir", "file");
+      ctl.commitInline("b.txt");
+      await vi.waitFor(() => expect(refreshIndex).toHaveBeenCalledTimes(2));
+      expect(ctl.notes()).toContainEqual(expect.objectContaining({
+        id: "repos:dir/b.txt", tone: "warning", text: "appliedUnrecorded", sticky: true,
+      }));
+
+      ctl.beginRename("repos", "dir/a.txt", "dir", "a.txt");
+      ctl.commitInline("c.txt");
+      await vi.waitFor(() => expect(refreshIndex).toHaveBeenCalledTimes(3));
+
+      ctl.remove("repos", "dir/c.txt", "dir", "c.txt");
+      await vi.waitFor(() => expect(refreshIndex).toHaveBeenCalledTimes(4));
+
+      ctl.undoTrash("repos:dir/c.txt", "repos", ".jax-trash/T/dir/c.txt");
+      await vi.waitFor(() => expect(refreshIndex).toHaveBeenCalledTimes(5));
+
+      ctl.uploadMany("repos", "dir", [new File(["x"], "up.txt")]);
+      await vi.waitFor(() => expect(refreshIndex).toHaveBeenCalledTimes(6));
+      expect(sweep).toHaveBeenCalled();
+    });
+
+    it("does not refresh the index for refused or uncertain writes even though sweep still runs", async () => {
+      const fetchJson = vi.fn()
+        .mockResolvedValueOnce({ ok: false, effect: "not-applied", error: "already exists" })
+        .mockResolvedValueOnce({ ok: false, effect: "unconfirmed" })
+        .mockResolvedValueOnce({ ok: false, error: "offline" });
+      const { ctl, refreshIndex, sweep } = make(fetchJson);
+
+      ctl.beginCreate("repos", "dir", "file");
+      ctl.commitInline("a.txt");
+      await vi.waitFor(() => expect(ctl.notes()).toContainEqual(expect.objectContaining({
+        id: "repos:dir/a.txt", tone: "error",
+      })));
+
+      ctl.uploadMany("repos", "dir", [new File(["x"], "b.txt")]);
+      await vi.waitFor(() => expect(ctl.notes()).toContainEqual(expect.objectContaining({
+        id: "repos:dir/b.txt", tone: "warning",
+      })));
+
+      ctl.remove("repos", "dir/c.txt", "dir", "c.txt");
+      await vi.waitFor(() => expect(ctl.notes()).toContainEqual(expect.objectContaining({
+        id: "repos:dir/c.txt", tone: "warning",
+      })));
+
+      expect(sweep).toHaveBeenCalled();
+      expect(refreshIndex).not.toHaveBeenCalled();
     });
   });
 });

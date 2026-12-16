@@ -46,9 +46,11 @@ function modelEffortText(m: ModelChoice, t: (key: string) => string): string {
 }
 
 export function OpenCodeProvidersSection({
+  active = true,
   initialConnectionId,
   onOpenAgents,
 }: {
+  active?: boolean;
   initialConnectionId?: string | null;
   onOpenAgents?: () => void;
 } = {}) {
@@ -71,6 +73,7 @@ export function OpenCodeProvidersSection({
     queryKey: ["opencode-providers"],
     queryFn: ({ signal }) => fetchEnvelope<Payload>("/api/opencode-providers", signal),
     refetchInterval: 10_000,
+    enabled: active,
   });
   useEffect(() => {
     if (!q.data?.ok) return;

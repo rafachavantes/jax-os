@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { missionEnvelope } from "./useMission";
+import { HUB_QUERY_KEY } from "./prefsAction";
+import { missionEnvelope, missionQueryKey } from "./useMission";
+
+describe("missionQueryKey", () => {
+  it("keeps hub reads on the shared HUB_QUERY_KEY", () => {
+    expect(missionQueryKey("hub")).toEqual(HUB_QUERY_KEY);
+  });
+});
 
 describe("missionEnvelope", () => {
   it("returns retained data when defined even if isError is true", () => {

@@ -97,6 +97,9 @@ export function QuickOpen({
   const [index, setIndex] = useState<IndexResponse | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fetchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const previousTriggerRef = useRef({ open: false, scopeKey: "" });
+  const indexVersion = ws.indexVersion ?? 0;
   const scope = scopeOverride ?? resolveCurrentRepo(activeFile, ws.selected ? repoOf(ws.selected) : null, ws.scope);
   const scopeKey = serializeScope(scope);
 
@@ -114,17 +117,31 @@ export function QuickOpen({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
-    setQuery("");
-    setSelected(0);
-    setIndex(null);
-    inputRef.current?.focus();
+    const wasOpen = previousTriggerRef.current.open;
+    const previousScope = previousTriggerRef.current.scopeKey;
+    previousTriggerRef.current = { open, scopeKey };
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (!open) {
+      fetchSeqRef.current += 1;
+      return;
+    }
+    if (!wasOpen || previousScope !== scopeKey) {
+      setQuery("");
+      setSelected(0);
+      setIndex(null);
+      inputRef.current?.focus();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++fetchSeqRef.current;
-    apiFetch(indexFetchUrl(scope))
+    const currentScope = scope;
+    apiFetch(indexFetchUrl(currentScope), { signal: controller.signal })
       .then((r) => r.json())
       .then((data) => { if (shouldApplyIndexFetch(seq, fetchSeqRef.current)) setIndex(data); })
       .catch(() => { if (shouldApplyIndexFetch(seq, fetchSeqRef.current)) setIndex({ ok: false, error: "unavailable" }); });
-  }, [open, scopeKey]);
+    return () => { controller.abort(); };
+  }, [open, scopeKey, indexVersion]);
 
   if (!open) return null;
 
