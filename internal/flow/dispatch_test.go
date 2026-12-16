@@ -733,6 +733,14 @@ func TestWriteCallbackFileRefusesSymlinks(t *testing.T) {
 		if string(gotJSON) != "untouched-json" || string(gotLine) != "untouched-line" {
 			t.Fatalf("symlink targets clobbered: json=%q line=%q", gotJSON, gotLine)
 		}
+		for _, want := range []string{
+			"callback pointer write failed: " + runID + " path-unsafe",
+			"callback delivery failed: " + runID + " path-unsafe",
+		} {
+			if !strings.Contains(h.errb.String(), want) {
+				t.Fatalf("stderr = %q, want %q", h.errb.String(), want)
+			}
+		}
 	})
 
 	t.Run("safe regular write succeeds", func(t *testing.T) {
@@ -740,17 +748,36 @@ func TestWriteCallbackFileRefusesSymlinks(t *testing.T) {
 		manifest := map[string]any{
 			"caller": "claude", "caller_session": sessionID, "run_id": runID, "kind": "build", "no_callback": false,
 		}
+		sessionDir := filepath.Join(h.e.CallbacksRoot, sessionID)
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, suffix := range []string{".json", ".line"} {
+			if err := os.WriteFile(filepath.Join(sessionDir, runID+suffix), []byte("stale-sentinel"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		writeCallbackPointer(h.e, manifest)
 		sendCallback(h.e, manifest, "build", "success", nil, nil, nil, "ok", false)
 
-		sessionDir := filepath.Join(h.e.CallbacksRoot, sessionID)
+		wantJSON := `{"run_id":"aaaaaaaaaaaa","kind":"build"}`
 		jsonRaw, err := os.ReadFile(filepath.Join(sessionDir, runID+".json"))
-		if err != nil || !strings.Contains(string(jsonRaw), runID) {
-			t.Fatalf("pointer json = %q, %v", jsonRaw, err)
+		if err != nil || string(jsonRaw) != wantJSON {
+			t.Fatalf("pointer json = %q, %v; want %q", jsonRaw, err, wantJSON)
 		}
+		wantLine := "[JAXFLOW] build " + runID + " finished — success — no report\n"
 		lineRaw, err := os.ReadFile(filepath.Join(sessionDir, runID+".line"))
-		if err != nil || !strings.Contains(string(lineRaw), "[JAXFLOW] build "+runID) {
-			t.Fatalf("callback line = %q, %v", lineRaw, err)
+		if err != nil || string(lineRaw) != wantLine {
+			t.Fatalf("callback line = %q, %v; want %q", lineRaw, err, wantLine)
+		}
+		for _, suffix := range []string{".json", ".line"} {
+			info, err := os.Stat(filepath.Join(sessionDir, runID+suffix))
+			if err != nil {
+				t.Fatalf("stat %s: %v", suffix, err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Fatalf("%s mode = %o, want 0600", suffix, info.Mode().Perm())
+			}
 		}
 	})
 }

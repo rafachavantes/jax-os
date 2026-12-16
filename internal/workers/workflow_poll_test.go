@@ -264,6 +264,11 @@ func TestWorkflowPollReapIsolatesPerItemErrors(t *testing.T) {
 func TestWorkflowPollReapDeadRunWorkerDiagnosticAndCallback(t *testing.T) {
 	ph := newPollHarness(t)
 	runID := "aaaaaaaaaaaa"
+	callbackPath := ph.callbackPath(runID)
+	ph.writeFile(callbackPath, "stale-sentinel\n")
+	if err := os.Chmod(callbackPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ph.runDir(runID)
 	ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
 	ph.runStarted(runID, nil)
@@ -278,14 +283,20 @@ func TestWorkflowPollReapDeadRunWorkerDiagnosticAndCallback(t *testing.T) {
 		payload["diagnostic"] != "worker interrupted — no cause emitted" {
 		t.Fatalf("payload = %+v", payload)
 	}
-	raw, err := os.ReadFile(ph.callbackPath(runID))
+	wantLine := "[JAXFLOW] spec " + runID + " finished — failure · worker — worker interrupted — no cause emitted — no report\n"
+	raw, err := os.ReadFile(callbackPath)
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
-	line := string(raw)
-	if !strings.Contains(line, "[JAXFLOW] spec "+runID+" finished — failure") ||
-		!strings.Contains(line, " · worker — worker interrupted — no cause emitted — no report") {
-		t.Fatalf("callback line = %q", line)
+	if string(raw) != wantLine {
+		t.Fatalf("callback line = %q; want %q", string(raw), wantLine)
+	}
+	info, err := os.Stat(callbackPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("callback mode = %o, want 0600", info.Mode().Perm())
 	}
 }
 
@@ -927,6 +938,9 @@ func TestWorkflowPollCallbackRejectsSymlinks(t *testing.T) {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
+				if err := os.WriteFile(filepath.Join(dir, runID+".line"), []byte("stale-sentinel\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Symlink(outsideFile, filepath.Join(dir, runID+".line.tmp")); err != nil {
 					t.Fatal(err)
 				}
@@ -975,12 +989,20 @@ func TestWorkflowPollCallbackRejectsSymlinks(t *testing.T) {
 				t.Fatal("callback leaked into outside session directory")
 			}
 			if tc.expectCallback {
+				wantLine := "[JAXFLOW] spec " + runID + " finished — failure · worker — worker interrupted — no cause emitted — no report\n"
 				raw, err := os.ReadFile(ph.callbackPath(runID))
 				if err != nil {
 					t.Fatalf("expected valid callback despite stale .tmp symlink: %v", err)
 				}
-				if !strings.Contains(string(raw), "[JAXFLOW] spec "+runID) {
-					t.Fatalf("callback line = %q", string(raw))
+				if string(raw) != wantLine {
+					t.Fatalf("callback line = %q; want %q", string(raw), wantLine)
+				}
+				info, err := os.Stat(ph.callbackPath(runID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != 0o600 {
+					t.Fatalf("callback mode = %o, want 0600", info.Mode().Perm())
 				}
 			}
 		})
