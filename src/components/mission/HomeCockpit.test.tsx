@@ -27,7 +27,11 @@ vi.mock("@tanstack/react-query", () => ({
   },
 }));
 
-import MissionPage, { homeViewClickPlan, homeViewHref, parseHomeView, readHomeLocation } from "@/app/page";
+import MissionPage, { HOME_SNAPSHOT_KEY, homeViewClickPlan, homeViewHref, parseHomeView, readHomeLocation } from "@/app/page";
+import { MissionBoardProvider } from "@/features/mission/MissionBoardProvider";
+import {
+  mkActivity, mkHubProject, mkPane, mkProject, mkSeat, mkSplit, runSummary, U,
+} from "@/lib/multiSessionFixtures";
 
 const PROJECT = {
   dir: "Alpha", name: "Alpha", stage: "build", gate: null, legacyGateField: false,
@@ -58,7 +62,8 @@ function seed(over: Record<string, { data: unknown; isError: boolean; error?: un
   for (const [key, value] of Object.entries({ ...base, ...over })) harness.results.set(key, value);
 }
 
-const render = () => renderToStaticMarkup(createElement(MissionPage));
+const renderPage = () => createElement(MissionBoardProvider, null, createElement(MissionPage));
+const render = () => renderToStaticMarkup(renderPage());
 
 beforeEach(() => {
   seed();
@@ -278,7 +283,7 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
     });
     const dom = installTestDom();
     try {
-      dom.mount(createElement(MissionPage));
+      dom.mount(renderPage());
       expect(dom.findAll((el) => el.className.includes("animate-pulse")).length).toBeGreaterThan(0);
       expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
 
@@ -288,7 +293,7 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
         error: new Error("hub down"),
         dataUpdatedAt: 0,
       });
-      dom.rerender(createElement(MissionPage));
+      dom.rerender(renderPage());
 
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
       expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
@@ -315,7 +320,7 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
     });
     const dom = installTestDom();
     try {
-      dom.mount(createElement(MissionPage));
+      dom.mount(renderPage());
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
       expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
       expect(dom.container.textContent).toContain("emptyActive");
@@ -328,7 +333,7 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
         dataUpdatedAt: 0,
         errorUpdatedAt: 1000,
       });
-      dom.rerender(createElement(MissionPage));
+      dom.rerender(renderPage());
 
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
       expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(0);
@@ -342,7 +347,7 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
         dataUpdatedAt: Date.parse("2026-11-19T00:00:10.000Z"),
         errorUpdatedAt: 1000,
       });
-      dom.rerender(createElement(MissionPage));
+      dom.rerender(renderPage());
 
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
       expect(dom.findAll((el) => el.getAttribute("data-card-dir") === "Alpha")).toHaveLength(1);
@@ -353,5 +358,217 @@ describe("Home cockpit — hub readiness and initial error transitions", () => {
       dom.unmount();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("Home cockpit — optional PR metadata and scope isolation (MOA-576)", () => {
+  const PROJECTS_FRESH = {
+    data: { ok: true, data: { projects: [PROJECT], skipped: 0, reposRoot: "/repos" } },
+    isError: false,
+    dataUpdatedAt: 1000,
+  };
+  const HUB_REQUESTS = {
+    data: { ok: true, data: HUB_WITH_REQUESTS },
+    isError: false,
+    dataUpdatedAt: 1000,
+  };
+  const prPayload = () => ({ ok: true, data: { Alpha: { ok: true, prs: [], truncated: false } } });
+
+  it("keeps the first card set, known inbox and counts across pending/missing/failed/recovered PR metadata and a later refresh failure", async () => {
+    seed({
+      "mission:projects:": PROJECTS_FRESH,
+      "mission:hub:": HUB_REQUESTS,
+      "mission:cockpit-prefs": { data: COCKPIT, isError: false },
+    });
+    const dom = installTestDom();
+    try {
+      await dom.mountAsync(renderPage());
+      const cardDirs = () => dom.findAll((el) => el.getAttribute("data-card-dir") !== null).map((el) => el.getAttribute("data-card-dir"));
+      const assertStable = (stale = false) => {
+        expect(cardDirs()).toEqual(["Alpha"]);
+        expect(dom.container.textContent).toContain("title:5");
+        expect(dom.container.textContent).toContain("1 states.needs-you");
+        expect(dom.container.textContent).toContain("0 states.working");
+        if (stale) expect(dom.container.textContent).toContain("inbox.unavailable");
+        else expect(dom.container.textContent).not.toContain("inbox.unavailable");
+      };
+
+      assertStable(); // PR query pending: no optional metadata yet
+
+      harness.results.set("mission:prs:scope=mine", { data: { ok: true, data: {} }, isError: false });
+      dom.rerender(renderPage());
+      assertStable(); // missing project entry -> pr unknown
+
+      harness.results.set("mission:prs:scope=mine", { data: { ok: false, error: "gh down" }, isError: false });
+      dom.rerender(renderPage());
+      assertStable(); // initial failed envelope -> pr error stays on the card
+
+      harness.results.set("mission:prs:scope=mine", { data: prPayload(), isError: false });
+      dom.rerender(renderPage());
+      assertStable(); // recovery does not reopen the board or change counts
+
+      harness.results.set("mission:prs:scope=mine", {
+        data: prPayload(), isError: true, error: new Error("gh down"), errorUpdatedAt: 2000,
+      });
+      dom.rerender(renderPage());
+      assertStable(true); // later refresh failure retains cached scoped data + stale warning
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps mine PR data out of an all scope switch with no all result", async () => {
+    const minePr = {
+      number: 12, title: "t", isDraft: false, url: "https://x", ciState: "green", mergeReady: false,
+      author: "a", reviewDecision: "unknown/not reported", mergeStateStatus: "unknown",
+      updatedAt: "2026-11-18T10:00:00.000Z",
+    };
+    seed({
+      "mission:cockpit-prefs": { data: { ok: true, data: { revision: 1, layout: null, prScope: "mine" } }, isError: false },
+      "mission:prs:scope=mine": { data: { ok: true, data: { Alpha: { ok: true, prs: [minePr], truncated: false } } }, isError: false },
+    });
+    const dom = installTestDom();
+    try {
+      await dom.mountAsync(renderPage());
+      expect(harness.calls.some((c) => c.key === "mission:prs:scope=mine")).toBe(true);
+      expect(dom.container.textContent).toContain("PR #12");
+
+      harness.results.set("mission:cockpit-prefs", {
+        data: { ok: true, data: { revision: 2, layout: null, prScope: "all" } }, isError: false,
+      });
+      dom.rerender(renderPage());
+      expect(harness.calls.some((c) => c.key === "mission:prs:scope=all")).toBe(true);
+      expect(dom.container.textContent).not.toContain("PR #12");
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("restores the saved filter with a delayed PR and never restores scroll again on an optional-only update", async () => {
+    seed({
+      "mission:projects:": PROJECTS_FRESH,
+      "mission:hub:": HUB_REQUESTS,
+    });
+    const dom = installTestDom();
+    const scrollTo = vi.fn();
+    const main = dom.document.createElement("div");
+    main.id = "main-content";
+    Object.assign(main, { scrollHeight: 1000, clientHeight: 200, scrollTop: 0, scrollTo });
+    dom.document.body.appendChild(main);
+    (dom.window as unknown as { sessionStorage: unknown }).sessionStorage = dom.storage;
+    dom.storage.data.set(HOME_SNAPSHOT_KEY, JSON.stringify({
+      view: "projects", filter: "working", expandedKey: null, scrollTop: 120,
+    }));
+    vi.stubGlobal("requestAnimationFrame", vi.fn((cb: FrameRequestCallback) => { cb(0); return 1; }));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    try {
+      await dom.mountAsync(renderPage());
+      await vi.waitFor(() => {
+        expect(scrollTo).toHaveBeenCalledTimes(1);
+      });
+      expect(scrollTo).toHaveBeenCalledWith({ top: 120 });
+      expect(dom.container.textContent).toContain("controls.filter");
+      expect(dom.container.textContent).toContain("states.working");
+      expect(dom.container.textContent).toContain("controls.filterClear");
+
+      harness.results.set("mission:prs:scope=mine", { data: prPayload(), isError: false });
+      dom.rerender(renderPage());
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("Home cockpit — mixed grouped membership counts (MOA-576)", () => {
+  it("keeps hidden/archived/auto-hidden excluded and counts grouped, lone, Codex and active-run cards", () => {
+    const A = U("a");
+    const B = U("b");
+    const C = U("c");
+    const THREAD = U("d");
+    const hiddenAt = "2026-11-13T00:00:00.000Z";
+    const projects = [
+      mkProject({ dir: "vis" }),
+      mkProject({ dir: "grp" }),
+      mkProject({ dir: "codex" }),
+      mkProject({ dir: "run" }),
+      mkProject({ dir: "unlinked" }),
+      mkProject({ dir: "lone" }),
+      mkProject({ dir: "hidden" }),
+      mkProject({ dir: "archived", archived: true }),
+      mkProject({ dir: "auto" }),
+    ];
+    const byProject = {
+      vis: mkHubProject({ panes: [mkPane({ pane: "%1", working: true })] }),
+      grp: mkHubProject({
+        panes: [mkPane({ pane: "%2" }), mkPane({ pane: "%3", harnessSession: B })],
+        split: mkSplit({
+          seats: [
+            mkSeat({ sessionId: A, panes: [{ pane: "%2", tmuxIncarnation: "100:1000" }], activity: mkActivity({ activeRuns: [runSummary("r1")] }) }),
+            mkSeat({ sessionId: B, panes: [{ pane: "%3", tmuxIncarnation: "100:1000" }] }),
+          ],
+        }),
+      }),
+      codex: mkHubProject({
+        codexSessions: [{
+          threadId: THREAD, status: "active", activeFlags: [], sourceOk: true, working: true,
+          attention: false, pendingAttention: false, runInFlight: false, capsule: null,
+          lastEventTs: "2026-11-12T15:00:00.000Z", subagentCount: 0,
+          terminal: { pane: "%9", tmuxIncarnation: "1:1", session: "s9" },
+        }],
+      }),
+      run: mkHubProject({ activeRuns: [runSummary("r2")] }),
+      unlinked: mkHubProject({
+        split: mkSplit({
+          seats: [],
+          unlinked: mkActivity({
+            activeRuns: [runSummary("r3")],
+            activeRun: {
+              runId: "r3", startedAt: "2026-11-12T14:55:00.000Z", kind: "build", runtime: "claude",
+              target: null, count: 1, lastStep: null,
+            },
+          }),
+        }),
+      }),
+      lone: mkHubProject({
+        panes: [mkPane({ pane: "%4", harnessSession: C })],
+        split: mkSplit({ seats: [mkSeat({ sessionId: C, panes: [{ pane: "%4", tmuxIncarnation: "100:1000" }] })] }),
+      }),
+      hidden: mkHubProject(),
+      archived: mkHubProject(),
+      auto: mkHubProject(),
+    };
+    const prefs = {
+      hidden: { pinned: false, hiddenAt },
+      unlinked: { pinned: true, hiddenAt: null },
+    };
+    seed({
+      "mission:projects:": {
+        data: { ok: true, data: { projects, skipped: 0, reposRoot: "/repos" } },
+        isError: false,
+      },
+      "mission:hub:": {
+        data: {
+          ok: true,
+          data: { byProject, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs },
+        },
+        isError: false,
+      },
+    });
+    const html = render();
+    for (const dir of ["vis", "grp", "codex", "run", "unlinked", "lone"]) {
+      expect(html).toContain(`data-card-dir="${dir}"`);
+    }
+    for (const dir of ["hidden", "archived", "auto"]) {
+      expect(html).not.toContain(`data-card-dir="${dir}"`);
+    }
+    expect(html).toContain("hiddenBar:1");
+    expect(html).toContain("autoHiddenBar:1");
+    expect(html).toContain("4 states.working");
+    expect(html).toContain("3 states.idle");
+    expect(html).toContain("0 states.needs-you");
   });
 });

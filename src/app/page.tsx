@@ -8,8 +8,10 @@ import { missionEnvelope, useMission } from "@/lib/useMission";
 import { useCockpitSnapshot } from "@/lib/cockpitPrefsQuery";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 import { fetchEnvelope } from "@/lib/api";
-import { boardCards, boardShowsKey, buildMission, buildTicker, summarizeBuckets, toggleFilter } from "@/lib/mission";
+import { boardShowsKey, buildTicker, toggleFilter } from "@/lib/mission";
 import type { Mission, MissionBucket, MissionReadiness } from "@/lib/mission";
+import { withMissionOverlays } from "@/features/mission/overlays";
+import { useMissionBoard } from "@/features/mission/MissionBoardProvider";
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { ProjectsColumn } from "@/components/mission/ProjectsColumn";
@@ -17,9 +19,7 @@ import { InboxStrip } from "@/components/mission/InboxStrip";
 import { ServerPanel } from "@/components/mission/ServerPanel";
 import { MissionBlock } from "@/components/mission/MissionBlock";
 import { EventTicker } from "@/components/mission/EventTicker";
-import type { ProjectScan } from "@/types/mission";
 import type { Commit } from "@/types/mission";
-import type { HubEnvelopeData } from "@/types/workflow";
 import type { PrResult } from "@/types/mission";
 import type { WorktreeResult } from "@/types/mission";
 
@@ -136,15 +136,11 @@ function HomeCockpit() {
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, [saved]);
-  const projects = useMission<ProjectScan>("projects", 10_000);
-  const hub = useMission<HubEnvelopeData>("hub", 10_000);
+  const { base, summary, dataStamp, projectsIsError, projectsDataUpdatedAt, hubIsError, hubDataUpdatedAt } = useMissionBoard();
   const activity = useMission<Commit[]>("activity", 10_000, view === "activity");
   const worktrees = useMission<Record<string, WorktreeResult>>("worktrees", 60_000);
   const [filter, setFilter] = useState<MissionBucket | null>(null);
   const [expandedDir, setExpandedDir] = useState<string | null>(null);
-  // Stable time anchor: mission models refresh when a query delivers new data,
-  // never on every hover/keystroke re-render.
-  const [mountNow] = useState(() => Date.now());
 
   // Persist UI state only after the snapshot initialization; restore the saved scroll ONCE after
   // Home's project content is ready (later polls never force it back).
@@ -200,10 +196,11 @@ function HomeCockpit() {
   const preferencesUnavailable = cockpit.isError && cockpitSnapshot === null;
   const prScope = cockpitSnapshot?.prScope ?? "mine";
   const prs = useMission<Record<string, PrResult>>("prs", 60_000, cockpitSnapshot !== null, `scope=${prScope}`);
-  const prsEnvelope = useMemo(
-    () => (preferencesUnavailable ? { ok: false as const, error: "preferences unavailable" } : prs.data),
-    [preferencesUnavailable, prs.data],
-  );
+  const prsEnvelope = useMemo(() => {
+    if (preferencesUnavailable) return { ok: false as const, error: "preferences unavailable" };
+    if (cockpitSnapshot === null) return undefined;
+    return missionEnvelope(prs);
+  }, [preferencesUnavailable, cockpitSnapshot, prs.data, prs.isError, prs.error, prs.errorUpdatedAt]);
 
   // enhancement overlay: counts failure hides quietly (spec carve-out) — the kanban page raises
   // the visible warning for the same Linear outage.
@@ -223,26 +220,14 @@ function HomeCockpit() {
   // Fail-open: only an explicit integrations.ttyd === false hides the terminal affordances.
   const ttydEnabled = settings?.ok === true && settings.data?.integrations ? settings.data.integrations.ttyd !== false : true;
 
-  const dataStamp = Math.max(
-    projects.dataUpdatedAt, hub.dataUpdatedAt, prs.dataUpdatedAt, worktrees.dataUpdatedAt,
-  ) || mountNow;
-  // F2: worktrees is a TRAILING argument (after nowMs), never inserted before it.
-  const projectsEnvelope = useMemo(
-    () => missionEnvelope(projects),
-    [projects.data, projects.isError, projects.error, projects.errorUpdatedAt],
-  );
-  const hubEnvelope = useMemo(
-    () => missionEnvelope(hub),
-    [hub.data, hub.isError, hub.error, hub.errorUpdatedAt],
-  );
   const mission: Mission = useMemo(
-    () => buildMission(projectsEnvelope, hubEnvelope, prsEnvelope, dataStamp, worktrees.data, githubEnabled),
-    [projectsEnvelope, hubEnvelope, prsEnvelope, dataStamp, worktrees.data, githubEnabled],
+    () => withMissionOverlays(base, prsEnvelope, worktrees.data, githubEnabled),
+    [base, prsEnvelope, worktrees.data, githubEnabled],
   );
   // Restore the saved #main-content offset ONCE, only when the real board is committed: both
-  // projects and hub succeeded and readiness is no longer loading. At most three animation frames
-  // wait for the rendered range; a genuinely shorter board clamps once, a later poll never resets.
-  const boardReady = homeBoardReady(mission.readiness);
+  // required sources succeeded and readiness is ready. At most three animation frames wait for
+  // the rendered range; a genuinely shorter board clamps once, a later poll never resets.
+  const boardReady = initialized && base.readiness.kind === "ready";
   useEffect(() => {
     if (restoredRef.current || !boardReady) return;
     const element = document.getElementById("main-content");
@@ -269,18 +254,21 @@ function HomeCockpit() {
     frame = requestAnimationFrame(settle);
     return () => { if (!restoredRef.current) cancelAnimationFrame(frame); };
   }, [boardReady]);
+  const tickerStamp = Math.max(dataStamp, prs.dataUpdatedAt ?? 0, worktrees.dataUpdatedAt ?? 0);
   const ticker = useMemo(() => buildTicker(
-    mission.model.cards,
+    base.model.cards,
     Array.isArray(activity.data?.data) ? activity.data.data : [],
     prsEnvelope && prsEnvelope.ok ? prsEnvelope.data : {},
-    dataStamp,
-  ), [mission, activity.data, prsEnvelope, dataStamp]);
-  const summary = useMemo(
-    () => summarizeBuckets(mission.readiness, boardCards(mission.model.cards)),
-    [mission],
-  );
+    tickerStamp,
+  ), [base.model.cards, activity.data, prsEnvelope, tickerStamp]);
   // F3: worktrees is deliberately OUT of this array (spec §7 quiet-failure exception).
-  const staleSource = [projects, hub, view === "activity" ? activity : undefined, counts, cockpitSnapshot !== null ? prs : undefined].find((q) => q?.isError);
+  const staleSource = [
+    { isError: projectsIsError, dataUpdatedAt: projectsDataUpdatedAt },
+    { isError: hubIsError, dataUpdatedAt: hubDataUpdatedAt },
+    view === "activity" ? { isError: Boolean(activity.isError), dataUpdatedAt: activity.dataUpdatedAt ?? 0 } : undefined,
+    { isError: Boolean(counts.isError), dataUpdatedAt: counts.dataUpdatedAt ?? 0 },
+    cockpitSnapshot !== null ? { isError: Boolean(prs.isError), dataUpdatedAt: prs.dataUpdatedAt ?? 0 } : undefined,
+  ].find((q) => q?.isError);
   const lastGood = staleSource && staleSource.dataUpdatedAt > 0 ? staleSource.dataUpdatedAt : undefined;
 
   const viewHref = (next: HomeView) => homeViewHref(location.path, location.search, next);
@@ -320,9 +308,9 @@ function HomeCockpit() {
           focus, expansion or confirmation dialogs (spec AC6). The draft provider now lives in
           app/Providers.tsx above route children (M3b). */}
       <div id="home-projects" data-testid="home-projects" className={view === "projects" ? "flex flex-col gap-[22px]" : "hidden"}>
-          <InboxStrip mission={mission} ttydEnabled={ttydEnabled} onExpand={(key) => {
+          <InboxStrip mission={base} ttydEnabled={ttydEnabled} onExpand={(key) => {
             // Respond on a card the filter hides: drop the filter synchronously so the scroll finds it.
-            if (filter !== null && !boardShowsKey(mission.model.cards, filter, key)) flushSync(() => { setFilter(null); setExpandedDir(key); });
+            if (filter !== null && !boardShowsKey(base.model.cards, filter, key)) flushSync(() => { setFilter(null); setExpandedDir(key); });
             else setExpandedDir(key);
           }} />
           <ProjectsColumn

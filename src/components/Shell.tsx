@@ -6,6 +6,7 @@ import type { SidebarMode } from "@/lib/nav";
 import type { Theme } from "@/components/ThemeToggle";
 import { writeSidebarPref } from "@/lib/preferences";
 import { MissionRefreshOwner } from "@/lib/useMissionRefresh";
+import { MissionBoardProvider } from "@/features/mission/MissionBoardProvider";
 import { UnsavedFilesNotice, useFilesEditWorkspace } from "./files/FilesWorkspaceProvider";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -60,13 +61,15 @@ export function Shell({
         {tShell("skipToContent")}
       </a>
       <Sidebar mode={sidebar} onToggle={cycleSidebar} />
-      <div className="flex h-full min-w-0 flex-1 flex-col">
-        <Topbar initialTheme={initialTheme} sidebar={sidebar} onToggleSidebar={cycleSidebar} />
-        {files.dirty ? <UnsavedFilesNotice /> : null}
-        <main id="main-content" tabIndex={-1} className="jax-scroll min-h-0 flex-1 overflow-y-auto p-6">
-          {children}
-        </main>
-      </div>
+      <MissionBoardProvider>
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          <Topbar initialTheme={initialTheme} sidebar={sidebar} onToggleSidebar={cycleSidebar} />
+          {files.dirty ? <UnsavedFilesNotice /> : null}
+          <main id="main-content" tabIndex={-1} className="jax-scroll min-h-0 flex-1 overflow-y-auto p-6">
+            {children}
+          </main>
+        </div>
+      </MissionBoardProvider>
     </div>
   );
 }

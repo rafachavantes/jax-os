@@ -41,6 +41,7 @@ vi.mock("@/lib/settingsQuery", () => ({ useGeneralSettings: () => ({ data: harne
 
 import { hubStatusKey, liveSourceCount, meterShown, Topbar } from "./Topbar";
 import { requiredMissionReadiness } from "@/features/mission/buildModel";
+import { MissionBoardProvider } from "@/features/mission/MissionBoardProvider";
 
 describe("requiredMissionReadiness (shared rule, round-1 F1)", () => {
   it("is ready once both required sources resolve, loading while either is unresolved, failed when either errors", () => {
@@ -53,14 +54,14 @@ describe("requiredMissionReadiness (shared rule, round-1 F1)", () => {
 const usage = (provider: string) => ({ provider, plan: null, fiveHour: { usedPercent: 12, resetsAt: null }, weekly: null, monthly: null, models: [] });
 const RING = /<svg width="40" height="40"/g;
 function seedMission() {
-  harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
-  harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
+  harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } } });
+  harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } } });
 }
 function renderWith(payload: unknown) {
   seedMission();
   harness.subscriptions.data = payload === undefined ? undefined : { ok: true, data: payload };
   try {
-    return renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    return renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
   } finally {
     harness.subscriptions.data = undefined;
   }
@@ -68,8 +69,8 @@ function renderWith(payload: unknown) {
 
 describe("Topbar rendering", () => {
   it("renders the worst state, not a skeleton, alongside the ring slots of enabled agents", () => {
-    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
-    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
+    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } } });
+    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } } });
     const html = renderWith({
       anthropic: { ok: true, data: usage("anthropic") },
       codex: { ok: true, data: usage("codex") },
@@ -106,9 +107,9 @@ describe("liveSourceCount (spec §7, Decision 14)", () => {
 describe("Topbar — composed subtitle (spec §7, Decision 14)", () => {
   it("renders the composed key, not the static tagline", () => {
     // t() echoes only the key (this file's mock) — asserts the right key is reached, not the interpolated count; liveSourceCount/hubStatusKey's own logic has its dedicated unit test.
-    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
-    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } } });
+    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } } });
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     expect(html).toContain("topbar.liveSources");
     expect(html).toContain("topbar.hubOk");
     expect(html).not.toContain("subtitle.mission");
@@ -117,25 +118,25 @@ describe("Topbar — composed subtitle (spec §7, Decision 14)", () => {
 
 describe("Topbar — locale + theme controls move to the MobileNav drawer below md", () => {
   it("wraps LanguageSelector/ThemeToggle in a group hidden below md, shown at md+ (CSS-only split, no behaviour change at desktop)", () => {
-    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
-    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } } });
+    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } } });
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     expect(html).toContain('class="hidden items-center gap-4 md:flex"');
   });
 });
 
 describe("Topbar — AFK toggle is always in the header", () => {
   it("renders the AFK toggle on the mission route", () => {
-    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
-    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } } });
+    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } } });
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     expect(html).toContain('data-testid="afk-toggle"');
   });
 
   it("renders the AFK toggle on every other route too", () => {
     nav.pathname = "/files";
     try {
-      const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+      const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
       expect(html).toContain('data-testid="afk-toggle"');
     } finally {
       nav.pathname = "/";
@@ -156,17 +157,17 @@ describe("hubStatusKey (spec §7, Decision 14, round-1 F5 — tri-state + zero-s
 
 describe("Topbar — pit pill count-first (spec item 6)", () => {
   it("the worst-state pill renders the count before the state label", () => {
-    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
-    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } } });
+    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } } });
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     expect(html).toMatch(/>\s*0 states\.idle/);
   });
 });
 
 describe("Topbar — third ring is OpenCode GO", () => {
   it("renders an active ring (not the unavailable placeholder) for opencode data", () => {
-    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
-    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
+    harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } } });
+    harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} } } });
     harness.subscriptions.data = {
       ok: true,
       data: {
@@ -175,7 +176,7 @@ describe("Topbar — third ring is OpenCode GO", () => {
         opencode: { ok: true, data: { provider: "opencode", plan: null, fiveHour: { usedPercent: 12, resetsAt: null }, weekly: null, monthly: null, models: [] } },
       },
     };
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     harness.subscriptions.data = undefined;
     expect(html).toContain("12%");
   });
@@ -255,7 +256,7 @@ describe("Topbar — experimental subscriptions gate", () => {
     withMeters({ claude: false, codex: false, opencodeGo: false, agy: false });
     renderWith(fourResults());
     expect(tokensSpy).toHaveBeenLastCalledWith("subscriptions", 60_000, false);
-    expect(renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }))).not.toContain("<svg width=\"40\" height=\"40\"");
+    expect(renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })))).not.toContain("<svg width=\"40\" height=\"40\"");
   });
 
   it("hides one disabled provider's ring immediately while the others stay visible", () => {
@@ -283,7 +284,7 @@ describe("Topbar — initial query failure and in-place loading -> isError trans
 
   it("initial hub query failure (data undefined, isError true) renders hubDegraded and drops the pulsing placeholder", () => {
     harness.mission.set("projects", {
-      data: { ok: true, data: { projects: [], skipped: 0 } },
+      data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } },
       isError: false,
       dataUpdatedAt: 1,
     });
@@ -293,7 +294,7 @@ describe("Topbar — initial query failure and in-place loading -> isError trans
       error: new Error("hub down"),
       dataUpdatedAt: 0,
     });
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     expect(html).toContain("topbar.hubDegraded");
     expect(html).not.toContain("topbar.hubLoading");
     expect(html).not.toContain("animate-pulse");
@@ -302,14 +303,14 @@ describe("Topbar — initial query failure and in-place loading -> isError trans
   it("initial failure of both projects and hub renders noSources without a pulsing placeholder", () => {
     harness.mission.set("projects", { data: undefined, isError: true, error: new Error("projects down"), dataUpdatedAt: 0 });
     harness.mission.set("hub", { data: undefined, isError: true, error: new Error("hub down"), dataUpdatedAt: 0 });
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     expect(html).toContain("topbar.noSources");
     expect(html).not.toContain("animate-pulse");
   });
 
   it("in-place loading -> isError transition on mounted Topbar recomputes hubStatusKey, liveCount, pillReadiness and drops animate-pulse", () => {
     harness.mission.set("projects", {
-      data: { ok: true, data: { projects: [], skipped: 0 } },
+      data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } },
       isError: false,
       dataUpdatedAt: 1,
     });
@@ -322,7 +323,7 @@ describe("Topbar — initial query failure and in-place loading -> isError trans
 
     const dom = installTestDom();
     try {
-      dom.mount(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+      dom.mount(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
       expect(dom.container.textContent).toContain("topbar.hubLoading");
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(1);
 
@@ -332,7 +333,7 @@ describe("Topbar — initial query failure and in-place loading -> isError trans
         error: new Error("hub down"),
         dataUpdatedAt: 0,
       });
-      dom.rerender(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+      dom.rerender(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
 
       expect(dom.container.textContent).toContain("topbar.hubDegraded");
       expect(dom.container.textContent).not.toContain("topbar.hubLoading");
@@ -345,7 +346,7 @@ describe("Topbar — initial query failure and in-place loading -> isError trans
         error: new Error("projects down"),
         dataUpdatedAt: 0,
       });
-      dom.rerender(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+      dom.rerender(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
       expect(dom.container.textContent).toContain("topbar.noSources");
       expect(dom.findAll((el) => el.className.includes("animate-pulse"))).toHaveLength(0);
     } finally {

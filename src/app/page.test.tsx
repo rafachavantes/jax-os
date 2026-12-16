@@ -31,20 +31,32 @@ vi.mock("@/lib/useMission", async (importOriginal) => {
   };
 });
 const summarizeBucketsSpy = vi.hoisted(() => vi.fn((_readiness: unknown, _cards: unknown[]) => ({ counts: { "needs-you": 0, stuck: 0, working: 0, idle: 0 }, worst: "idle" })));
-const buildMissionSpy = vi.hoisted(() => vi.fn(() => ({
-  readiness: { kind: "ready" },
-  model: {
-    cards: [], uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
-    inbox: [], inboxTotalCount: 0, inboxPrRemainder: 0, prTruncatedAny: false,
-    codexSource: "ok", tmuxSource: "ok",
-  },
-})));
-vi.mock("@/lib/mission", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/mission")>();
+vi.mock("@/features/mission/actions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/mission/actions")>();
   return {
     ...actual,
-    buildMission: buildMissionSpy,
     summarizeBuckets: summarizeBucketsSpy,
+  };
+});
+const buildMissionBaseSpy = vi.hoisted(() => vi.fn());
+vi.mock("@/features/mission/buildModel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/mission/buildModel")>();
+  buildMissionBaseSpy.mockImplementation(actual.buildMissionBase);
+  return {
+    ...actual,
+    buildMissionBase: buildMissionBaseSpy,
+  };
+});
+const withMissionOverlaysSpy = vi.hoisted(() => vi.fn());
+vi.mock("@/features/mission/overlays", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/mission/overlays")>();
+  withMissionOverlaysSpy.mockImplementation(actual.withMissionOverlays);
+  return {
+    ...actual,
+    withMissionOverlays: (...args: Parameters<typeof actual.withMissionOverlays>) => {
+      withMissionOverlaysSpy(...args);
+      return actual.withMissionOverlays(...args);
+    },
   };
 });
 vi.mock("@/components/mission/PitCounts", () => ({ PitCounts: () => createElement("div", null, "pits") }));
@@ -58,10 +70,33 @@ vi.mock("@/components/mission/ActivityFeed", () => ({ ActivityFeed: () => create
 
 import { boardCards, toggleFilter, type MissionCard } from "@/lib/mission";
 import { createAnswerDraftStore, draftKeys, draftUpdater, initialDraft, settleAnswer } from "@/components/mission/AnswerDrafts";
+import { MissionBoardProvider } from "@/features/mission/MissionBoardProvider";
 import { installTestDom } from "@/spa/testDom";
 import MissionPage, {
   HOME_SNAPSHOT_KEY, homeBoardReady, homeViewHref, parseHomeSnapshot, parseHomeView, readHomeSnapshot, writeHomeSnapshot,
 } from "./page";
+
+const VALID_PROJECTS = {
+  data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } },
+  isError: false,
+  dataUpdatedAt: 0,
+  error: undefined,
+};
+const VALID_HUB = {
+  data: {
+    ok: true,
+    data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok", prefs: {} },
+  },
+  isError: false,
+  dataUpdatedAt: 0,
+  error: undefined,
+};
+
+const renderPage = () => createElement(MissionBoardProvider, null, createElement(MissionPage));
+
+beforeEach(() => {
+  harness.perEndpoint = { projects: VALID_PROJECTS, hub: VALID_HUB };
+});
 
 describe("MissionPage retained poll data", () => {
   afterEach(() => {
@@ -75,7 +110,16 @@ describe("MissionPage retained poll data", () => {
       dataUpdatedAt: 1_700_000_000_000,
       error: new Error("down"),
     };
-    const html = renderToStaticMarkup(createElement(MissionPage));
+    harness.perEndpoint = {
+      ...harness.perEndpoint,
+      projects: {
+        data: { ok: true, data: { projects: [], skipped: 0, reposRoot: "" } },
+        isError: true,
+        dataUpdatedAt: 1_700_000_000_000,
+        error: new Error("down"),
+      },
+    };
+    const html = renderToStaticMarkup(renderPage());
     expect(html).toContain("inbox.unavailable");
     expect(html).toContain("projects");
     expect(useMissionSpy).not.toHaveBeenCalledWith("agents", expect.anything());
@@ -83,7 +127,11 @@ describe("MissionPage retained poll data", () => {
 
   it("shows a warning without fake data on initial failure", () => {
     harness.mission = { data: undefined, isError: true, dataUpdatedAt: 0, error: new Error("down") };
-    const html = renderToStaticMarkup(createElement(MissionPage));
+    harness.perEndpoint = {
+      ...harness.perEndpoint,
+      projects: { data: undefined, isError: true, dataUpdatedAt: 0, error: new Error("down") },
+    };
+    const html = renderToStaticMarkup(renderPage());
     expect(html).toContain("inbox.unavailable");
   });
 });
@@ -95,9 +143,11 @@ describe("MissionPage worktrees is a quiet-failure source (plan review round 1, 
 
   it("never raises the page-level warning on its own, even with every other source fine", () => {
     harness.mission = { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false, dataUpdatedAt: 1_700_000_000_000, error: undefined };
-    harness.perEndpoint = { worktrees: { data: undefined, isError: true, dataUpdatedAt: 0, error: new Error("down") } };
-    const html = renderToStaticMarkup(createElement(MissionPage));
-    // fails before Step 8's page.tsx edit lands -- today's page.tsx never fetches "worktrees"
+    harness.perEndpoint = {
+      ...harness.perEndpoint,
+      worktrees: { data: undefined, isError: true, dataUpdatedAt: 0, error: new Error("down") },
+    };
+    const html = renderToStaticMarkup(renderPage());
     expect(useMissionSpy).toHaveBeenCalledWith("worktrees", expect.anything());
     expect(html).not.toContain("inbox.unavailable");  // F3's own regression guard
   });
@@ -114,7 +164,7 @@ describe("toggleFilter — click-to-filter (round-1 F7)", () => {
 describe("MissionPage keeps the ticker/server grid inside the viewport (mobile overflow fix)", () => {
   it("constrains the grid and its children so mono truncate rows can't force horizontal scroll", () => {
     harness.mission = { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false, dataUpdatedAt: 1_700_000_000_000, error: undefined };
-    const html = renderToStaticMarkup(createElement(MissionPage));
+    const html = renderToStaticMarkup(renderPage());
     expect(html).toContain('class="grid min-w-0 items-start gap-4 [&amp;&gt;*]:min-w-0 lg:grid-cols-[1.6fr_1fr]"');
     expect(html).toContain("min-w-0 max-w-[1320px]");
   });
@@ -123,7 +173,7 @@ describe("MissionPage keeps the ticker/server grid inside the viewport (mobile o
 describe("MissionPage renders MissionBlock above InboxStrip (spec §10)", () => {
   it("renders the mission block before the inbox strip in the output", () => {
     harness.mission = { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false, dataUpdatedAt: 1_700_000_000_000, error: undefined };
-    const html = renderToStaticMarkup(createElement(MissionPage));
+    const html = renderToStaticMarkup(renderPage());
     expect(html).toContain("missionblock");
     expect(html.indexOf("missionblock")).toBeLessThan(html.indexOf("inbox"));
   });
@@ -131,7 +181,8 @@ describe("MissionPage renders MissionBlock above InboxStrip (spec §10)", () => 
 
 describe("MissionPage threads githubEnabled from settings (diff review e52d9e6dc555 F1/F3)", () => {
   beforeEach(() => {
-    buildMissionSpy.mockClear();
+    buildMissionBaseSpy.mockClear();
+    withMissionOverlaysSpy.mockClear();
   });
 
   it("passes githubEnabled=false when settings say github is off (F1)", () => {
@@ -141,22 +192,20 @@ describe("MissionPage threads githubEnabled from settings (diff review e52d9e6dc
       dataUpdatedAt: 0,
       error: undefined,
     };
-    renderToStaticMarkup(createElement(MissionPage));
-    expect(buildMissionSpy).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.any(Number), expect.anything(), false);
+    renderToStaticMarkup(renderPage());
+    expect(withMissionOverlaysSpy).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), false);
   });
 
   it("settings still loading (undefined data): githubEnabled stays true, not false (F1)", () => {
     harness.mission = { data: undefined, isError: false, dataUpdatedAt: 0, error: undefined };
-    renderToStaticMarkup(createElement(MissionPage));
-    // Every source (including the settings hook) resolves to undefined data here, so only the
-    // trailing githubEnabled arg carries a defined value to assert on.
-    expect(buildMissionSpy).toHaveBeenCalledWith(undefined, undefined, undefined, expect.any(Number), undefined, true);
+    renderToStaticMarkup(renderPage());
+    expect(withMissionOverlaysSpy).toHaveBeenCalledWith(expect.anything(), undefined, undefined, true);
   });
 
   it("settings query errored (ok:false): githubEnabled stays true, not false (F1)", () => {
     harness.mission = { data: { ok: false, error: "x" }, isError: false, dataUpdatedAt: 0, error: undefined };
-    renderToStaticMarkup(createElement(MissionPage));
-    expect(buildMissionSpy).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.any(Number), expect.anything(), true);
+    renderToStaticMarkup(renderPage());
+    expect(withMissionOverlaysSpy).toHaveBeenCalledWith(expect.anything(), undefined, expect.anything(), true);
   });
 });
 
@@ -173,7 +222,7 @@ describe("MissionPage counts board cards (multi-session cards, spec §12)", () =
     const s1 = { ...base, dir: "p", key: "p#session:A", headline: "idle" as const };
     const s2 = { ...base, dir: "p", key: "p#session:B", headline: "working" as const };
     const cards = [{ ...base, group: { cards: [s1, s2], footer: null } }];
-    buildMissionSpy.mockReturnValueOnce({
+    buildMissionBaseSpy.mockReturnValueOnce({
       readiness: { kind: "ready" } as const,
       model: {
         cards, uncardedProjectNames: [], historicalTruncated: false, skipped: 0,
@@ -183,7 +232,7 @@ describe("MissionPage counts board cards (multi-session cards, spec §12)", () =
     } as never);
     summarizeBucketsSpy.mockClear();
     harness.mission = { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false, dataUpdatedAt: 0, error: undefined };
-    renderToStaticMarkup(createElement(MissionPage));
+    renderToStaticMarkup(renderPage());
     expect(summarizeBucketsSpy).toHaveBeenCalled();
     expect(summarizeBucketsSpy.mock.calls.at(-1)![1]).toEqual(boardCards(cards));
   });
@@ -222,7 +271,7 @@ describe("Home snapshot initialization and scroll readiness (M3b corrections)", 
   });
 
   it("does not read the saved snapshot during the first render, so server and client markup match", () => {
-    harness.perEndpoint = {};
+    harness.perEndpoint = { projects: VALID_PROJECTS, hub: VALID_HUB };
     harness.mission = { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false, dataUpdatedAt: 1, error: undefined };
     const storage = {
       getItem: (k: string) => k === HOME_SNAPSHOT_KEY ? JSON.stringify({ view: "activity", filter: "working", expandedKey: "x", scrollTop: 99 }) : null,
@@ -232,7 +281,7 @@ describe("Home snapshot initialization and scroll readiness (M3b corrections)", 
       sessionStorage: storage, location: { pathname: "/", search: "" }, addEventListener: () => {}, removeEventListener: () => {},
     });
     try {
-      const html = renderToStaticMarkup(createElement(MissionPage));
+      const html = renderToStaticMarkup(renderPage());
       expect(html).toContain('data-testid="home-projects" class="flex flex-col gap-[22px]"');
       expect(html).toContain('data-testid="home-activity" class="hidden"');
     } finally {
@@ -270,11 +319,12 @@ describe("MissionPage gates the Activity observer by visible view", () => {
   it("enables mission/activity only while Activity is visible and shows its error only there", async () => {
     harness.mission = { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false, dataUpdatedAt: 1, error: undefined };
     harness.perEndpoint = {
+      ...harness.perEndpoint,
       activity: { data: undefined, isError: true, dataUpdatedAt: 0, error: new Error("git down") },
     };
     const dom = installTestDom();
     try {
-      await dom.mountAsync(createElement(MissionPage));
+      await dom.mountAsync(renderPage());
       const activityCall = () => useMissionSpy.mock.calls.filter((call) => call[0] === "activity").at(-1);
       expect(activityCall()?.[2]).toBe(false);
       expect(dom.container.textContent).not.toContain("inbox.unavailable");

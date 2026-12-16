@@ -3,18 +3,14 @@
 import { PanelLeft } from "lucide-react";
 import { Link, useLocation } from "react-router";
 import { useLocale, useTranslations } from "use-intl";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { navItemFor } from "@/lib/nav";
+import type { MissionBucket } from "@/lib/mission";
 import type { SidebarMode } from "@/lib/nav";
-import { missionEnvelope, useMission } from "@/lib/useMission";
 import { useGeneralSettings } from "@/lib/settingsQuery";
 import { effectiveSubscriptions, type SubscriptionIntegrations } from "@/types/settings";
 import { useTokensApi } from "@/lib/useTokensApi";
-import { boardCards, buildMission, summarizeBuckets } from "@/lib/mission";
-import type { MissionBucket } from "@/lib/mission";
-import { requiredMissionReadiness } from "@/features/mission/buildModel";
-import type { ProjectScan } from "@/types/mission";
-import type { HubEnvelopeData } from "@/types/workflow";
+import { useMissionBoard } from "@/features/mission/MissionBoardProvider";
 import type { ProviderResult, SubscriptionsPayload } from "@/types/tokens";
 import { AfkToggle } from "./mission/AfkToggle";
 import { PROVIDERS } from "./tokens/SubscriptionCards";
@@ -84,11 +80,10 @@ export function Topbar({
   const tMission = useTranslations("mission");
   const tTokens = useTranslations("tokens.subscriptions");
   const locale = useLocale();
-  // Decision 4: the worst-state pill reads mission/projects + mission/hub only — never
-  // mission/agents (tmux session count), so it never changes when the agent count does
-  // with no card-state change (§10 AC 5). `prs` is never needed for a headline.
-  const projects = useMission<ProjectScan>("projects", 10_000);
-  const hub = useMission<HubEnvelopeData>("hub", 10_000);
+  // Decision 4: the worst-state pill reads the shared provider (required sources only) —
+  // never mission/agents (tmux session count), so it never changes when the agent count does
+  // with no card-state change (§10 AC 5). Optional PR metadata never affects it.
+  const { base, summary, projectsEnvelope, hubEnvelope } = useMissionBoard();
   // The experimental quota meters are gated by integrations.subscriptions (falling back to
   // the agent switches). Wait for settings before polling so a fully-off profile never hits
   // /api/tokens/subscriptions at all.
@@ -113,30 +108,7 @@ export function Topbar({
   useEffect(() => {
     if (shownProviders.length === 0) setDetailsOpen(false);
   }, [shownProviders.length]);
-  const [mountNow] = useState(() => Date.now());
-  const dataStamp = Math.max(projects.dataUpdatedAt, hub.dataUpdatedAt) || mountNow;
-
-  const projectsEnvelope = useMemo(
-    () => missionEnvelope(projects),
-    [projects.data, projects.isError, projects.error, projects.errorUpdatedAt],
-  );
-  const hubEnvelope = useMemo(
-    () => missionEnvelope(hub),
-    [hub.data, hub.isError, hub.error, hub.errorUpdatedAt],
-  );
-  const mission = useMemo(
-    () => buildMission(projectsEnvelope, hubEnvelope, undefined, dataStamp),
-    [projectsEnvelope, hubEnvelope, dataStamp],
-  );
-  const liveCount = liveSourceCount(projectsEnvelope?.ok, hubEnvelope?.ok, mission.model.tmuxSource, mission.model.codexSource);
-  const pillReadiness = useMemo(
-    () => requiredMissionReadiness(projectsEnvelope, hubEnvelope),
-    [projectsEnvelope, hubEnvelope],
-  );
-  const summary = useMemo(
-    () => summarizeBuckets(pillReadiness, boardCards(mission.model.cards)),
-    [pillReadiness, mission],
-  );
+  const liveCount = liveSourceCount(projectsEnvelope?.ok, hubEnvelope?.ok, base.model.tmuxSource, base.model.codexSource);
 
   return (
     <header className="flex h-[66px] flex-none items-center gap-4 border-b border-line bg-surface px-4 md:px-6">
@@ -169,7 +141,7 @@ export function Topbar({
           <span className="h-[7px] w-[7px] rounded-full bg-current [animation:jax-pulse_1.6s_infinite]" />
           {summary.counts[summary.worst]} {tMission(`states.${summary.worst}`)}
         </Link>
-      ) : (pillReadiness.kind === "loading" || pillReadiness.kind === "failed") && pillReadiness.pending.length > 0 ? (
+      ) : (base.readiness.kind === "loading" || base.readiness.kind === "failed") && base.readiness.pending.length > 0 ? (
         <div className="hidden h-9 w-28 flex-none animate-pulse rounded-full bg-surface-2 sm:block" />
       ) : null}
 
