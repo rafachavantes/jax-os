@@ -2,7 +2,7 @@
 
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useRef } from "react";
-import { UNSAFE_LocationContext } from "react-router";
+import { useLocation } from "react-router";
 import { apiGetEnvelope } from "@/api/client";
 import { HUB_QUERY_KEY } from "./prefsAction";
 
@@ -207,8 +207,7 @@ export function createMissionRefresh(
 
 export function MissionRefreshOwner() {
   const queryClient = useContext(QueryClientContext);
-  const locationContext = useContext(UNSAFE_LocationContext);
-  const pathname = (locationContext as { location?: { pathname?: string } } | null)?.location?.pathname ?? null;
+  const { pathname } = useLocation();
   const controllerRef = useRef<{ client: QueryClient; controller: MissionRefreshController } | null>(null);
   const wasHome = useRef(pathname === "/");
 
