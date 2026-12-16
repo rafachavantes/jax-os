@@ -52,7 +52,7 @@ function seed(over: Record<string, { data: unknown; isError: boolean; error?: un
     "mission:worktrees:": { data: { ok: true, data: {} }, isError: false },
     "mission:alerts": { data: { ok: true, data: [] }, isError: false },
     "mission:alerts:null": { data: { ok: true, data: [] }, isError: false },
-    "health:24h": { data: { ok: true, data: { latest: null, cores: 8, series: [], spark: [], services: null } }, isError: false },
+    "health:latest": { data: { ok: true, data: { latest: null } }, isError: false },
     "mission-block:current": { data: { ok: true, data: null }, isError: false },
   };
   for (const [key, value] of Object.entries({ ...base, ...over })) harness.results.set(key, value);
