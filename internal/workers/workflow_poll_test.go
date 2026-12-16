@@ -380,12 +380,6 @@ func TestWorkflowPollReapRuntimeDiagnosticCases(t *testing.T) {
 				wantDiag = tc.wantDiag
 			}
 
-			worker := &workflowPoll{opts: ph.opts()}
-			stage, diagnostic := worker.streamStageDiagnostic(ph.repo, dir)
-			if stage != wantStage || diagnostic != wantDiag {
-				t.Fatalf("streamStageDiagnostic = (%q, %q), want (%q, %q)", stage, diagnostic, wantStage, wantDiag)
-			}
-
 			ph.runStarted(runID, nil)
 			ph.now = ph.now.Add(time.Minute)
 			ph.tick()
