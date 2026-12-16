@@ -504,7 +504,7 @@ describe("ProjectsColumn — hub readiness guard (no idle-card flash)", () => {
         ],
         { hiddenCount: 1, autoHiddenCount: 1 },
       ),
-      readiness: { kind: "loading", pending: ["hub", "prs"] },
+      readiness: { kind: "loading", pending: ["hub"] },
     };
     const html = renderToStaticMarkup(createElement(ProjectsColumn, {
       reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {},
@@ -518,7 +518,7 @@ describe("ProjectsColumn — hub readiness guard (no idle-card flash)", () => {
   it("exits skeleton and renders cards when hub failed (not pending)", () => {
     const mission: Mission = {
       ...missionWithVisibility([{ dir: "v", visibility: "visible" as const }]),
-      readiness: { kind: "failed", failed: ["hub"], pending: ["prs"] },
+      readiness: { kind: "failed", failed: ["hub"], pending: [] },
     };
     const html = renderToStaticMarkup(createElement(ProjectsColumn, {
       reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {},
@@ -527,15 +527,19 @@ describe("ProjectsColumn — hub readiness guard (no idle-card flash)", () => {
     expect(html).toContain('data-card-dir="v"');
   });
 
-  it("exits skeleton and renders cards when only prs is pending", () => {
+  it("renders cards immediately for a ready mission carrying pending or failed PR card metadata", () => {
     const mission: Mission = {
-      ...missionWithVisibility([{ dir: "v", visibility: "visible" as const }]),
-      readiness: { kind: "loading", pending: ["prs"] },
+      ...missionWithVisibility([
+        { dir: "v", visibility: "visible" as const, pr: { status: "loading" } },
+        { dir: "e", visibility: "visible" as const, pr: { status: "error", error: "gh down" } },
+      ]),
+      readiness: { kind: "ready" },
     };
     const html = renderToStaticMarkup(createElement(ProjectsColumn, {
       reposRoot: REPOS_ROOT_DISPLAY, mission, counts: null, expandedDir: null, onToggleExpand: () => {},
     }));
     expect(html).not.toContain("animate-pulse");
     expect(html).toContain('data-card-dir="v"');
+    expect(html).toContain('data-card-dir="e"');
   });
 });

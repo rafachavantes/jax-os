@@ -233,13 +233,13 @@ export function ProjectsColumn({ navigation, mission, reposRoot, counts, filter 
     }
   }
 
-  // Both `projects` and `hub` must settle before showing cards or empty/disclosure state:
-  // `projects` defines the card list, and `hub` supplies visibility preferences (pin/hide) and live
-  // session state. Once `hub` fails (no longer pending), the column exits the skeleton so cards
-  // still render with degraded status; `prs` never gates this column.
+  // Both required sources `projects` and `hub` must settle before showing cards or
+  // empty/disclosure state: `projects` defines the card list, and `hub` supplies visibility
+  // preferences (pin/hide) and live session state. Once `hub` fails (no longer pending), the
+  // column exits the skeleton so cards still render with degraded status. Optional PR/worktree
+  // metadata never gates this column.
   const projectsUnresolved =
-    (readiness.kind === "loading" || readiness.kind === "failed") &&
-    (readiness.pending.includes("projects") || readiness.pending.includes("hub"));
+    (readiness.kind === "loading" || readiness.kind === "failed") && readiness.pending.length > 0;
 
   // Phase 3 §10: non-visible cards never render in the main grid — each gets a per-project
   // management row below instead. Declared here (not in the else branch that builds `body`)

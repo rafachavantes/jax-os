@@ -29,12 +29,13 @@ vi.mock("@/lib/settingsQuery", () => ({
 }));
 
 const board = vi.hoisted(() => ({ mission: undefined as unknown }));
-vi.mock("@/lib/mission", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/mission")>();
-  return { ...actual, buildMission: () => board.mission };
+vi.mock("@/features/mission/buildModel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/mission/buildModel")>();
+  return { ...actual, buildMissionBase: () => board.mission };
 });
 
 import type { Mission, MissionCard } from "@/lib/mission";
+import { MissionBoardProvider } from "@/features/mission/MissionBoardProvider";
 import { Topbar } from "./Topbar";
 
 const base: MissionCard = {
@@ -79,7 +80,7 @@ describe("Topbar pill counts board cards, never group headers or hidden cards", 
     harness.calls = [];
     harness.mission.set("projects", { data: { ok: true, data: { projects: [], skipped: 0 } } });
     harness.mission.set("hub", { data: { ok: true, data: { byProject: {}, historicalTruncated: false, codexSource: "ok", tmuxSource: "ok" } } });
-    const html = renderToStaticMarkup(createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} }));
+    const html = renderToStaticMarkup(createElement(MissionBoardProvider, null, createElement(Topbar, { initialTheme: "dark", sidebar: "expanded", onToggleSidebar: () => {} })));
     // needs-you: group A card + hidden group card (skipped) → 1; working: B + plain w → 2.
     expect(html).toContain("1 states.needs-you");
     expect(html).not.toContain("2 states.needs-you");

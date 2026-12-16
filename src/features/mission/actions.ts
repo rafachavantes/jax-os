@@ -3,24 +3,14 @@ import type { Envelope } from "@/lib/api";
 import type { ProjectStage } from "@/types/mission";
 import type { CancelRequest, MissionBucket, MissionBucketSummary, MissionCard, MissionCounts, MissionModel, MissionPendingQuestion, MissionReadiness, MissionState, PendingAction, StripPresentation, StripTitle, StripWarning } from "./types";
 
-// Finding 8 (branch review, LOW): the title/warning branch was inline JSX in InboxStrip, so a
-// mistake there could only be caught by rendering the component — the repo has no react-testing
-// infra and adding one is out of scope for a LOW finding. Pulled the decision into this pure
-// function instead so the adversarial readiness/model combinations are tested directly, the same
-// way buildMission's own branches are.
+// Title/warning branch pulled out of InboxStrip so the adversarial readiness/model combinations
+// are tested directly, the same way buildMission's own branches are.
 //
-// M2 plan F1: attention membership comes only from projects/hub (queries + panes), never from
-// PRs. `readiness` still describes the whole page (buildMission is unchanged — per-card PR
-// unavailable/partial/error stays visible, and a true projects/hub failure stays visible here),
-// but a PR-only pending/degraded source must not make a fully known attention set look
-// uncertain: a non-empty board with zero known requests is allowed the confident empty title,
-// and a genuinely empty board too. This supersedes the historical rule that PR pending/failed
-// must prevent a confident empty attention strip, including branch F3's zero-card PR-only
-// warning: only projects/hub failures get a warning here now.
+// Attention membership comes only from the required sources (projects/hub), never from PRs. A
+// `loading` required source leaves membership unknown; a `failed` required source always shows
+// its warning, retaining known rows when available. PR metadata stays on the card.
 export function stripPresentation(readiness: MissionReadiness, model: MissionModel): StripPresentation {
-  // `prs` is the one source that no longer produces attention; every other pending/failed source
-  // (projects, hub) still leaves membership genuinely unknown.
-  const attentionPending = readiness.kind === "loading" && readiness.pending.some((s) => s !== "prs");
+  const attentionPending = readiness.kind === "loading";
   const title: StripTitle =
     readiness.kind === "failed" || attentionPending
       ? { kind: "unknown" }
@@ -48,8 +38,8 @@ export function bucketOf(headline: MissionState): MissionBucket | null {
 }
 
 // Gated on readiness (mirrors stripPresentation's gate, spec §7): loading/failed must
-// never render a confident "0 working" -- caller shows a skeleton when null. `degraded`
-// (prs-only) computes normally; a PR outage never affects card headlines.
+// never render a confident "0 working" -- caller shows a skeleton when null. Optional PR metadata
+// never affects card headlines or readiness.
 export function summarizeBuckets(readiness: MissionReadiness, cards: MissionCard[]): MissionBucketSummary {
   if (readiness.kind === "loading" || readiness.kind === "failed") return { counts: null, worst: null };
   const counts: MissionCounts = { "needs-you": 0, stuck: 0, working: 0, idle: 0 };

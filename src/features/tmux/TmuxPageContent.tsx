@@ -9,7 +9,7 @@ import type { HubEnvelopeData } from "@/types/workflow";
 import { useMission } from "@/lib/useMission";
 import { buildMission, paneAccessSelector, postWorkflowAction, type Mission, type MissionCard, type MissionPane } from "@/lib/mission";
 import { findMobilePane } from "@/lib/mosaicView";
-import { pillReadinessOf } from "@/components/Topbar";
+import { requiredMissionReadiness } from "@/features/mission/buildModel";
 import { accessLifecycle, controlStateReducer, initialAccessLifecycle } from "@/components/sessions/TerminalPanel";
 import { Mosaic } from "@/components/sessions/Mosaic";
 import { MosaicCellDetail } from "@/components/sessions/MosaicCellDetail";
@@ -291,7 +291,7 @@ export function SessionsPageInner() {
     () => (view === "detail" ? null : buildMission(projects.data, hub.data, undefined, dataStamp)),
     [projects.data, hub.data, dataStamp, view],
   );
-  const readiness = pillReadinessOf(projects.data, hub.data);
+  const readiness = requiredMissionReadiness(projects.data, hub.data);
   const panesTailData = panesTail.data?.ok ? panesTail.data.data : null;
   const sessions = agents.data?.ok ? agents.data.data : null;
   const ttyd = config.data?.ok ? config.data.data : null;

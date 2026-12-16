@@ -268,23 +268,20 @@ export type MissionModel = {
   reposRoot: string;
 };
 
-export type SourceName = "projects" | "hub" | "prs";
+export type SourceName = "projects" | "hub";
 
-// Confidence about the three sources — NOT data. There is deliberately no "empty" variant here:
-// the empty title is a two-clause check the caller makes against `model` itself
-// (readiness.kind === "ready" && model.inboxTotalCount === 0, InboxStrip's job, Task 8), not a
-// type-level claim this module enforces. TypeScript is structural and cannot make a variant
-// "unconstructible" — an earlier draft claimed exactly that about {kind:"empty"} and it wasn't
-// true (cold review round 3, Finding 8).
+// Confidence about the two required sources (projects and hub) — NOT data. PR metadata is
+// optional and never affects readiness; it lives independently on each card's `pr` field. There
+// is deliberately no "empty" variant here: the empty title is a two-clause check the caller makes
+// against `model` itself (readiness.kind === "ready" && model.inboxTotalCount === 0, InboxStrip's
+// job), not a type-level claim this module enforces.
 export type MissionReadiness =
   | { kind: "loading"; pending: SourceName[] }
-  // `pending` here too (post-merge cold review, Finding 4, MEDIUM): a failed backbone source
-  // (e.g. `hub`) does not imply `projects` has resolved — the two are independent envelopes, and
-  // dropping `projects`'s own still-loading status here left ProjectsColumn with no way to tell
-  // "hub failed, projects still in flight" apart from "hub failed, projects already resolved
-  // empty" — it fell through to a false empty state (Task 9).
+  // `pending` here too: a failed required source (e.g. `hub`) does not imply `projects` has
+  // resolved — the two are independent envelopes, and dropping `projects`'s own still-loading
+  // status here left ProjectsColumn with no way to tell "hub failed, projects still in flight"
+  // apart from "hub failed, projects already resolved empty".
   | { kind: "failed"; failed: SourceName[]; pending: SourceName[] }
-  | { kind: "degraded"; degraded: SourceName[] }
   | { kind: "ready" };
 
 export type Mission = { readiness: MissionReadiness; model: MissionModel };
