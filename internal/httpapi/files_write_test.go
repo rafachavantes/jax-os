@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -684,5 +687,270 @@ func TestFilesWriteRoutesRejectDisabledVault(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func fetchIndexPaths(env *testEnv, ctx context.Context, scope string) (map[string]bool, error) {
+	req := request("GET", "/api/files/index?scope="+url.QueryEscape(scope), "").WithContext(ctx)
+	rec := httptest.NewRecorder()
+	env.srv.Handler().ServeHTTP(rec, req)
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		return nil, fmt.Errorf("decode index: %w", err)
+	}
+	if body["ok"] != true {
+		return nil, fmt.Errorf("index not ok: %v", body)
+	}
+	out := make(map[string]bool)
+	rows, _ := body["data"].([]any)
+	for _, row := range rows {
+		entry, _ := row.(map[string]any)
+		root, _ := entry["root"].(string)
+		rel, _ := entry["rel"].(string)
+		out[root+":"+rel] = true
+	}
+	return out, nil
+}
+
+func indexPaths(t *testing.T, env *testEnv, scope string) map[string]bool {
+	t.Helper()
+	out, err := fetchIndexPaths(env, context.Background(), scope)
+	if err != nil {
+		t.Fatalf("index %q: %v", scope, err)
+	}
+	return out
+}
+
+func newOverlappingFilesEnv(t *testing.T) (*testEnv, string) {
+	t.Helper()
+	env, repos := newFilesEnv(t)
+	vault := filepath.Join(repos, "vault")
+	writeRepoFile(t, filepath.Join(repos, "project", "base.txt"), "base")
+	writeRepoFile(t, filepath.Join(vault, "vnote.txt"), "note")
+	writeSettingsFile(t, env.jaxosHome, `{"reposRoot": "`+repos+`", "vaultPath": "`+vault+`", "integrations": {"vault": true}}`)
+	return env, repos
+}
+
+func TestFilesIndexRefreshesImmediatelyAfterConfirmedPathWrites(t *testing.T) {
+	env, _ := newOverlappingFilesEnv(t)
+	scopes := []string{"all", "vault", "repo:project", "repo:vault"}
+	prime := func() {
+		for _, scope := range scopes {
+			_ = indexPaths(t, env, scope)
+		}
+	}
+	assertPresent := func(label string, scope string, present, absent []string) {
+		t.Helper()
+		paths := indexPaths(t, env, scope)
+		for _, key := range present {
+			if !paths[key] {
+				t.Fatalf("%s: %s missing %s in %v", label, scope, key, paths)
+			}
+		}
+		for _, key := range absent {
+			if paths[key] {
+				t.Fatalf("%s: %s still has %s", label, scope, key)
+			}
+		}
+	}
+
+	// create
+	prime()
+	body := postJSON(t, env, "/api/files/create", map[string]any{
+		"root": "repos", "relParentDir": "project", "basename": "created.txt", "kind": "file",
+	}, nil)
+	if body["ok"] != true {
+		t.Fatalf("create = %v", body)
+	}
+	assertPresent("create", "all", []string{"repos:project/created.txt"}, nil)
+	assertPresent("create", "repo:project", []string{"repos:project/created.txt"}, nil)
+
+	// rename
+	prime()
+	body = postJSON(t, env, "/api/files/rename", map[string]any{
+		"root": "repos", "relFrom": "project/created.txt", "relTo": "project/renamed.txt",
+	}, nil)
+	if body["ok"] != true {
+		t.Fatalf("rename = %v", body)
+	}
+	assertPresent("rename", "all", []string{"repos:project/renamed.txt"}, []string{"repos:project/created.txt"})
+	assertPresent("rename", "repo:project", []string{"repos:project/renamed.txt"}, []string{"repos:project/created.txt"})
+
+	// delete
+	prime()
+	deleted := postJSON(t, env, "/api/files/delete", map[string]any{"root": "repos", "rel": "project/renamed.txt"}, nil)
+	if deleted["ok"] != true {
+		t.Fatalf("delete = %v", deleted)
+	}
+	trashRel, _ := deleted["trashRel"].(string)
+	assertPresent("delete", "all", nil, []string{"repos:project/renamed.txt"})
+	assertPresent("delete", "repo:project", nil, []string{"repos:project/renamed.txt"})
+
+	// restore
+	prime()
+	restored := postJSON(t, env, "/api/files/trash/restore", map[string]any{"root": "repos", "trashRel": trashRel}, nil)
+	if restored["ok"] != true || restored["restoredRel"] != "project/renamed.txt" {
+		t.Fatalf("restore = %v", restored)
+	}
+	assertPresent("restore", "all", []string{"repos:project/renamed.txt"}, nil)
+	assertPresent("restore", "repo:project", []string{"repos:project/renamed.txt"}, nil)
+
+	// upload
+	prime()
+	uploaded := uploadRequest(t, env, "repos", "project", "uploaded.txt", "payload", nil)
+	if uploaded["ok"] != true {
+		t.Fatalf("upload = %v", uploaded)
+	}
+	assertPresent("upload", "all", []string{"repos:project/uploaded.txt"}, nil)
+	assertPresent("upload", "repo:project", []string{"repos:project/uploaded.txt"}, nil)
+
+	// overlapping roots: a vault write inside the repos root refreshes both scopes.
+	prime()
+	body = postJSON(t, env, "/api/files/create", map[string]any{
+		"root": "vault", "relParentDir": "", "basename": "vcreated.txt", "kind": "file",
+	}, nil)
+	if body["ok"] != true {
+		t.Fatalf("vault create = %v", body)
+	}
+	assertPresent("vault create", "vault", []string{"vault:vcreated.txt"}, nil)
+	assertPresent("vault create", "repo:vault", []string{"repos:vault/vcreated.txt"}, nil)
+	assertPresent("vault create", "all", []string{"vault:vcreated.txt"}, nil)
+}
+
+func TestFilesIndexNotClearedByRefusedOrContentOnlyWrites(t *testing.T) {
+	env, repos := newOverlappingFilesEnv(t)
+	_ = indexPaths(t, env, "all")
+	writeRepoFile(t, filepath.Join(repos, "project", "direct.txt"), "out-of-band")
+	writeRepoFile(t, filepath.Join(env.userHome, "outside", "keep.txt"), "keep")
+
+	denied := postJSON(t, env, "/api/files/create", map[string]any{
+		"root": "repos", "relParentDir": "project", "basename": "base.txt", "kind": "file",
+	}, nil)
+	if denied["ok"] != false || denied["error"] != "already exists" {
+		t.Fatalf("denied = %v", denied)
+	}
+	if paths := indexPaths(t, env, "all"); paths["repos:project/direct.txt"] {
+		t.Fatal("refused duplicate invalidated the primed index cache")
+	}
+
+	outside := postJSON(t, env, "/api/files/create", map[string]any{
+		"root": "repos", "relParentDir": "../outside", "basename": "escaped.txt", "kind": "file",
+	}, nil)
+	if outside["ok"] != false || outside["error"] != "outside allowlist" {
+		t.Fatalf("outside = %v", outside)
+	}
+	if paths := indexPaths(t, env, "all"); paths["repos:project/direct.txt"] {
+		t.Fatal("refused outside write invalidated the primed index cache")
+	}
+
+	edit := postJSON(t, env, "/api/files/write", map[string]any{
+		"root": "repos", "rel": "project/base.txt", "content": "changed", "baseHash": shaHex("base"),
+	}, nil)
+	if edit["ok"] != true {
+		t.Fatalf("edit = %v", edit)
+	}
+	if paths := indexPaths(t, env, "all"); paths["repos:project/direct.txt"] {
+		t.Fatal("content-only save invalidated the primed index cache")
+	}
+}
+
+func TestFilesIndexClearedOnAppliedUnrecordedWarning(t *testing.T) {
+	env, repos := newOverlappingFilesEnv(t)
+	_ = indexPaths(t, env, "all")
+	env.write(t, func(tx *db.Tx) error {
+		_, err := tx.ExecContext(context.Background(),
+			"CREATE TRIGGER fail_mutation_update BEFORE UPDATE ON mutations BEGIN SELECT RAISE(ABORT, 'injected finalization fail'); END")
+		return err
+	})
+	body := postJSON(t, env, "/api/files/create", map[string]any{
+		"root": "repos", "relParentDir": "project", "basename": "warned.txt", "kind": "file",
+	}, nil)
+	if body["ok"] != false || body["code"] != "audit-finalization-failed" || body["effect"] != "applied" {
+		t.Fatalf("audit-warning body = %v", body)
+	}
+	if _, err := os.Stat(filepath.Join(repos, "project", "warned.txt")); err != nil {
+		t.Fatalf("filesystem effect missing: %v", err)
+	}
+	if paths := indexPaths(t, env, "all"); !paths["repos:project/warned.txt"] {
+		t.Fatalf("applied-unrecorded create left stale index: %v", paths)
+	}
+}
+
+func TestFilesIndexFlightFencedByConfirmedWrite(t *testing.T) {
+	env, repos := newFilesEnv(t)
+	writeRepoFile(t, filepath.Join(repos, "project", "base.txt"), "base")
+	writeSettingsFile(t, env.jaxosHome, `{"reposRoot": "`+repos+`"}`)
+	roots, vaultUsable := env.srv.resolveFileRoots()
+	scope, ok := files.ParseScope("all", roots.Repos)
+	if !ok {
+		t.Fatal("scope parse failed")
+	}
+	gated, ok := files.GateVaultScope(scope, vaultUsable)
+	if !ok {
+		t.Fatal("vault gate failed")
+	}
+	key := files.IndexCacheKey(roots, gated)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	released := false
+	releaseOld := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	defer releaseOld()
+	oldResult := make(chan files.IndexResult, 1)
+	oldErr := make(chan error, 1)
+	oldCtx, cancelOld := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelOld()
+	go func() {
+		res, err := env.srv.filesIndexCache.GetOrCompute(oldCtx, key, func(context.Context) (files.IndexResult, error) {
+			close(started)
+			<-release
+			return files.IndexResult{
+				Data:           []files.IndexHit{{Root: files.RootRepos, Rel: "stale-old.txt", Name: "stale-old.txt"}},
+				TruncatedRoots: []string{},
+				BuiltAt:        "stale",
+			}, nil
+		})
+		oldResult <- res
+		oldErr <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("seeded pre-write flight never started")
+	}
+
+	body := postJSON(t, env, "/api/files/create", map[string]any{
+		"root": "repos", "relParentDir": "project", "basename": "created.txt", "kind": "file",
+	}, nil)
+	if body["ok"] != true {
+		t.Fatalf("create = %v", body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	fresh, err := fetchIndexPaths(env, ctx, "all")
+	if err != nil {
+		t.Fatalf("index request after write joined the old flight or failed: %v", err)
+	}
+	if !fresh["repos:project/created.txt"] {
+		t.Fatalf("fresh index missing created file: %v", fresh)
+	}
+
+	releaseOld()
+	select {
+	case <-oldResult:
+	case <-time.After(2 * time.Second):
+		t.Fatal("old flight did not settle")
+	}
+	if err := <-oldErr; err != nil {
+		t.Fatalf("old flight error = %v", err)
+	}
+	again := indexPaths(t, env, "all")
+	if again["repos:stale-old.txt"] || !again["repos:project/created.txt"] {
+		t.Fatalf("old pre-write flight overwrote the cache: %v", again)
 	}
 }

@@ -60,7 +60,12 @@ export function useCockpitPrefsMutation() {
 
 export function useCockpitWrites() {
   const client = useQueryClient();
-  const apply = (snapshot: CockpitSnapshot) => client.setQueryData(["mission", "cockpit-prefs"], { ok: true, data: snapshot });
+  const apply = (snapshot: CockpitSnapshot) => {
+    const current = client.getQueryData<{ ok: true; data: CockpitSnapshot } | { ok: false; error: string }>(["mission", "cockpit-prefs"]);
+    if (current && current.ok && current.data.revision > snapshot.revision) return;
+    void client.cancelQueries({ queryKey: ["mission", "cockpit-prefs"], exact: true });
+    client.setQueryData(["mission", "cockpit-prefs"], { ok: true, data: snapshot });
+  };
   return { apply, saveLayout, resetLayout, savePrScope };
 }
 

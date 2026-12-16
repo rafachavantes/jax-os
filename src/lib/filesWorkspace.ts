@@ -337,6 +337,7 @@ export type WorkspaceDeps = {
   recordRecent: (root: Root, rel: string) => void;
   recordRecentRepo: (scope: SearchScope) => void;
   revealLine: (root: Root, rel: string, line: number) => void;
+  refreshIndex: () => void;
 };
 
 export function createFilesController(opts: { getDeps: () => WorkspaceDeps }) {
@@ -394,11 +395,13 @@ export function createFilesController(opts: { getDeps: () => WorkspaceDeps }) {
     const classified = classifyMutation(res as { ok?: boolean; error?: string; effect?: string });
     if (classified.kind === "ok") {
       onApplied();
+      deps().refreshIndex();
       setNote(id, "ok", deps().t("opConfirmed"), false);
       return;
     }
     if (classified.kind === "applied-unrecorded") {
       onApplied();
+      deps().refreshIndex();
       setNote(id, "warning", deps().t("appliedUnrecorded"), true);
       return;
     }
@@ -630,6 +633,7 @@ export function createFilesController(opts: { getDeps: () => WorkspaceDeps }) {
         // an applied delete — treat it the same as "ok" here, exactly like undoTrash already does for
         // its own "ok" | "applied-unrecorded" pair, so the entry leaves the tree and Undo still works.
         if (classified.kind === "ok" || classified.kind === "applied-unrecorded") {
+          deps().refreshIndex();
           retired = retiredMonacoPaths(treeSnap.tabs, root, entryRel);
           const next = applyDelete({
             tabs: treeSnap.tabs,
@@ -657,6 +661,7 @@ export function createFilesController(opts: { getDeps: () => WorkspaceDeps }) {
         });
         const classified = classifyMutation(res as { ok?: boolean; error?: string; effect?: string });
         if (classified.kind === "ok" || classified.kind === "applied-unrecorded") {
+          deps().refreshIndex();
           // Round 1 F3: undoTrash bypasses runLocked (it isn't reserving a path), so it never got
           // runLocked's automatic sweep. Sweep the RESTORED path (from the response), not trashRel —
           // trashRel is a `.jax-trash/...` implementation path the tree never shows.
@@ -703,8 +708,14 @@ export function createFilesController(opts: { getDeps: () => WorkspaceDeps }) {
           fd.append("file", file);
           const res = await deps().fetchJson("/api/files/upload", { method: "POST", body: fd });
           const classified = classifyMutation(res as { ok?: boolean; effect?: string });
-          if (classified.kind === "ok") continue;
-          if (classified.kind === "applied-unrecorded") failed.push(`${file.name}: ${deps().t("appliedUnrecorded")}`);
+          if (classified.kind === "ok") {
+            deps().refreshIndex();
+            continue;
+          }
+          if (classified.kind === "applied-unrecorded") {
+            deps().refreshIndex();
+            failed.push(`${file.name}: ${deps().t("appliedUnrecorded")}`);
+          }
           else if (classified.kind === "unconfirmed") failed.push(`${file.name}: ${deps().t("checkCurrentState")}`);
           else failed.push(`${file.name}: ${deps().t("opFailed")}`);
         }

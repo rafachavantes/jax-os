@@ -144,6 +144,9 @@ export function useUpdateGeneralSettingsMutation() {
           await queryClient.cancelQueries({ queryKey: UPDATES_QUERY_KEY });
         }
         if (state.seq === ws.latestSeq) {
+          await queryClient.cancelQueries({ queryKey: SETTINGS_QUERY_KEY, exact: true });
+        }
+        if (state.seq === ws.latestSeq) {
           queryClient.setQueryData(SETTINGS_QUERY_KEY, result);
         }
       }

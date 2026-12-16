@@ -50,6 +50,7 @@ type FilesTreeWorkspaceApi = {
   selected: SelectedEntry | null;
   opNotes: OpNote[];
   retiredModels: string[];
+  indexVersion: number;
   treeSweep: TreeSweep | null;
   revealRequest: RevealRequest | null;
   requestReveal: (root: Root, rel: string, targetIsDir: boolean) => void;
@@ -123,6 +124,7 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
   const qc = useQueryClient();
   const [, bump] = useState(0);
   const [treeSweep, setTreeSweep] = useState<TreeSweep | null>(null);
+  const [indexVersion, setIndexVersion] = useState(0);
   const [revealRequest, setRevealRequest] = useState<RevealRequest | null>(null);
   const [lineRevealRequest, setLineRevealRequest] = useState<LineRevealRequest | null>(null);
   const depsRef = useRef({ t, qc });
@@ -171,6 +173,7 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
           // quota/private mode — best-effort, same as recordRecent above
         }
       },
+      refreshIndex: () => setIndexVersion((n) => n + 1),
     }),
   }));
   useLayoutEffect(() => { ctl.setEmit(() => bump((n) => n + 1)); }, [ctl]);
@@ -220,6 +223,7 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
     selected: treeSnap.selected,
     opNotes,
     retiredModels,
+    indexVersion,
     treeSweep,
     revealRequest,
     requestReveal: (root, rel, targetIsDir) => {
@@ -250,7 +254,7 @@ export function FilesWorkspaceProvider({ children }: { children: React.ReactNode
     undoTrash: ctl.undoTrash,
     downloadZip: ctl.downloadZip,
     uploadMany: ctl.uploadMany,
-  }), [treeSnap, opNotes, retiredModels, treeSweep, revealRequest, lineRevealRequest, inline, ctl]);
+  }), [treeSnap, opNotes, retiredModels, indexVersion, treeSweep, revealRequest, lineRevealRequest, inline, ctl]);
 
   const editValue: FilesEditWorkspaceApi = useMemo(() => ({
     edits: editSnap.edits,
