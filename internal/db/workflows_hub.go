@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"math"
 	"strings"
 	"time"
@@ -173,17 +172,6 @@ func rawNumber(value any) *int {
 	return nil
 }
 
-func isAnswered(ctx context.Context, reader *DbReader, eventID int64) (bool, error) {
-	var one int
-	err := queryRowScan(ctx, reader,
-		`SELECT 1 FROM workflow_events WHERE type = 'question-answered'
-		 AND json_extract(payload, '$.ok') = 1 AND json_extract(payload, '$.question_event_id') = ? LIMIT 1`, []any{eventID}, &one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 func capsuleFrom(status string, p map[string]any, rowID int64, rowTs string, answerable bool) *Capsule {
 	mergeAsk, branch, target := mergeFields(p)
 	var tail *string
@@ -218,14 +206,6 @@ func GetHubData(
 	terminals map[string]core.CodexTerminalBinding,
 	isAlive func(session string, eventID int64) bool,
 ) (HubEnvelopeData, error) {
-	currentByPaneKey, err := currentProjectByPaneKey(ctx, reader, live)
-	if err != nil {
-		return HubEnvelopeData{}, err
-	}
-	projects, historicalTruncated, err := hubMembership(ctx, reader, currentByPaneKey, nowMs)
-	if err != nil {
-		return HubEnvelopeData{}, err
-	}
 	codexSource := "absent"
 	if !codexAbsent {
 		if codex == nil {
@@ -244,19 +224,64 @@ func GetHubData(
 	if tmuxSourceOK {
 		terminalsByThread = terminals
 	}
+	var currentByPaneKey map[string]string
+	var projects []string
+	var historicalTruncated bool
+	var evidence *hubSessionEvidence
+	var runs *hubRunSelection
+	var bindings *runBindingIndex
+	var prefs map[string]ProjectPrefs
+	var activity *hubActivityData
+	var loopData *hubLoopData
+	seatsByProject := make(map[string][]HubSessionSeat)
+	err := withHubSnapshot(ctx, reader, func(s *hubSnapshot) error {
+		var err error
+		currentByPaneKey, err = s.currentProjectByPaneKey(live)
+		if err != nil {
+			return err
+		}
+		projects, historicalTruncated, err = s.hubMembership(currentByPaneKey, nowMs)
+		if err != nil {
+			return err
+		}
+		evidence, err = loadHubSessionEvidence(s, projects, live, codex, nowMs, currentByPaneKey, true, true)
+		if err != nil {
+			return err
+		}
+		seatPanes := make(map[string][]HubPane, len(projects))
+		for _, project := range projects {
+			panes := evidence.panesForProject(project, nil)
+			seatPanes[project] = panes
+			codexResult := evidence.codexResultForProject(project)
+			seatsByProject[project] = SessionSeats(panes, codexResult.Sessions)
+		}
+		runs, bindings, err = loadHubRunSelection(s, projects, seatsByProject, seatPanes, tmuxSourceOK, codexSource)
+		if err != nil {
+			return err
+		}
+		activity, err = loadHubActivityData(s, projects, seatsByProject, runs, bindings, statusMtimes, nowMs)
+		if err != nil {
+			return err
+		}
+		loopData, err = s.loadHubLoopData(projects)
+		if err != nil {
+			return err
+		}
+		err = s.queryRows("SELECT project, pinned, hidden_at FROM project_prefs", nil, func(rows *sql.Rows) error {
+			prefs, err = scanProjectPrefs(rows)
+			return err
+		})
+		return err
+	})
+	if err != nil {
+		return HubEnvelopeData{}, err
+	}
 	panesByProject := make(map[string][]HubPane, len(projects))
 	codexByProject := make(map[string]CodexSessionsResult, len(projects))
-	seatsByProject := make(map[string][]HubSessionSeat)
 	for _, project := range projects {
-		panes, err := GetProjectPanes(ctx, reader, project, live, nowMs, isAlive, currentByPaneKey)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
+		panes := evidence.panesForProject(project, isAlive)
 		panesByProject[project] = panes
-		codexResult, err := GetCodexSessions(ctx, reader, project, codex, nowMs)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
+		codexResult := evidence.codexResultForProject(project)
 		if terminalsByThread != nil {
 			for i := range codexResult.Sessions {
 				binding, ok := terminalsByThread[codexResult.Sessions[i].ThreadID]
@@ -267,9 +292,7 @@ func GetHubData(
 			}
 		}
 		codexByProject[project] = codexResult
-		seatsByProject[project] = SessionSeats(panes, codexResult.Sessions)
 	}
-	bindings := buildRunBindings(ctx, reader, projects, seatsByProject, panesByProject, tmuxSourceOK, codexSource)
 	byProject := make(map[string]HubProject, len(projects))
 	for _, project := range projects {
 		panes := panesByProject[project]
@@ -281,46 +304,17 @@ func GetHubData(
 				break
 			}
 		}
-		mtime := statusMtimes[project]
-		freshnessCount := 0
-		if mtime != "" {
-			freshnessCount, err = countFreshEvents(ctx, reader, project, mtime)
-			if err != nil {
-				return HubEnvelopeData{}, err
-			}
-		}
-		newest, err := newestEventTs(ctx, reader, project)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
-		lastRun, err := lastRunFor(ctx, reader, project, relToRepos, nil)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
-		timeline, err := getProjectTimeline(ctx, reader, project, nil)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
-		activeRun, err := activeRunFor(ctx, reader, project, childLogTail, nil)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
-		activeRuns, err := activeRunsFor(ctx, reader, project, nil)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
-		loop, err := getLoopSummary(ctx, reader, project)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
-		heartbeat, err := heartbeatFor(ctx, reader, project, nowMs, nil)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
-		lastAction, err := lastActionFor(ctx, reader, project, nowMs, nil)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
+		freshnessCount := activity.freshness[project]
+		projectKey := hubProjectScope(project)
+		newest := activity.newestFor(projectKey)
+		lastRun := runs.lastRunForProject(project, relToRepos)
+		timeline := activity.timelineFor(projectKey)
+		activeRows := runs.activeRowsFor(project, nil)
+		activeRun := activeRunView(activeRows, childLogTail)
+		activeRuns := activeRunsView(activeRows)
+		loop := loopData.summaryFor(project)
+		heartbeat := activity.heartbeatFor(projectKey)
+		lastAction := activity.lastActionFor(projectKey)
 		if lastRun != nil {
 			lastRun = markUnknownRun(lastRun, project, bindings)
 		}
@@ -330,19 +324,12 @@ func GetHubData(
 			Timeline: timeline, ActiveRun: activeRun, ActiveRuns: activeRuns, LastRun: lastRun,
 			LoopSummary: loop, Heartbeat: heartbeat, LastAction: lastAction,
 		}
-		split, err := getSessionSplit(ctx, reader, project, panes, codexResult.Sessions, nowMs, childLogTail, relToRepos, sessionNames, bindings)
-		if err != nil {
-			return HubEnvelopeData{}, err
-		}
+		split := getSessionSplit(project, seatsByProject[project], panes, nowMs, childLogTail, relToRepos, sessionNames, bindings, runs, activity)
 		if split != nil {
 			entry := byProject[project]
 			entry.Split = split
 			byProject[project] = entry
 		}
-	}
-	prefs, err := GetProjectPrefs(ctx, reader)
-	if err != nil {
-		return HubEnvelopeData{}, err
 	}
 	tmuxSource := "ok"
 	if !tmuxSourceOK {

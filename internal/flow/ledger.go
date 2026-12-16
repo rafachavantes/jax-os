@@ -7,7 +7,11 @@ import (
 	"strings"
 
 	_ "modernc.org/sqlite"
+
+	jaxdb "github.com/rafachavantes/jax-os/internal/db"
 )
+
+const minReaderSchemaVersion = 21
 
 // Ledger helpers are STRICTLY read-only: they open mode=ro and never run
 // migrations, so CLI reads never create or mutate the database.
@@ -28,7 +32,32 @@ func openRO(path string) (*ledger, error) {
 		return nil, err
 	}
 	conn.SetMaxOpenConns(1)
+	var version int
+	if err = conn.QueryRow("PRAGMA user_version").Scan(&version); err == nil {
+		switch {
+		case version < minReaderSchemaVersion:
+			err = Refuse("ledger-not-migrated")
+		case version > jaxdb.SchemaVersion:
+			err = Refuse(jaxdb.ErrUnsupportedSchemaVersion.Error())
+		}
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 	return &ledger{db: conn}, nil
+}
+
+func requireCompatibleLedger(e *Env) error {
+	l, err := openRO(e.DBPath)
+	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return refusal
+		}
+		return nil
+	}
+	_ = l.Close()
+	return nil
 }
 
 func (l *ledger) Close() error { return l.db.Close() }
@@ -44,7 +73,9 @@ func decodePayload(s string) map[string]any {
 func (l *ledger) LoadStarted(runID string) (*startedRow, error) {
 	var project, role, payload string
 	err := l.db.QueryRow(
-		"SELECT project, role, payload FROM workflow_events WHERE run_id = ? AND type = 'run-started' LIMIT 1",
+		`SELECT s.project,s.role,s.payload
+		 FROM workflow_run_state r JOIN workflow_events s ON s.id=r.first_start_id
+		 WHERE r.run_id=? ORDER BY s.id LIMIT 1`,
 		runID,
 	).Scan(&project, &role, &payload)
 	if err == sql.ErrNoRows {
@@ -59,7 +90,8 @@ func (l *ledger) LoadStarted(runID string) (*startedRow, error) {
 func (l *ledger) LoadFinished(runID string) (map[string]any, error) {
 	var payload string
 	err := l.db.QueryRow(
-		"SELECT payload FROM workflow_events WHERE run_id = ? AND type = 'run-finished' LIMIT 1",
+		`SELECT f.payload FROM workflow_run_state r JOIN workflow_events f ON f.id=r.latest_finish_id
+		 WHERE r.run_id=? ORDER BY f.id DESC LIMIT 1`,
 		runID,
 	).Scan(&payload)
 	if err == sql.ErrNoRows {
@@ -74,7 +106,8 @@ func (l *ledger) LoadFinished(runID string) (map[string]any, error) {
 func (l *ledger) HasFinished(runID string) (bool, error) {
 	var one int
 	err := l.db.QueryRow(
-		"SELECT 1 FROM workflow_events WHERE run_id = ? AND type = 'run-finished' LIMIT 1", runID,
+		`SELECT 1 FROM workflow_run_state r JOIN workflow_events f ON f.id=r.latest_finish_id
+		 WHERE r.run_id=? LIMIT 1`, runID,
 	).Scan(&one)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -120,7 +153,13 @@ type BuilderAttempt struct {
 // newest first, with its finished state from workflow_events.
 func (l *ledger) ListBuilderAttempts(project, repo, branch string) ([]BuilderAttempt, error) {
 	rows, err := l.db.Query(
-		"SELECT run_id, payload FROM workflow_events WHERE project = ? AND role = 'builder' AND type = 'run-started' ORDER BY ts DESC, id DESC",
+		`SELECT s.run_id, s.payload, EXISTS (
+		   SELECT 1 FROM workflow_run_state r JOIN workflow_events f ON f.id = r.latest_finish_id
+		   WHERE r.run_id = s.run_id
+		 ) AS finished
+		 FROM workflow_events s
+		 WHERE s.project = ? AND s.role = 'builder' AND s.type = 'run-started'
+		 ORDER BY s.ts DESC, s.id DESC`,
 		project,
 	)
 	if err != nil {
@@ -131,7 +170,8 @@ func (l *ledger) ListBuilderAttempts(project, repo, branch string) ([]BuilderAtt
 	var matched []BuilderAttempt
 	for rows.Next() {
 		var runID, payload string
-		if err := rows.Scan(&runID, &payload); err != nil {
+		var finished int
+		if err := rows.Scan(&runID, &payload, &finished); err != nil {
 			return nil, err
 		}
 		decoded := decodePayload(payload)
@@ -144,21 +184,12 @@ func (l *ledger) ListBuilderAttempts(project, repo, branch string) ([]BuilderAtt
 			continue
 		}
 		matched = append(matched, BuilderAttempt{
-			RunID:   runID,
-			Session: strValue(decoded, "session"),
+			RunID:    runID,
+			Session:  strValue(decoded, "session"),
+			Finished: finished != 0,
 		})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i := range matched {
-		finished, err := l.HasFinished(matched[i].RunID)
-		if err != nil {
-			return nil, err
-		}
-		matched[i].Finished = finished
-	}
-	return matched, nil
+	return matched, rows.Err()
 }
 
 // LatestDiffReview returns the newest diff review of (project, repo, branch).

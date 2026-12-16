@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/workers"
 	"github.com/rafachavantes/jax-os/internal/workflow"
@@ -539,7 +540,7 @@ func TestServeLiveListenerConflictAndStartupLockContention(t *testing.T) {
 
 	t.Run("startup lock contention with no live listener degrades gracefully and falls back to .line", func(t *testing.T) {
 		const convID = "11111111-1111-4111-8111-111111111111"
-		const runID = "eeeeeeeeeeee"
+		runID := "eeeeeeeeeeee"
 
 		root := t.TempDir()
 		isolateCliEnv(t, root)
@@ -563,24 +564,15 @@ func TestServeLiveListenerConflictAndStartupLockContention(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		payloadRaw, err := json.Marshal(map[string]any{
-			"repo":           repo,
-			"phase":          "p1",
-			"kind":           "spec",
-			"caller":         "agy",
-			"caller_session": convID,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		staleTS := time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339Nano)
-		if err := handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
-			_, err := tx.ExecContext(context.Background(),
-				`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery)
-				 VALUES (?, ?, 'demo', 'reviewer', 'run-started', 'deterministic', 'wrapper', ?, 'local')`,
-				staleTS, runID, string(payloadRaw))
-			return err
-		}); err != nil {
+		staleAt := time.Now().Add(-5 * time.Minute).UTC()
+		if _, err := db.InsertWorkflowEvent(context.Background(), handle.Writer(), core.IngressEvent{
+			RunID: &runID, Project: "demo", Role: "reviewer", Type: "run-started",
+			Source: "deterministic", Emitter: "wrapper",
+			Payload: map[string]any{
+				"repo": repo, "phase": "p1", "kind": "spec",
+				"caller": "agy", "caller_session": convID,
+			},
+		}, false, false, staleAt); err != nil {
 			_ = handle.Close()
 			t.Fatal(err)
 		}

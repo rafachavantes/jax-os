@@ -12,6 +12,9 @@ import (
 func loadFinishedBuild(e *Env, dbPath, builderRunID string) (string, map[string]any, map[string]any, error) {
 	l, err := openRO(dbPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", nil, nil, refusal
+		}
 		return "", nil, nil, Refuse("unknown-run")
 	}
 	defer func() { _ = l.Close() }()
@@ -109,6 +112,9 @@ func logReviewRefusal(e *Env, repo, reason, target, phase, builderRunID, priorRe
 func reviewGuards(e *Env, args ReviewArgs, repo, dbPath, project, branch, phase, builderRunID string) map[string]any {
 	l, err := openRO(dbPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return map[string]any{"refusal": refusal}
+		}
 		return map[string]any{"prior_review_run_id": nil, "prior_verdict": nil, "override": "none"}
 	}
 	prior, _ := l.DiffReviewsForBranch(project, branch)
@@ -174,6 +180,9 @@ func DispatchDiffReview(e *Env, args ReviewArgs) (string, error) {
 	}
 	if args.Since != "" && !core.RunIDRe.MatchString(args.Since) {
 		return "", Refuse("since-invalid")
+	}
+	if err := requireCompatibleLedger(e); err != nil {
+		return "", err
 	}
 	cwd, err := e.Cwd()
 	if err != nil {

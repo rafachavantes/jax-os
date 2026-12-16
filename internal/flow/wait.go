@@ -18,11 +18,20 @@ func RunWait(e *Env, runID string, timeout time.Duration) (string, error) {
 	}
 	l, err := openRO(e.DBPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
 		return "", Refuse("unknown-run")
 	}
 	started, err := l.LoadStarted(runID)
 	_ = l.Close()
-	if err != nil || started == nil {
+	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
+		return "", Refuse("unknown-run")
+	}
+	if started == nil {
 		return "", Refuse("unknown-run")
 	}
 	payload := started.Payload

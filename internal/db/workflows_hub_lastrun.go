@@ -1,9 +1,6 @@
 package db
 
 import (
-	"context"
-	"database/sql"
-	"errors"
 	"math"
 
 	"github.com/rafachavantes/jax-os/internal/core"
@@ -31,23 +28,16 @@ func integerInRange(value any, min, max int) (int, bool) {
 	return 0, false
 }
 
-func finishedRunProjection(ctx context.Context, reader *DbReader, project string, row runRow, relToRepos RelToRepos, ownerProject *string) (*HubLastRun, error) {
+func finishedRunProjection(project string, row runRow, startRow *runRow, relToRepos RelToRepos, ownerProject *string) *HubLastRun {
 	p := core.ProjectPayload("run-finished", row.Payload)
 	role := row.Role
 	runID := ""
 	if row.RunID != nil {
 		runID = *row.RunID
 	}
-	var startedPayload sql.NullString
-	err := queryRowScan(ctx, reader,
-		`SELECT payload FROM workflow_events WHERE project = ? AND run_id = ? AND type = 'run-started'
-		 AND emitter != 'jaxos' ORDER BY id DESC LIMIT 1`, []any{project, runID}, &startedPayload)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
 	sp := map[string]any{}
-	if startedPayload.Valid {
-		sp = core.ProjectPayload("run-started", parseStoredPayload(startedPayload.String))
+	if startRow != nil && startRow.Payload != nil {
+		sp = core.ProjectPayload("run-started", startRow.Payload)
 	}
 	kind, runtime, target := boundedRunFields(sp)
 	contractStatus := "ok"
@@ -145,5 +135,5 @@ func finishedRunProjection(ctx context.Context, reader *DbReader, project string
 	if ownerProject != nil && *ownerProject != project {
 		lastRun.DestinationProject = project
 	}
-	return lastRun, nil
+	return lastRun
 }

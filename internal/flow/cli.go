@@ -71,7 +71,11 @@ func RunCLI(argv []string, e *Env) int {
 		if len(argv) != 2 {
 			return usageError(e, "status requires exactly one run_id")
 		}
-		e.printLine("%s\n", RunStatus(e, argv[1]))
+		text, err := RunStatus(e, argv[1])
+		if err != nil {
+			return failRefusal(e, err)
+		}
+		e.printLine("%s\n", text)
 		return OK
 	case "result":
 		if len(argv) != 2 {

@@ -218,6 +218,9 @@ func RunMerge(e *Env, args MergeArgs) (int, error) {
 		if approvedTarget != required {
 			return 0, Refuse("target-mismatch", fmt.Sprintf("hint: approved target %s differs from the configured %s", bound(approvedTarget, 120), bound(required, 120)))
 		}
+		if err := requireCompatibleLedger(e); err != nil {
+			return 0, err
+		}
 		if strings.HasPrefix(args.Branch, "release/") {
 			return runMergePR(e, args, repo, project, caller, required, phase, startedAt)
 		}
@@ -244,6 +247,9 @@ func runMergeLocal(e *Env, args MergeArgs, repo, project, caller, target string,
 		return 0, Refuse("phase-invalid", "hint: an explicit phase subject must be a single trimmed line with no control characters or Co-Authored-By text")
 	}
 	subject := localMergeSubject(phase, args.Branch, subjectMode)
+	if err := requireCompatibleLedger(e); err != nil {
+		return 0, err
+	}
 	worktree := branchWorktreePath(e.AllowlistRoot, project, args.Branch, true)
 	claim, err := worktreeClaim(repo, worktree)
 	if err != nil {

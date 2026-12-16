@@ -1,17 +1,5 @@
 package db
 
-import (
-	"context"
-	"database/sql"
-)
-
-type runBindingIndex struct {
-	byOwner              map[string][]runRef
-	byDestination        map[string][]boundOwner
-	unknownByDestination map[string]bool
-	unknownRuns          map[string]struct{}
-}
-
 func markUnknownLastRun(run *HubLastRun, project string, bindings *runBindingIndex) *HubLastRun {
 	if run == nil || bindings == nil {
 		return run
@@ -65,63 +53,28 @@ func annotateUnlinked(activity HubScopedActivity, project string, bindings *runB
 }
 
 func scopedActivity(
-	ctx context.Context,
-	reader *DbReader,
 	project string,
 	scope *runScope,
-	nowMs int64,
 	childLogTail ChildLogTailFn,
 	relToRepos RelToRepos,
-) (HubScopedActivity, error) {
-	ownSQL, ownParams := scopedEventClause(project, scope, "e.")
-	params := append([]any{project}, ownParams...)
-	var newest sql.NullString
-	err := queryRowScan(ctx, reader,
-		`SELECT MAX(e.ts) FROM workflow_events e WHERE e.project = ? AND e.emitter != 'jaxos'`+ownSQL,
-		params, &newest)
-	if err != nil {
-		return HubScopedActivity{}, err
-	}
-	timeline, err := getProjectTimeline(ctx, reader, project, scope)
-	if err != nil {
-		return HubScopedActivity{}, err
-	}
-	activeRun, err := activeRunFor(ctx, reader, project, childLogTail, scope)
-	if err != nil {
-		return HubScopedActivity{}, err
-	}
-	activeRuns, err := activeRunsFor(ctx, reader, project, scope)
-	if err != nil {
-		return HubScopedActivity{}, err
-	}
-	lastRun, err := lastRunFor(ctx, reader, project, relToRepos, scope)
-	if err != nil {
-		return HubScopedActivity{}, err
-	}
-	heartbeat, err := heartbeatFor(ctx, reader, project, nowMs, scope)
-	if err != nil {
-		return HubScopedActivity{}, err
-	}
-	lastAction, err := lastActionFor(ctx, reader, project, nowMs, scope)
-	if err != nil {
-		return HubScopedActivity{}, err
-	}
+	sel *hubRunSelection,
+	activity *hubActivityData,
+) HubScopedActivity {
+	key := hubScopeKeyFor(project, scope)
+	activeRows := sel.activeRowsFor(project, scope)
+	activeRun := activeRunView(activeRows, childLogTail)
+	activeRuns := activeRunsView(activeRows)
+	lastRun := sel.lastRunForScope(project, scope, relToRepos)
 	var status *HubSessionStatus
 	if scope != nil && scope.kind == "session" {
-		status, err = sessionStatusFor(ctx, reader, project, scope.session)
-		if err != nil {
-			return HubScopedActivity{}, err
-		}
+		status = sel.sessionStatusFor(project, scope.session)
 	}
-	activity := HubScopedActivity{
-		Timeline: timeline, ActiveRun: activeRun, ActiveRuns: activeRuns, LastRun: lastRun,
-		Heartbeat: heartbeat, LastAction: lastAction, Status: status,
+	return HubScopedActivity{
+		Timeline: activity.timelineFor(key), ActiveRun: activeRun, ActiveRuns: activeRuns,
+		LastRun: lastRun, Heartbeat: activity.heartbeatFor(key),
+		LastAction: activity.lastActionFor(key), NewestEventTs: activity.newestFor(key),
+		Status: status,
 	}
-	if newest.Valid {
-		value := newest.String
-		activity.NewestEventTs = &value
-	}
-	return activity, nil
 }
 
 func emptyActivity(nowMs int64) HubScopedActivity {
@@ -132,94 +85,76 @@ func emptyActivity(nowMs int64) HubScopedActivity {
 }
 
 func getSessionSplit(
-	ctx context.Context,
-	reader *DbReader,
 	project string,
+	seats []HubSessionSeat,
 	panes []HubPane,
-	codexSessions []HubCodexSession,
 	nowMs int64,
 	childLogTail ChildLogTailFn,
 	relToRepos RelToRepos,
 	sessionNames map[string]string,
 	bindings *runBindingIndex,
-) (*HubSessionSplit, error) {
-	rawSeats := SessionSeats(panes, codexSessions)
-	seats := make([]HubSessionSeat, 0, len(rawSeats))
-	for _, seat := range rawSeats {
+	sel *hubRunSelection,
+	activity *hubActivityData,
+) *HubSessionSplit {
+	seatViews := make([]HubSessionSeat, 0, len(seats))
+	for _, seat := range seats {
+		copied := seat
 		if seat.SessionID != nil && sessionNames != nil {
 			if name, ok := sessionNames[*seat.SessionID]; ok {
 				value := name
-				seat.Name = &value
+				copied.Name = &value
 			}
 		}
-		seats = append(seats, seat)
+		seatViews = append(seatViews, copied)
 	}
 	var boundOwners []boundOwner
 	if bindings != nil {
 		boundOwners = bindings.byDestination[project]
 	}
-	openSessions := make([]string, 0, len(seats))
-	for _, seat := range seats {
+	openSessions := make([]string, 0, len(seatViews))
+	for _, seat := range seatViews {
 		if seat.SessionID != nil {
 			openSessions = append(openSessions, *seat.SessionID)
 		}
 	}
 	unlinkedScope := &runScope{kind: "unlinked", openSessions: openSessions, boundOwners: boundOwners}
-	unlinkedActive, err := activeRunsFor(ctx, reader, project, unlinkedScope)
-	if err != nil {
-		return nil, err
+	unlinkedActive := sel.activeRowsFor(project, unlinkedScope)
+	if len(seatViews) == 0 && len(unlinkedActive) == 0 {
+		return nil
 	}
-	if len(seats) == 0 && len(unlinkedActive) == 0 {
-		return nil, nil
-	}
-	unlinked, err := scopedActivity(ctx, reader, project, unlinkedScope, nowMs, childLogTail, relToRepos)
-	if err != nil {
-		return nil, err
-	}
+	unlinked := scopedActivity(project, unlinkedScope, childLogTail, relToRepos, sel, activity)
 	unlinked = annotateUnlinked(unlinked, project, bindings)
-	unowned, err := unownedLastRunFor(ctx, reader, project, relToRepos, openSessions, boundOwners)
-	if err != nil {
-		return nil, err
-	}
-	unownedLastRun := markUnknownLastRun(unowned, project, bindings)
+	unownedLastRun := markUnknownLastRun(sel.unownedLastRunFor(project, relToRepos, openSessions, boundOwners), project, bindings)
 	ownershipUnknown := false
 	if len(unlinkedActive) > 0 || unownedLastRun != nil {
 		ownershipUnknown = bindings != nil && bindings.unknownByDestination[project]
 	}
-	if len(seats) == 0 {
+	if len(seatViews) == 0 {
 		return &HubSessionSplit{
 			Seats: []HubSessionSeat{}, Unlinked: unlinked, UnownedLastRun: unownedLastRun,
 			UnlinkedOwnershipUnknown: ownershipUnknown,
-		}, nil
+		}
 	}
-	seatViews := make([]HubSessionSeat, 0, len(seats))
-	for _, seat := range seats {
-		var activity HubScopedActivity
-		var err error
+	for i := range seatViews {
+		seat := &seatViews[i]
+		var seatActivity HubScopedActivity
 		if seat.SessionID != nil {
-			activity, err = scopedActivity(ctx, reader, project, &runScope{kind: "session", session: *seat.SessionID}, nowMs, childLogTail, relToRepos)
-			if err != nil {
-				return nil, err
-			}
+			seatActivity = scopedActivity(project, &runScope{kind: "session", session: *seat.SessionID}, childLogTail, relToRepos, sel, activity)
 		} else {
-			activity = emptyActivity(nowMs)
+			seatActivity = emptyActivity(nowMs)
 		}
 		if seat.SessionID != nil && bindings != nil {
 			if refs, ok := bindings.byOwner[*seat.SessionID]; ok && len(refs) > 0 {
-				combined, err := ownerCombinedRuns(ctx, reader, project, *seat.SessionID, seatCallers(seat, panes), refs, childLogTail, relToRepos)
-				if err != nil {
-					return nil, err
-				}
-				activity.ActiveRun = combined.ActiveRun
-				activity.ActiveRuns = combined.ActiveRuns
-				activity.LastRun = combined.LastRun
+				combined := sel.ownerCombinedRuns(project, *seat.SessionID, seatCallers(*seat, panes), refs, childLogTail, relToRepos)
+				seatActivity.ActiveRun = combined.ActiveRun
+				seatActivity.ActiveRuns = combined.ActiveRuns
+				seatActivity.LastRun = combined.LastRun
 			}
 		}
-		seat.Activity = activity
-		seatViews = append(seatViews, seat)
+		seat.Activity = seatActivity
 	}
 	return &HubSessionSplit{
 		Seats: seatViews, Unlinked: unlinked, UnownedLastRun: unownedLastRun,
 		UnlinkedOwnershipUnknown: ownershipUnknown,
-	}, nil
+	}
 }

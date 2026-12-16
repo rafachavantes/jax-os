@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
@@ -359,13 +360,13 @@ func TestWorkflowStalenessCheck(t *testing.T) {
 		}
 	})
 	enableWorkflowSettings(t, env)
-	old := core.FormatTS(env.now.Add(-3 * 60 * 60 * 1e9))
-	env.write(t, func(tx *db.Tx) error {
-		_, err := tx.ExecContext(context.Background(),
-			`INSERT INTO workflow_events (ts, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation)
-			 VALUES (?, 'proj', 'lead', 'turn-stopped', 'deterministic', 'claude-stop', '{"capsule_status":"unknown","capsule_rule":"abandoned"}', 'local', '%1', '100:200')`, old)
-		return err
-	})
+	if _, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), core.IngressEvent{
+		Project: "proj", Role: "lead", Type: "turn-stopped", Source: "deterministic", Emitter: "claude-stop",
+		Pane: strPtr("%1"), TmuxIncarnation: strPtr("100:200"),
+		Payload: map[string]any{"capsule_status": "unknown", "capsule_rule": "abandoned"},
+	}, true, true, env.now.Add(-3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	data := dataOf(t, env.do(t, "POST", "/api/workflow/staleness-check", "", nil))
 	if data["checked"] != float64(1) || data["alerted"] != float64(1) || data["tmuxSourceOk"] != true {
 		t.Fatalf("data = %v", data)

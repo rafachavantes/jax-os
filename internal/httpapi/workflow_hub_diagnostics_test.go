@@ -76,8 +76,8 @@ func TestHubDiagnosticsSlowLogBoundaries(t *testing.T) {
 	}{
 		{"below one second", 999 * time.Millisecond, ""},
 		{"exactly one second", time.Second, ""},
-		{"one nanosecond over", time.Second + time.Nanosecond, "slow_hub duration_ms=1000 queries=1"},
-		{"two seconds", 2 * time.Second, "slow_hub duration_ms=2000 queries=1"},
+		{"one nanosecond over", time.Second + time.Nanosecond, "slow_hub duration_ms=1000 queries=2"},
+		{"two seconds", 2 * time.Second, "slow_hub duration_ms=2000 queries=2"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestHubDiagnosticsSlowErrorsAndFailedProjection(t *testing.T) {
 			t.Fatalf("records = %v, want [%q]", *records, want)
 		}
 	})
-	t.Run("failed projection counts attempted query", func(t *testing.T) {
+	t.Run("failed projection counts no executed statements", func(t *testing.T) {
 		env := newHubDiagnosticsEnv(t, nil)
 		ensureReposRoot(t, env)
 		if err := env.handle.Close(); err != nil {
@@ -131,7 +131,7 @@ func TestHubDiagnosticsSlowErrorsAndFailedProjection(t *testing.T) {
 		if body := decodeBody(t, rec); body["ok"] != false {
 			t.Fatalf("body = %v, want ok:false", body)
 		}
-		want := "slow_hub duration_ms=2000 queries=1"
+		want := "slow_hub duration_ms=2000 queries=0"
 		if len(*records) != 1 || (*records)[0] != want {
 			t.Fatalf("records = %v, want [%q]", *records, want)
 		}
@@ -144,7 +144,7 @@ func TestHubDiagnosticsSlowErrorsAndFailedProjection(t *testing.T) {
 		installHubSlowClock(env, base, 2*time.Second)
 		rec := env.do(t, "GET", "/api/mission/hub", "", nil)
 		dataOf(t, rec)
-		want := "slow_hub duration_ms=2000 queries=19"
+		want := "slow_hub duration_ms=2000 queries=17"
 		if len(*records) != 1 || (*records)[0] != want {
 			t.Fatalf("records = %v, want [%q]", *records, want)
 		}
@@ -239,7 +239,7 @@ func TestHubDiagnosticsCoalescesSlowComputation(t *testing.T) {
 	if first.Body.String() != second.Body.String() {
 		t.Fatalf("overlapping callers got different responses:\n%s\n%s", first.Body.String(), second.Body.String())
 	}
-	wantLine := "slow_hub duration_ms=2000 queries=19"
+	wantLine := "slow_hub duration_ms=2000 queries=17"
 	if len(*records) != 1 || (*records)[0] != wantLine {
 		t.Fatalf("records = %v, want [%q]", *records, wantLine)
 	}

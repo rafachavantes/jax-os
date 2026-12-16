@@ -67,15 +67,9 @@ func QueryWorktreeLedgerRows(ctx context.Context, reader *DbReader, project stri
 	return out, err
 }
 
-const buildRunSessionsQuery = `SELECT s.run_id AS runId, s.harness_session AS session FROM workflow_events s
-  WHERE s.id IN (SELECT MAX(id) FROM workflow_events
-      WHERE project = ?
-        AND type = 'run-started'
-        AND type IN ('run-started', 'run-finished')
-        AND emitter != 'jaxos'
-        AND run_id IS NOT NULL
-      GROUP BY run_id)
-    AND s.role = 'builder'`
+const buildRunSessionsQuery = `SELECT r.run_id, s.harness_session
+FROM workflow_run_state r JOIN workflow_events s ON s.id=r.latest_start_id
+WHERE r.project=? AND s.role='builder'`
 
 // QueryBuildRunSessions maps each builder run_id to its latest recorded
 // harness session (nil when the column is NULL), mirroring

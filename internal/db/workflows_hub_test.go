@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -52,6 +53,51 @@ func insertRawEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts s
 	return id
 }
 
+func insertHubEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts string, pane, incarnation, harness *string, payload map[string]any) int64 {
+	t.Helper()
+	var id int64
+	err := h.Writer().WriteTx(context.Background(), func(tx *Tx) error {
+		encoded := []byte(nil)
+		if payload != nil {
+			data, err := json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			encoded = data
+		}
+		var runID *string
+		if raw, ok := payload["run_id"].(string); ok {
+			runID = &raw
+		}
+		role := "lead"
+		if raw, ok := payload["role"].(string); ok {
+			role = raw
+		}
+		delivery := "local"
+		if raw, ok := payload["delivery"].(string); ok {
+			delivery = raw
+		}
+		result, err := tx.ExecContext(context.Background(),
+			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation, harness_session)
+			 VALUES (?, ?, ?, ?, ?, 'deterministic', ?, ?, ?, ?, ?, ?)`,
+			ts, runID, project, role, eventType, emitter, encoded, delivery, pane, incarnation, harness)
+		if err != nil {
+			return err
+		}
+		id, err = result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		return applyWorkflowStateChangeTx(context.Background(), tx, workflowStateChange{
+			EventID: id, EventType: eventType, Project: project, RunID: runID, Payload: payload,
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func testLive(pane, incarnation string) LiveSnapshot {
 	value := incarnation
 	return LiveSnapshot{
@@ -72,8 +118,8 @@ func TestHubNativeAgyCountSelection(t *testing.T) {
 	session := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	pane := strPtr("%3")
 	incarnation := strPtr("10:20")
-	insertRawEvent(t, h, "app", "turn-started", "agy-userprompt", core.FormatTS(now.Add(-3*time.Minute)), pane, incarnation, &session, map[string]any{})
-	insertRawEvent(t, h, "app", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-2*time.Minute)), pane, incarnation, &session, map[string]any{"agent_id": "a1"})
+	insertHubEvent(t, h, "app", "turn-started", "agy-userprompt", core.FormatTS(now.Add(-3*time.Minute)), pane, incarnation, &session, map[string]any{})
+	insertHubEvent(t, h, "app", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-2*time.Minute)), pane, incarnation, &session, map[string]any{"agent_id": "a1"})
 
 	native := func(project, conversation string, count int) map[string]core.AgyStatusObservation {
 		return map[string]core.AgyStatusObservation{core.PaneKey("%3", "10:20"): {
@@ -130,10 +176,10 @@ func TestHubMembershipHistoricalCap(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	live := testLive("%1", "10:20")
-	insertRawEvent(t, h, "live", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil, map[string]any{"message_tail": "x"})
+	insertHubEvent(t, h, "live", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil, map[string]any{"message_tail": "x"})
 	for i := 0; i < HistoricalCap+3; i++ {
 		project := fmt.Sprintf("hist%02d", i)
-		insertRawEvent(t, h, project, "turn-started", "claude-userprompt", core.FormatTS(now.Add(-time.Duration(i)*time.Minute)), nil, nil, nil, map[string]any{"message_tail": "x"})
+		insertHubEvent(t, h, project, "turn-started", "claude-userprompt", core.FormatTS(now.Add(-time.Duration(i)*time.Minute)), nil, nil, nil, map[string]any{"message_tail": "x"})
 	}
 	data, err := GetHubData(testCtx(), h.Reader(), live, nil, nil, now.UnixMilli(), true, nil, nil, false, nil, nil, nil)
 	if err != nil {
@@ -158,32 +204,29 @@ func TestHubPanesCapsuleQuestionAndTimelineFiltering(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	session := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-	insertRawEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-2*time.Minute)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{"message_tail": "x"})
-	insertRawEvent(t, h, "p1", "turn-stopped", "claude-stop", core.FormatTS(now.Add(-time.Minute)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-2*time.Minute)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{"message_tail": "x"})
+	insertHubEvent(t, h, "p1", "turn-stopped", "claude-stop", core.FormatTS(now.Add(-time.Minute)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{
 		"capsule_status": "needs_input", "capsule_rule": "classified", "message_tail": "secret tail\nwhat now?",
 	})
-	insertRawEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now.Add(-30*time.Second)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{
+	insertHubEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now.Add(-30*time.Second)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{
 		"tool_use_id": "tu1", "questions": []any{}, "delivery": "pending",
 	})
-	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", testLive("%1", "10:20"), now.UnixMilli(), nil, nil)
+	data, err := GetHubData(testCtx(), h.Reader(), testLive("%1", "10:20"), nil, nil, now.UnixMilli(), true, nil, nil, false, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(panes) != 1 {
-		t.Fatalf("expected 1 pane, got %d", len(panes))
+	project := data.ByProject["p1"]
+	if len(project.Panes) != 1 {
+		t.Fatalf("expected 1 pane, got %d", len(project.Panes))
 	}
-	pane := panes[0]
+	pane := project.Panes[0]
 	if pane.Working || pane.Capsule == nil || pane.Capsule.Question == nil || *pane.Capsule.Question != "what now?" {
 		t.Fatalf("unexpected pane %+v", pane)
 	}
 	if pane.PendingQuestion == nil || pane.QuestionAnswerable == nil || !*pane.QuestionAnswerable {
 		t.Fatalf("expected answerable question, got %+v", pane)
 	}
-	timeline, err := getProjectTimeline(testCtx(), h.Reader(), "p1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, event := range timeline {
+	for _, event := range project.Timeline {
 		if event.Type != "turn-stopped" {
 			continue
 		}
@@ -209,8 +252,8 @@ func TestHubDropsOldCardWhenCodexTakesOverPane(t *testing.T) {
 	live.PaneCommands["%2"] = "claude"
 	for emitter, commands := range map[string][]string{"claude-stop": {"codex", "agy"}, "agy-stop": {"codex", "claude"}} {
 		project := emitter
-		insertRawEvent(t, h, project, "turn-started", "claude-userprompt", core.FormatTS(now.Add(-time.Second)), strPtr("%2"), strPtr("10:20"), nil, nil)
-		insertRawEvent(t, h, project, "turn-stopped", emitter, core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil,
+		insertHubEvent(t, h, project, "turn-started", "claude-userprompt", core.FormatTS(now.Add(-time.Second)), strPtr("%2"), strPtr("10:20"), nil, nil)
+		insertHubEvent(t, h, project, "turn-stopped", emitter, core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil,
 			map[string]any{"capsule_status": "needs_input", "capsule_rule": "classified"})
 		for _, command := range commands {
 			live.PaneCommands["%1"] = command
@@ -244,14 +287,26 @@ func TestOpenSubagentCountSingleQuery(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	pane := strPtr("%1")
 	incarnation := strPtr("10:20")
-	insertRawEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-5*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a1"})
-	insertRawEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-6*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a2"})
-	insertRawEvent(t, h, "p1", "subagent-stopped", "claude-subagentstop", core.FormatTS(now.Add(-4*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a2"})
-	insertRawEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-31*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a3"})
-	insertRawEvent(t, h, "p1", "subagent-started", "claude-subagentstart", "2026-12-03T12:15+01:00", pane, incarnation, nil, map[string]any{"agent_id": "a4"})
-	insertRawEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-30*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a5"})
-	insertRawEvent(t, h, "p1", "subagent-started", "claude-subagentstart", "not-a-date", pane, incarnation, nil, map[string]any{"agent_id": "a6"})
-	count, err := openSubagentCountFor(testCtx(), h.Reader(), "p1", "pane_key = ?", []any{"%1:10:20"}, now.UnixMilli())
+	insertHubEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-5*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a1"})
+	insertHubEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-6*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a2"})
+	insertHubEvent(t, h, "p1", "subagent-stopped", "claude-subagentstop", core.FormatTS(now.Add(-4*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a2"})
+	insertHubEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-31*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a3"})
+	insertHubEvent(t, h, "p1", "subagent-started", "claude-subagentstart", "2026-12-03T12:15+01:00", pane, incarnation, nil, map[string]any{"agent_id": "a4"})
+	insertHubEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-30*time.Minute)), pane, incarnation, nil, map[string]any{"agent_id": "a5"})
+	insertHubEvent(t, h, "p1", "subagent-started", "claude-subagentstart", "not-a-date", pane, incarnation, nil, map[string]any{"agent_id": "a6"})
+	var count int
+	err = withHubSnapshot(testCtx(), h.Reader(), func(s *hubSnapshot) error {
+		projectsJSON, err := hubJSONList([]string{"p1"})
+		if err != nil {
+			return err
+		}
+		rows, err := s.loadHubTelemetry(projectsJSON)
+		if err != nil {
+			return err
+		}
+		count = computeHubSubagentCounts(rows, now.UnixMilli()).forPane("p1", "%1:10:20", nil)
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,11 +336,11 @@ func TestLoopSummaryRoundsAndApproved(t *testing.T) {
 		for key, value := range extra {
 			payload[key] = value
 		}
-		insertRawEvent(t, h, "p1", "run-started", "wrapper", core.FormatTS(now.Add(offset)), nil, nil, nil, mergePayload(payload, runID))
+		insertHubEvent(t, h, "p1", "run-started", "wrapper", core.FormatTS(now.Add(offset)), nil, nil, nil, mergePayload(payload, runID))
 	}
 	runStub("111111111111", "builder", "build", "wave2c", "feat/wave2c", -10*time.Minute, nil)
 	runStub("222222222222", "reviewer", "diff", "wave2c-diff", "feat/wave2c", -9*time.Minute, map[string]any{"builder_run_id": "111111111111"})
-	insertRawEvent(t, h, "p1", "run-finished", "wrapper", core.FormatTS(now.Add(-8*time.Minute)), nil, nil, nil, mergePayload(map[string]any{
+	insertHubEvent(t, h, "p1", "run-finished", "wrapper", core.FormatTS(now.Add(-8*time.Minute)), nil, nil, nil, mergePayload(map[string]any{
 		"contract_status": "ok", "verdict": "approve-with-changes", "role": "reviewer",
 	}, "222222222222"))
 	summary, err := getLoopSummary(testCtx(), h.Reader(), "p1")
@@ -310,8 +365,8 @@ func TestSessionSplitCrossProjectBinding(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	session := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-	insertRawEvent(t, h, "p2", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-2*time.Minute)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{})
-	insertRawEvent(t, h, "p1", "run-started", "wrapper", core.FormatTS(now.Add(-time.Minute)), nil, nil, &session, map[string]any{
+	insertHubEvent(t, h, "p2", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-2*time.Minute)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{})
+	insertHubEvent(t, h, "p1", "run-started", "wrapper", core.FormatTS(now.Add(-time.Minute)), nil, nil, &session, map[string]any{
 		"run_id": "aaaaaaaaaaaa", "kind": "build", "caller": "claude", "caller_session": session, "role": "builder",
 	})
 	live := testLive("%1", "10:20")
@@ -349,7 +404,7 @@ func TestPendingQuestionProjectsLocalOnlyFields(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	session := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-	insertRawEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), &session, map[string]any{
+	insertHubEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), &session, map[string]any{
 		"tool_use_id": "tu-secret",
 		"tmux_target": "$1:@1.%1",
 		"questions":   []any{map[string]any{"question": "Ship?"}},
@@ -390,9 +445,9 @@ func TestHubDataComputesPaneOwnershipOncePerPass(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	inc := "10:20"
-	insertRawEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr(inc), nil, map[string]any{})
-	insertRawEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%2"), strPtr(inc), nil, map[string]any{})
-	insertRawEvent(t, h, "p2", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%3"), strPtr(inc), nil, map[string]any{})
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr(inc), nil, map[string]any{})
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%2"), strPtr(inc), nil, map[string]any{})
+	insertHubEvent(t, h, "p2", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%3"), strPtr(inc), nil, map[string]any{})
 
 	live := LiveSnapshot{
 		PaneIDs:      map[string]struct{}{"%1": {}, "%2": {}, "%3": {}},
@@ -418,8 +473,19 @@ func TestHubDataComputesPaneOwnershipOncePerPass(t *testing.T) {
 	if len(data.ByProject) != 2 {
 		t.Fatalf("expected 2 projects, got %d", len(data.ByProject))
 	}
-	if sessionOwnerQueries != 3 || eventOwnerQueries != 3 {
-		t.Fatalf("expected 3 ownership queries each (1 per live pane), got sessions=%d events=%d", sessionOwnerQueries, eventOwnerQueries)
+	if sessionOwnerQueries != 0 || eventOwnerQueries != 0 {
+		t.Fatalf("expected no per-pane ownership queries, got sessions=%d events=%d", sessionOwnerQueries, eventOwnerQueries)
+	}
+	for project, want := range map[string][]string{"p1": {"%1", "%2"}, "p2": {"%3"}} {
+		panes := data.ByProject[project].Panes
+		if len(panes) != len(want) {
+			t.Fatalf("%s panes = %+v, want %v", project, panes, want)
+		}
+		for i, pane := range panes {
+			if pane.Pane != want[i] || !pane.Live {
+				t.Fatalf("%s pane[%d] = %+v, want live %s", project, i, pane, want[i])
+			}
+		}
 	}
 }
 
@@ -471,7 +537,7 @@ func TestWithQueryObserverIsolatesReader(t *testing.T) {
 	}
 	defer func() { _ = h.Close() }()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	insertRawEvent(t, h, "app", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil, map[string]any{})
+	insertHubEvent(t, h, "app", "turn-started", "claude-userprompt", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil, map[string]any{})
 	live := LiveSnapshot{
 		PaneIDs: map[string]struct{}{}, PaneCommands: map[string]string{}, PaneDead: map[string]bool{},
 		CodexTerminals: []core.CodexTerminalObservation{},
@@ -480,7 +546,7 @@ func TestWithQueryObserverIsolatesReader(t *testing.T) {
 		_, err := GetHubData(testCtx(), reader, live, nil, nil, now.UnixMilli(), true, nil, nil, false, nil, nil, nil)
 		return err
 	}
-	const wantQueries = 21
+	const wantQueries = 17
 
 	var sharedCalls int
 	h.Reader().onQuery = func(string) { sharedCalls++ }
@@ -534,5 +600,278 @@ func TestWithQueryObserverIsolatesReader(t *testing.T) {
 	}
 	if observedCalls != wantQueries {
 		t.Fatalf("observed queries with simultaneous shared work = %d, want %d", observedCalls, wantQueries)
+	}
+}
+
+func TestHubQuestionOwnershipUsesNewestEventSession(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	session := "session-old"
+	pane := strPtr("%1")
+	incarnation := strPtr("10:20")
+	insertHubEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now.Add(-2*time.Minute)), pane, incarnation, &session, map[string]any{
+		"tool_use_id": "tu1", "questions": []any{}, "delivery": "pending",
+	})
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-time.Minute)), pane, incarnation, nil, map[string]any{})
+	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", testLive("%1", "10:20"), now.UnixMilli(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 {
+		t.Fatalf("expected 1 pane, got %d", len(panes))
+	}
+	paneView := panes[0]
+	if paneView.HarnessSession == nil || *paneView.HarnessSession != session {
+		t.Fatalf("expected last populated session %q, got %+v", session, paneView.HarnessSession)
+	}
+	if paneView.PendingQuestion == nil || paneView.QuestionAnswerable == nil || *paneView.QuestionAnswerable {
+		t.Fatalf("expected unanswerable question after sessionless event, got %+v", paneView)
+	}
+	if paneView.QuestionSession == nil || *paneView.QuestionSession != session {
+		t.Fatalf("expected question session %q, got %+v", session, paneView.QuestionSession)
+	}
+}
+
+func TestHubRegistrationTieWinsForCurrentProject(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	pane := strPtr("%1")
+	incarnation := strPtr("10:20")
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now), pane, incarnation, nil, map[string]any{})
+	if err := UpsertWorkflowSession(testCtx(), h.Writer(), core.WorkflowSessionInput{
+		Project: "p2", Session: "sess", Pane: "%1", Role: "lead", TmuxIncarnation: "10:20",
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	live := testLive("%1", "10:20")
+	data, err := GetHubData(testCtx(), h.Reader(), live, nil, nil, now.UnixMilli(), true, nil, nil, false, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2Panes := data.ByProject["p2"].Panes
+	if len(p2Panes) != 1 || !p2Panes[0].Live || p2Panes[0].Session == nil || *p2Panes[0].Session != "sess" {
+		t.Fatalf("expected live registration pane in p2, got %+v", p2Panes)
+	}
+	p1Panes := data.ByProject["p1"].Panes
+	if len(p1Panes) != 1 || p1Panes[0].Live {
+		t.Fatalf("expected non-live historical pane in p1, got %+v", p1Panes)
+	}
+}
+
+func TestHubPaneDisplayUsesMaxTimestampAndOrdering(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	insertHubEvent(t, h, "p1", "turn-started", "agy-userprompt", core.FormatTS(now), strPtr("%1"), strPtr("10:20"), nil, map[string]any{})
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-10*time.Minute)), strPtr("%1"), strPtr("10:20"), nil, map[string]any{})
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-20*time.Minute)), strPtr("%2"), strPtr("10:20"), nil, map[string]any{})
+	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", LiveSnapshot{}, now.UnixMilli(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 2 || panes[0].Pane != "%1" || panes[1].Pane != "%2" {
+		t.Fatalf("unexpected pane order %+v", panes)
+	}
+	if panes[0].LastEventTs != core.FormatTS(now) || panes[0].Runtime != "agy" {
+		t.Fatalf("expected max-ts event display, got %+v", panes[0])
+	}
+	if panes[1].Runtime != "claude" {
+		t.Fatalf("unexpected second pane %+v", panes[1])
+	}
+}
+
+func TestHubIncludesTelemetryOnlyPane(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	session := "sess-telemetry"
+	insertHubEvent(t, h, "p1", "subagent-started", "claude-subagentstart", core.FormatTS(now.Add(-time.Minute)), strPtr("%1"), strPtr("10:20"), &session, map[string]any{"agent_id": "a1"})
+	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", LiveSnapshot{}, now.UnixMilli(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 {
+		t.Fatalf("expected 1 telemetry-only pane, got %+v", panes)
+	}
+	pane := panes[0]
+	if pane.Pane != "%1" || pane.Runtime != "claude" || pane.SubagentCount != 1 {
+		t.Fatalf("unexpected telemetry-only pane %+v", pane)
+	}
+	if pane.HarnessSession == nil || *pane.HarnessSession != session {
+		t.Fatalf("expected telemetry session %q, got %+v", session, pane.HarnessSession)
+	}
+	if pane.LastEventTs != core.FormatTS(now.Add(-time.Minute)) {
+		t.Fatalf("unexpected last event ts %q", pane.LastEventTs)
+	}
+}
+
+func TestHubLaterPromptSuppressesCapsule(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	oldSession, newSession := "old-session", "new-session"
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-3*time.Minute)), strPtr("%1"), strPtr("10:20"), &oldSession, map[string]any{})
+	insertHubEvent(t, h, "p1", "turn-stopped", "claude-stop", core.FormatTS(now.Add(-2*time.Minute)), strPtr("%1"), strPtr("10:20"), &oldSession, map[string]any{
+		"capsule_status": "needs_input", "capsule_rule": "classified",
+	})
+	insertHubEvent(t, h, "p1", "turn-started", "claude-userprompt", core.FormatTS(now.Add(-time.Minute)), strPtr("%1"), strPtr("10:20"), &newSession, map[string]any{})
+	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", LiveSnapshot{}, now.UnixMilli(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 || panes[0].Capsule != nil {
+		t.Fatalf("expected later prompt to suppress capsule, got %+v", panes)
+	}
+	if panes[0].HarnessSession == nil || *panes[0].HarnessSession != newSession {
+		t.Fatalf("expected new session %q, got %+v", newSession, panes[0].HarnessSession)
+	}
+}
+
+func TestHubAnswerFollowedByAnotherQuestion(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	session := "sess"
+	pane := strPtr("%1")
+	incarnation := strPtr("10:20")
+	stopID := insertHubEvent(t, h, "p1", "turn-stopped", "claude-stop", core.FormatTS(now.Add(-3*time.Minute)), pane, incarnation, &session, map[string]any{
+		"capsule_status": "needs_input", "capsule_rule": "classified",
+	})
+	insertHubEvent(t, h, "p1", "question-answered", "jaxos", core.FormatTS(now.Add(-2*time.Minute)), nil, nil, nil, map[string]any{
+		"question_event_id": stopID, "ok": true,
+	})
+	questionID := insertHubEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now.Add(-time.Minute)), pane, incarnation, &session, map[string]any{
+		"tool_use_id": "tu1", "questions": []any{}, "delivery": "pending",
+	})
+	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", testLive("%1", "10:20"), now.UnixMilli(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 {
+		t.Fatalf("expected 1 pane, got %d", len(panes))
+	}
+	if panes[0].Capsule != nil {
+		t.Fatalf("answered stop must not show a capsule: %+v", panes[0].Capsule)
+	}
+	if panes[0].PendingQuestion == nil || panes[0].PendingQuestion.EventID != questionID {
+		t.Fatalf("expected newer pending question %d, got %+v", questionID, panes[0].PendingQuestion)
+	}
+	if panes[0].QuestionAnswerable == nil || !*panes[0].QuestionAnswerable {
+		t.Fatalf("expected answerable newer question, got %+v", panes[0])
+	}
+}
+
+func TestHubCapsuleAnsweredWhenAnswerSourceIsNewerQuestion(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	session := "sess"
+	pane := strPtr("%1")
+	incarnation := strPtr("10:20")
+	stopID := insertHubEvent(t, h, "p1", "turn-stopped", "claude-stop", core.FormatTS(now.Add(-3*time.Minute)), pane, incarnation, &session, map[string]any{
+		"capsule_status": "needs_input", "capsule_rule": "classified",
+	})
+	questionID := insertHubEvent(t, h, "p1", "question", "claude-pretool", core.FormatTS(now.Add(-2*time.Minute)), pane, incarnation, &session, map[string]any{
+		"tool_use_id": "tu1", "questions": []any{}, "delivery": "pending",
+	})
+	insertHubEvent(t, h, "p1", "question-answered", "jaxos", core.FormatTS(now.Add(-time.Minute)), nil, nil, nil, map[string]any{
+		"question_event_id": stopID, "ok": true,
+	})
+	var sourceID sql.NullInt64
+	var successID sql.NullInt64
+	err = h.Writer().probeRead(testCtx(), func(conn *sql.Conn) error {
+		return conn.QueryRowContext(testCtx(),
+			"SELECT answer_source_id, successful_answer_event_id FROM workflow_session_state WHERE transport = 'pane' AND project = 'p1' AND session_key = '%1:10:20'").
+			Scan(&sourceID, &successID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sourceID.Valid || sourceID.Int64 != questionID || successID.Valid {
+		t.Fatalf("fixture must move answer source to newer question %d: source=%+v success=%+v", questionID, sourceID, successID)
+	}
+	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", testLive("%1", "10:20"), now.UnixMilli(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 || panes[0].Capsule != nil {
+		t.Fatalf("expected answered stop to clear capsule, got %+v", panes)
+	}
+	if panes[0].PendingQuestion == nil || panes[0].PendingQuestion.EventID != questionID {
+		t.Fatalf("expected pending newer question %d, got %+v", questionID, panes[0].PendingQuestion)
+	}
+}
+
+func TestHubCapsuleWaitingAndWatcherGating(t *testing.T) {
+	h, err := OpenInMemory(testCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	session := "sess"
+	pane := strPtr("%1")
+	incarnation := strPtr("10:20")
+	insertHubEvent(t, h, "p1", "turn-stopped", "claude-stop", core.FormatTS(now.Add(-3*time.Minute)), pane, incarnation, &session, map[string]any{
+		"capsule_status": "needs_input", "capsule_rule": "classified",
+	})
+	live := testLive("%1", "10:20")
+	panes, err := GetProjectPanes(testCtx(), h.Reader(), "p1", live, now.UnixMilli(), func(string, int64) bool { return false }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 || panes[0].Capsule == nil || panes[0].Capsule.Answerable {
+		t.Fatalf("expected watcher-gated unanswerable capsule, got %+v", panes)
+	}
+	panes, err = GetProjectPanes(testCtx(), h.Reader(), "p1", live, now.UnixMilli(), func(string, int64) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 || panes[0].Capsule == nil || !panes[0].Capsule.Answerable {
+		t.Fatalf("expected watcher-answerable capsule, got %+v", panes)
+	}
+	runTS := core.FormatTS(now.Add(-2 * time.Minute))
+	insertHubEvent(t, h, "p1", "run-started", "wrapper", runTS, nil, nil, &session, map[string]any{
+		"run_id": "aaaaaaaaaaaa", "kind": "build", "caller": "claude",
+	})
+	panes, err = GetProjectPanes(testCtx(), h.Reader(), "p1", live, now.UnixMilli(), func(string, int64) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 || panes[0].Capsule == nil || panes[0].Capsule.Status != "waiting" || panes[0].Capsule.DeclaredAt != runTS {
+		t.Fatalf("expected waiting capsule for open run, got %+v", panes)
+	}
+	insertHubEvent(t, h, "p1", "run-finished", "wrapper", core.FormatTS(now.Add(-time.Minute)), nil, nil, nil, map[string]any{
+		"run_id": "aaaaaaaaaaaa", "contract_status": "ok", "result": "success",
+	})
+	panes, err = GetProjectPanes(testCtx(), h.Reader(), "p1", live, now.UnixMilli(), func(string, int64) bool { return true }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panes) != 1 || panes[0].Capsule != nil {
+		t.Fatalf("expected finished run to clear waiting capsule, got %+v", panes)
 	}
 }

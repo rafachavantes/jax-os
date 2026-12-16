@@ -36,10 +36,18 @@ func resolveBuilderChain(e *Env, runID string) (project, controlRepo, branch, ro
 	}
 	l, openErr := openRO(e.DBPath)
 	if openErr != nil {
+		if refusal, ok := asRefusal(openErr); ok {
+			return "", "", "", "", refusal
+		}
 		return "", "", "", "", Refuse("unknown-run")
 	}
 	defer func() { _ = l.Close() }()
 	started, _, project, rowsErr := l.BuilderRunRows(runID)
+	if rowsErr != nil {
+		if refusal, ok := asRefusal(rowsErr); ok {
+			return "", "", "", "", refusal
+		}
+	}
 	if rowsErr != nil || started == nil {
 		return "", "", "", "", Refuse("unknown-run")
 	}
@@ -175,6 +183,9 @@ func RunCheckpointRestoreCLI(e *Env, runID, ref string) (string, error) {
 	}
 	if !ValidCheckpointCommitID(ref) {
 		return "", Refuse("checkpoint-ref-invalid", checkpointRestoreHint)
+	}
+	if err := requireCompatibleLedger(e); err != nil {
+		return "", err
 	}
 	status, decoded, err := e.postWorkflow(e.APIBaseURL+"/api/workflow/checkpoints/restore", map[string]any{
 		"run_id": runID, "ref": ref,

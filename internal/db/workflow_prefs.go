@@ -130,29 +130,31 @@ func SetForwardTypes(ctx context.Context, writer *DbWriter, types []string, now 
 	})
 }
 
-func GetProjectPrefs(ctx context.Context, reader *DbReader) (map[string]ProjectPrefs, error) {
+func scanProjectPrefs(rows *sql.Rows) (map[string]ProjectPrefs, error) {
 	prefs := make(map[string]ProjectPrefs)
-	err := reader.query(ctx, func(conn *sql.Conn) error {
-		rows, err := conn.QueryContext(ctx, "SELECT project, pinned, hidden_at FROM project_prefs")
-		if err != nil {
-			return err
+	for rows.Next() {
+		var project string
+		var pinned int
+		var hiddenAt sql.NullString
+		if err := rows.Scan(&project, &pinned, &hiddenAt); err != nil {
+			return nil, err
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var project string
-			var pinned int
-			var hiddenAt sql.NullString
-			if err := rows.Scan(&project, &pinned, &hiddenAt); err != nil {
-				return err
-			}
-			entry := ProjectPrefs{Pinned: pinned == 1}
-			if hiddenAt.Valid {
-				v := hiddenAt.String
-				entry.HiddenAt = &v
-			}
-			prefs[project] = entry
+		entry := ProjectPrefs{Pinned: pinned == 1}
+		if hiddenAt.Valid {
+			v := hiddenAt.String
+			entry.HiddenAt = &v
 		}
-		return rows.Err()
+		prefs[project] = entry
+	}
+	return prefs, rows.Err()
+}
+
+func GetProjectPrefs(ctx context.Context, reader *DbReader) (map[string]ProjectPrefs, error) {
+	var prefs map[string]ProjectPrefs
+	err := queryRows(ctx, reader, "SELECT project, pinned, hidden_at FROM project_prefs", nil, func(rows *sql.Rows) error {
+		var err error
+		prefs, err = scanProjectPrefs(rows)
+		return err
 	})
 	return prefs, err
 }

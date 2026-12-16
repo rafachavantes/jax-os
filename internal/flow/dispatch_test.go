@@ -2,7 +2,7 @@ package flow
 
 import (
 	"bytes"
-	"database/sql"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,10 +12,9 @@ import (
 	"testing"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/rafachavantes/jax-os/internal/configedit"
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/db"
 )
 
 type dispatchHarness struct {
@@ -210,41 +209,27 @@ func (h *dispatchHarness) writeAgentSettings() {
 
 func createWorkflowDB(t *testing.T, path string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	handle, err := db.OpenFile(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
-	_, err = db.Exec(`CREATE TABLE workflow_events (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		ts TEXT NOT NULL,
-		run_id TEXT NOT NULL,
-		project TEXT NOT NULL,
-		role TEXT NOT NULL,
-		type TEXT NOT NULL,
-		source TEXT NOT NULL,
-		emitter TEXT NOT NULL,
-		payload TEXT NOT NULL,
-		delivery TEXT NOT NULL DEFAULT 'local'
-	)`)
-	if err != nil {
+	if err := handle.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (h *dispatchHarness) insertEvent(runID, project, role, kind string, payload map[string]any) {
 	h.t.Helper()
-	db, err := sql.Open("sqlite", h.dbPath)
+	handle, err := db.OpenFile(context.Background(), h.dbPath)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
-	raw, _ := json.Marshal(payload)
-	ts := time.Now().Format(time.RFC3339Nano)
-	if _, err := db.Exec(
-		"INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload) VALUES (?, ?, ?, ?, ?, 'deterministic', 'wrapper', ?)",
-		ts, runID, project, role, kind, string(raw),
-	); err != nil {
+	defer func() { _ = handle.Close() }()
+	run := runID
+	if _, err := db.InsertWorkflowEvent(context.Background(), handle.Writer(), core.IngressEvent{
+		RunID: &run, Project: project, Role: role, Type: kind,
+		Source: "deterministic", Emitter: "wrapper", Payload: payload,
+	}, false, false, time.Now().UTC()); err != nil {
 		h.t.Fatal(err)
 	}
 }

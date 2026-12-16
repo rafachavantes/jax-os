@@ -146,6 +146,9 @@ func resolveSince(e *Env, args ReviewArgs, repo, worktree, branch, dbPath, headS
 	}
 	l, err := openRO(dbPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return "", "", "", refusal
+		}
 		return "", "", "", Refuse("since-chain-missing", "hint: chain unreadable; run a full review instead")
 	}
 	chain, kind, badRunID := l.ReviewChain(repo, args.Since)

@@ -128,57 +128,87 @@ func resolvePRNumber(e *Env, repo, repoSlug, branch, base string) (int, bool, er
 	return int(value), true, nil
 }
 
-func findRecordedPR(e *Env, project, branch string) map[string]any {
+func findRecordedPR(e *Env, project, branch string) (map[string]any, error) {
 	l, err := openRO(e.DBPath)
 	if err != nil {
-		return nil
+		if refusal, ok := asRefusal(err); ok {
+			return nil, refusal
+		}
+		return nil, nil
 	}
 	defer func() { _ = l.Close() }()
 	payload, err := l.FindRecordedPR(project, branch)
 	if err != nil {
-		return nil
+		if refusal, ok := asRefusal(err); ok {
+			return nil, refusal
+		}
+		return nil, nil
 	}
-	return payload
+	return payload, nil
 }
 
-func findLatestReleasePR(e *Env, project, repoSlug string) map[string]any {
+func findLatestReleasePR(e *Env, project, repoSlug string) (map[string]any, error) {
 	l, err := openRO(e.DBPath)
 	if err != nil {
-		return nil
+		if refusal, ok := asRefusal(err); ok {
+			return nil, refusal
+		}
+		return nil, nil
 	}
 	defer func() { _ = l.Close() }()
 	payload, err := l.FindLatestReleasePR(project, repoSlug)
 	if err != nil {
-		return nil
+		if refusal, ok := asRefusal(err); ok {
+			return nil, refusal
+		}
+		return nil, nil
 	}
-	return payload
+	return payload, nil
 }
 
-func latestBuilderAttempt(e *Env, project, repo, branch string) string {
+func latestBuilderAttempt(e *Env, project, repo, branch string) (string, error) {
 	l, err := openRO(e.DBPath)
 	if err != nil {
-		return ""
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
+		return "", nil
 	}
 	defer func() { _ = l.Close() }()
 	runID, err := l.LatestBuilderAttempt(project, repo, branch)
 	if err != nil {
-		return ""
+		if refusal, ok := asRefusal(err); ok {
+			return "", refusal
+		}
+		return "", nil
 	}
-	return runID
+	return runID, nil
 }
 
 func refuseNonterminalBuilder(e *Env, project, repo, branch string) error {
-	latest := latestBuilderAttempt(e, project, repo, branch)
+	latest, err := latestBuilderAttempt(e, project, repo, branch)
+	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return refusal
+		}
+		return nil
+	}
 	if latest == "" {
 		return nil
 	}
 	l, err := openRO(e.DBPath)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return refusal
+		}
 		return nil
 	}
 	defer func() { _ = l.Close() }()
 	finished, err := l.HasFinished(latest)
 	if err != nil {
+		if refusal, ok := asRefusal(err); ok {
+			return refusal
+		}
 		return nil
 	}
 	if !finished {

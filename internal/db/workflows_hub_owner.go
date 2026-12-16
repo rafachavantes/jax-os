@@ -1,84 +1,6 @@
 package db
 
-import (
-	"context"
-	"database/sql"
-	"sort"
-)
-
-func sessionResultCandidate(ctx context.Context, reader *DbReader, dest, session string, callers []string) (*runRow, error) {
-	callerClause := ""
-	params := []any{dest, dest, session}
-	if callers != nil {
-		marks := make([]string, len(callers))
-		for i, caller := range callers {
-			marks[i] = "?"
-			params = append(params, caller)
-		}
-		callerClause = " AND json_extract(s.payload, '$.caller') IN (" + joinMarks(marks) + ")"
-	}
-	rows := make([]runRow, 0)
-	err := queryRows(ctx, reader,
-		`SELECT f.id, f.run_id, f.ts, f.role, f.type, f.emitter, f.harness_session, f.payload FROM workflow_events f
-		 JOIN workflow_events s ON s.run_id = f.run_id AND s.type = 'run-started' AND s.emitter != 'jaxos'
-		   AND s.type IN ('run-started', 'run-finished')
-		 WHERE f.project = ? AND f.type = 'run-finished' AND f.run_id IS NOT NULL
-		   AND f.type IN ('run-started', 'run-finished')
-		   AND s.id = (SELECT MAX(id) FROM workflow_events
-		     WHERE project = ? AND run_id = f.run_id AND type = 'run-started' AND emitter != 'jaxos'
-		       AND type IN ('run-started', 'run-finished'))
-		   AND s.harness_session = ?`+callerClause+`
-		 ORDER BY f.id DESC LIMIT 1`, params, func(qr *sql.Rows) error {
-			scanned, err := scanRunRows(qr)
-			if err != nil {
-				return err
-			}
-			rows = append(rows, scanned...)
-			return nil
-		})
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	return &rows[0], nil
-}
-
-func joinMarks(marks []string) string {
-	out := ""
-	for i, mark := range marks {
-		if i > 0 {
-			out += ", "
-		}
-		out += mark
-	}
-	return out
-}
-
-func ownerMaxStartID(ctx context.Context, reader *DbReader, ownerProject string, refs []runRef, session string) (int64, error) {
-	var local int64
-	err := queryRowScan(ctx, reader,
-		`SELECT COALESCE(MAX(id), 0) FROM workflow_events
-		 WHERE id IN (SELECT MAX(id) FROM workflow_events
-		   WHERE project = ? AND type = 'run-started' AND emitter != 'jaxos' AND run_id IS NOT NULL
-		   GROUP BY run_id)
-		   AND harness_session = ?`, []any{ownerProject, session}, &local)
-	if err != nil {
-		return 0, err
-	}
-	maximum := local
-	for _, ref := range refs {
-		if ref.project == ownerProject {
-			continue
-		}
-		start, err := latestStartRowFor(ctx, reader, ref.project, ref.runID)
-		if err != nil {
-			return 0, err
-		}
-		if start != nil && start.ID > maximum {
-			maximum = start.ID
-		}
-	}
-	return maximum, nil
-}
+import "sort"
 
 type combinedRuns struct {
 	ActiveRun  *HubActiveRun
@@ -86,45 +8,44 @@ type combinedRuns struct {
 	LastRun    *HubLastRun
 }
 
-func ownerCombinedRuns(
-	ctx context.Context,
-	reader *DbReader,
+func candidateFromBinding(candidate hubBindingCandidate) *hubLastRunCandidate {
+	return &hubLastRunCandidate{
+		RunID:     candidate.RunID,
+		StartID:   candidate.StartID,
+		FinishID:  candidate.FinishID,
+		StartRow:  candidate.StartRow,
+		FinishRow: candidate.FinishRow,
+	}
+}
+
+func (sel *hubRunSelection) ownerCombinedRuns(
 	ownerProject, session string,
 	callers []string,
 	refs []runRef,
 	childLogTail ChildLogTailFn,
 	relToRepos RelToRepos,
-) (*combinedRuns, error) {
+) *combinedRuns {
 	type projectRow struct {
 		project string
 		row     runRow
 	}
 	rows := make([]projectRow, 0)
-	active, err := unfinishedRunStartedRows(ctx, reader, ownerProject, &runScope{kind: "session", session: session})
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range active {
+	for _, row := range sel.activeRowsFor(ownerProject, &runScope{kind: "session", session: session}) {
 		rows = append(rows, projectRow{project: ownerProject, row: row})
 	}
 	for _, ref := range refs {
 		if ref.project == ownerProject {
 			continue
 		}
-		start, err := latestStartRowFor(ctx, reader, ref.project, ref.runID)
-		if err != nil {
-			return nil, err
-		}
-		if start == nil {
+		info, ok := sel.runState[hubRunStateKey(ref)]
+		if !ok || info.startID == 0 || info.finishID != 0 {
 			continue
 		}
-		finished, err := runHasFinished(ctx, reader, ref.project, ref.runID)
-		if err != nil {
-			return nil, err
+		row, ok := sel.runRows[info.startID]
+		if !ok {
+			continue
 		}
-		if !finished {
-			rows = append(rows, projectRow{project: ref.project, row: *start})
-		}
+		rows = append(rows, projectRow{project: ref.project, row: row})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].row.ID > rows[j].row.ID })
 	activeRuns := make([]HubActiveRunSummary, 0, len(rows))
@@ -150,9 +71,17 @@ func ownerCombinedRuns(
 			activeRun.DestinationProject = newest.project
 		}
 	}
-	maxStartID, err := ownerMaxStartID(ctx, reader, ownerProject, refs, session)
-	if err != nil {
-		return nil, err
+	maxStartID := int64(0)
+	if stats, ok := sel.sessionStats[hubSessionKey{project: ownerProject, key: session}]; ok {
+		maxStartID = stats.MaxStartID
+	}
+	for _, ref := range refs {
+		if ref.project == ownerProject {
+			continue
+		}
+		if info, ok := sel.runState[hubRunStateKey(ref)]; ok && info.startID > maxStartID {
+			maxStartID = info.startID
+		}
 	}
 	type destination struct {
 		project string
@@ -170,25 +99,45 @@ func ownerCombinedRuns(
 		seenDest[ref.project] = struct{}{}
 		destinations = append(destinations, destination{project: ref.project, callers: callers})
 	}
-	var best *projectRow
+	var best *hubLastRunCandidate
+	bestProject := ""
 	for _, dest := range destinations {
-		candidate, err := sessionResultCandidate(ctx, reader, dest.project, session, dest.callers)
-		if err != nil {
-			return nil, err
+		var candidate *hubLastRunCandidate
+		if dest.project == ownerProject {
+			if stats, ok := sel.sessionStats[hubSessionKey{project: ownerProject, key: session}]; ok {
+				candidate = stats.LatestFinish
+			}
+		} else if len(dest.callers) == 0 {
+			for key, entry := range sel.completedByKey {
+				if key.project != dest.project || key.session != session {
+					continue
+				}
+				if candidate == nil || entry.FinishID > candidate.FinishID {
+					candidate = candidateFromBinding(entry)
+				}
+			}
+		} else {
+			for _, caller := range dest.callers {
+				entry, ok := sel.completedByKey[hubCompletedKey{project: dest.project, session: session, caller: caller}]
+				if !ok {
+					continue
+				}
+				if candidate == nil || entry.FinishID > candidate.FinishID {
+					candidate = candidateFromBinding(entry)
+				}
+			}
 		}
-		if candidate == nil || candidate.ID <= maxStartID {
+		if candidate == nil || candidate.FinishID <= maxStartID {
 			continue
 		}
-		if best == nil || candidate.ID > best.row.ID {
-			best = &projectRow{project: dest.project, row: *candidate}
+		if best == nil || candidate.FinishID > best.FinishID {
+			best = candidate
+			bestProject = dest.project
 		}
 	}
 	var lastRun *HubLastRun
 	if best != nil {
-		lastRun, err = finishedRunProjection(ctx, reader, best.project, best.row, relToRepos, &ownerProject)
-		if err != nil {
-			return nil, err
-		}
+		lastRun = projectLastRunCandidate(best, bestProject, relToRepos, &ownerProject)
 	}
-	return &combinedRuns{ActiveRun: activeRun, ActiveRuns: activeRuns, LastRun: lastRun}, nil
+	return &combinedRuns{ActiveRun: activeRun, ActiveRuns: activeRuns, LastRun: lastRun}
 }

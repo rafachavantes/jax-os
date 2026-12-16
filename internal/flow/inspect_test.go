@@ -1,7 +1,7 @@
 package flow
 
 import (
-	"database/sql"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,26 +11,19 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	_ "modernc.org/sqlite"
+
+	"github.com/rafachavantes/jax-os/internal/core"
+	jaxdb "github.com/rafachavantes/jax-os/internal/db"
 )
 
 func makeLedger(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "jaxos.db")
-	db, err := sql.Open("sqlite", path)
+	handle, err := jaxdb.OpenFile(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(`CREATE TABLE workflow_events (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		ts TEXT NOT NULL,
-		run_id TEXT NOT NULL,
-		project TEXT NOT NULL,
-		role TEXT NOT NULL,
-		type TEXT NOT NULL,
-		payload TEXT NOT NULL
-	)`); err != nil {
+	if err := handle.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -41,19 +34,27 @@ var eventSeq int
 func insertEvent(t *testing.T, dbPath, runID, project, role, kind string, payload map[string]any) {
 	t.Helper()
 	eventSeq++
-	db, err := sql.Open("sqlite", dbPath)
+	handle, err := jaxdb.OpenFile(context.Background(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
-	raw, _ := json.Marshal(payload)
-	ts := time.Now().Add(time.Duration(eventSeq) * time.Millisecond).UTC().Format(time.RFC3339Nano)
-	if _, err := db.Exec(
-		"INSERT INTO workflow_events (ts, run_id, project, role, type, payload) VALUES (?, ?, ?, ?, ?, ?)",
-		ts, runID, project, role, kind, string(raw),
-	); err != nil {
+	defer func() { _ = handle.Close() }()
+	run := runID
+	if _, err := jaxdb.InsertWorkflowEvent(context.Background(), handle.Writer(), core.IngressEvent{
+		RunID: &run, Project: project, Role: role, Type: kind,
+		Source: "deterministic", Emitter: "wrapper", Payload: payload,
+	}, false, false, time.Now().Add(time.Duration(eventSeq)*time.Millisecond).UTC()); err != nil && err.Error() != jaxdb.RunAlreadyFinished {
 		t.Fatal(err)
 	}
+}
+
+func mustRunStatus(t *testing.T, e *Env, runID string) string {
+	t.Helper()
+	got, err := RunStatus(e, runID)
+	if err != nil {
+		t.Fatalf("RunStatus(%s): %v", runID, err)
+	}
+	return got
 }
 
 func writeManifest(t *testing.T, repo, runID string, manifest map[string]any) {
@@ -70,7 +71,7 @@ func writeManifest(t *testing.T, repo, runID string, manifest map[string]any) {
 
 func TestRunStatusStates(t *testing.T) {
 	e, _, _ := testEnv(t)
-	if got := RunStatus(e, "aaaaaaaaaaaa"); got != "unknown" {
+	if got := mustRunStatus(t, e, "aaaaaaaaaaaa"); got != "unknown" {
 		t.Fatalf("unknown = %q", got)
 	}
 	e.DBPath = makeLedger(t)
@@ -82,7 +83,7 @@ func TestRunStatusStates(t *testing.T) {
 		}
 		return RunResult{}
 	}
-	if got := RunStatus(e, "bbbbbbbbbbbb"); got != "dead" {
+	if got := mustRunStatus(t, e, "bbbbbbbbbbbb"); got != "dead" {
 		t.Fatalf("dead = %q", got)
 	}
 	e.Run = func(argv []string, cwd string) RunResult {
@@ -91,7 +92,7 @@ func TestRunStatusStates(t *testing.T) {
 		}
 		return RunResult{}
 	}
-	if got := RunStatus(e, "bbbbbbbbbbbb"); got != "running" {
+	if got := mustRunStatus(t, e, "bbbbbbbbbbbb"); got != "running" {
 		t.Fatalf("running = %q", got)
 	}
 
@@ -99,7 +100,7 @@ func TestRunStatusStates(t *testing.T) {
 	insertEvent(t, e.DBPath, "cccccccccccc", "p", "builder", "run-finished", map[string]any{
 		"contract_status": "ok", "result": "failure", "stage": "verify", "diagnostic": "boom",
 	})
-	if got := RunStatus(e, "cccccccccccc"); got != "finished(failure) · verify — boom" {
+	if got := mustRunStatus(t, e, "cccccccccccc"); got != "finished(failure) · verify — boom" {
 		t.Fatalf("failure = %q", got)
 	}
 
@@ -107,13 +108,13 @@ func TestRunStatusStates(t *testing.T) {
 	insertEvent(t, e.DBPath, "dddddddddddd", "p", "builder", "run-finished", map[string]any{
 		"contract_status": "interrupted", "result": "failure", "stage": "runtime", "diagnostic": "sigterm",
 	})
-	if got := RunStatus(e, "dddddddddddd"); got != "finished(interrupted) · runtime — sigterm" {
+	if got := mustRunStatus(t, e, "dddddddddddd"); got != "finished(interrupted) · runtime — sigterm" {
 		t.Fatalf("interrupted = %q", got)
 	}
 
 	insertEvent(t, e.DBPath, "eeeeeeeeeeee", "p", "builder", "run-started", map[string]any{"session": "s"})
 	insertEvent(t, e.DBPath, "eeeeeeeeeeee", "p", "builder", "run-finished", map[string]any{"contract_status": "cancelled"})
-	if got := RunStatus(e, "eeeeeeeeeeee"); got != "finished(cancelled)" {
+	if got := mustRunStatus(t, e, "eeeeeeeeeeee"); got != "finished(cancelled)" {
 		t.Fatalf("cancelled = %q", got)
 	}
 
@@ -121,7 +122,7 @@ func TestRunStatusStates(t *testing.T) {
 	insertEvent(t, e.DBPath, "ffffffffffff", "p", "reviewer", "run-finished", map[string]any{
 		"contract_status": "missing", "stage": "report", "diagnostic": "none",
 	})
-	if got := RunStatus(e, "ffffffffffff"); got != "finished(no verdict, report missing) · report — none" {
+	if got := mustRunStatus(t, e, "ffffffffffff"); got != "finished(no verdict, report missing) · report — none" {
 		t.Fatalf("reviewer missing = %q", got)
 	}
 
@@ -129,7 +130,7 @@ func TestRunStatusStates(t *testing.T) {
 	insertEvent(t, e.DBPath, "111111111111", "p", "builder", "run-finished", map[string]any{
 		"contract_status": "ok", "reason": "crash", "exit_code": float64(7),
 	})
-	if got := RunStatus(e, "111111111111"); !strings.Contains(got, "finished(failed: crash, exit 7)") {
+	if got := mustRunStatus(t, e, "111111111111"); !strings.Contains(got, "finished(failed: crash, exit 7)") {
 		t.Fatalf("legacy = %q", got)
 	}
 }
@@ -151,7 +152,7 @@ func TestRunStatusDiffChain(t *testing.T) {
 	insertEvent(t, e.DBPath, head, "p", "reviewer", "run-started", map[string]any{"kind": "diff", "target": "b", "repo": repo, "session": "s"})
 	insertEvent(t, e.DBPath, head, "p", "reviewer", "run-finished", map[string]any{"contract_status": "ok", "verdict": "approve"})
 
-	got := RunStatus(e, head)
+	got := mustRunStatus(t, e, head)
 	lines := strings.Split(got, "\n")
 	if len(lines) < 4 || lines[0] != "chain:" {
 		t.Fatalf("chain block = %q", got)
@@ -271,7 +272,9 @@ func TestRunCancelWorkerWinsSpoolWinsSynthetic(t *testing.T) {
 	repo := filepath.Join(e.AllowlistRoot, "repo")
 	insertEvent(t, e.DBPath, "aaaaaaaaaaaa", "p", "builder", "run-started", map[string]any{"target": "b", "repo": repo, "session": "s", "caller": "claude", "phase": "ph"})
 	e.Run = func(argv []string, cwd string) RunResult {
-		insertEvent(t, e.DBPath, "aaaaaaaaaaaa", "p", "builder", "run-finished", map[string]any{"contract_status": "ok", "result": "success", "stage": "verify", "diagnostic": "ok"})
+		if len(argv) > 0 && argv[0] == "tmux" {
+			insertEvent(t, e.DBPath, "aaaaaaaaaaaa", "p", "builder", "run-finished", map[string]any{"contract_status": "ok", "result": "success", "stage": "verify", "diagnostic": "ok"})
+		}
 		return RunResult{}
 	}
 	got, err := RunCancel(e, "aaaaaaaaaaaa")
