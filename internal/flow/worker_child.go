@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 type childLogCapture struct {
@@ -186,9 +187,8 @@ func terminateGroup(cmd *exec.Cmd, grace time.Duration) {
 func interruptedPayload(e *Env, ctx *workerSignalContext, signalName, lastLine string) map[string]any {
 	stage := "worker"
 	diagnostic := "worker interrupted by " + signalName
-	if event, ok := streamTerminalError(lastLine); ok {
-		stage = "runtime"
-		diagnostic = runtimeStreamDiagnostic(event)
+	if message, ok := workflow.RuntimeErrorDiagnostic(lastLine); ok {
+		stage, diagnostic = "runtime", message
 	}
 	payload := map[string]any{
 		"phase": ctx.phase, "exit_code": nil, "contract_status": "interrupted",

@@ -317,6 +317,89 @@ func TestWorkflowPollReapRuntimeDiagnostic(t *testing.T) {
 	}
 }
 
+func TestWorkflowPollReapRuntimeDiagnosticCases(t *testing.T) {
+	multibyteLine := fmt.Sprintf(`{"type":"error","data":{"message":%q}}`, strings.Repeat("🌿", 301))
+	multibyteWant := strings.Repeat("🌿", 300)
+	cases := []struct {
+		name        string
+		lastLine    string
+		wantRuntime bool
+		wantDiag    string
+	}{
+		{
+			name:        "empty error",
+			lastLine:    `{"type":"error"}`,
+			wantRuntime: true,
+			wantDiag:    "runtime error — no cause emitted",
+		},
+		{
+			name:        "nested error overrides outer name",
+			lastLine:    `{"type":"error","name":"Outer","error":{"name":"Inner","data":{"message":"boom"}}}`,
+			wantRuntime: true,
+			wantDiag:    "Inner boom",
+		},
+		{
+			name:        "flat error with controls and numeric status",
+			lastLine:    `{"type":"error","name":"APIError","data":{"statusCode":402,"message":"bad\tkey\nnow"}}`,
+			wantRuntime: true,
+			wantDiag:    "APIError 402 bad key now",
+		},
+		{
+			name:        "missing status",
+			lastLine:    `{"type":"error","name":"APIError","data":{"message":"oops"}}`,
+			wantRuntime: true,
+			wantDiag:    "APIError oops",
+		},
+		{
+			name:        "301 multibyte characters",
+			lastLine:    multibyteLine,
+			wantRuntime: true,
+			wantDiag:    multibyteWant,
+		},
+		{
+			name:     "invalid json",
+			lastLine: `{not json`,
+		},
+		{
+			name:     "text event",
+			lastLine: `{"type":"text","part":{"text":"working"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ph := newPollHarness(t)
+			runID := "aaaaaaaaaaaa"
+			dir := ph.runDir(runID)
+			ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+			ph.writeFile(filepath.Join(dir, "child.log"), tc.lastLine+"\n")
+
+			wantStage := "worker"
+			wantDiag := "worker interrupted — no cause emitted"
+			if tc.wantRuntime {
+				wantStage = "runtime"
+				wantDiag = tc.wantDiag
+			}
+
+			worker := &workflowPoll{opts: ph.opts()}
+			stage, diagnostic := worker.streamStageDiagnostic(ph.repo, dir)
+			if stage != wantStage || diagnostic != wantDiag {
+				t.Fatalf("streamStageDiagnostic = (%q, %q), want (%q, %q)", stage, diagnostic, wantStage, wantDiag)
+			}
+
+			ph.runStarted(runID, nil)
+			ph.now = ph.now.Add(time.Minute)
+			ph.tick()
+			payload := ph.finishedPayload(runID)
+			if payload == nil {
+				t.Fatal("run was not reaped")
+			}
+			if payload["stage"] != wantStage || payload["diagnostic"] != wantDiag {
+				t.Fatalf("payload = %+v, want stage=%q diagnostic=%q", payload, wantStage, wantDiag)
+			}
+		})
+	}
+}
+
 func TestWorkflowPollReapLiveRunSkipped(t *testing.T) {
 	ph := newPollHarness(t)
 	runID := "aaaaaaaaaaaa"
@@ -1229,6 +1312,34 @@ func TestWorkflowPollChildLogBoundedTail(t *testing.T) {
 			if strings.Contains(diagnostic, secret) {
 				t.Fatalf("secret leaked into fallback diagnostic: %q", diagnostic)
 			}
+		}
+	})
+
+	t.Run("synthetic multiline marker redaction leaves worker fallback", func(t *testing.T) {
+		ph := newPollHarness(t)
+		runID := "cccccccccccc"
+		dir := ph.runDir(runID)
+		ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+		logText := "-----BEGIN PRIVATE KEY-----\n" +
+			`{"type":"error","name":"synthetic-payload -----END PRIVATE KEY-----"}`
+		ph.writeFile(filepath.Join(dir, "child.log"), logText)
+		ph.runStarted(runID, nil)
+		ph.now = ph.now.Add(time.Minute)
+		ph.tick()
+
+		payload := ph.finishedPayload(runID)
+		if payload == nil {
+			t.Fatal("run was not reaped")
+		}
+		if payload["stage"] != "worker" || payload["diagnostic"] != "worker interrupted — no cause emitted" {
+			t.Fatalf("payload = %+v", payload)
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "synthetic-payload") {
+			t.Fatalf("marker payload leaked into finished event: %s", raw)
 		}
 	})
 }

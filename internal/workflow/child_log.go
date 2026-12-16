@@ -2,8 +2,10 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -139,6 +141,56 @@ func LastStreamTextLine(text string) *string {
 	}
 	out := truncateUTF16(firstLine, 300)
 	return &out
+}
+
+// RuntimeErrorDiagnostic returns the normalized diagnostic when lastLine is a
+// terminal NDJSON error event. lastLine must already be redacted.
+func RuntimeErrorDiagnostic(lastLine string) (string, bool) {
+	if lastLine == "" {
+		return "", false
+	}
+	var event map[string]any
+	if err := json.Unmarshal([]byte(lastLine), &event); err != nil {
+		return "", false
+	}
+	if event["type"] != "error" {
+		return "", false
+	}
+	if nested, ok := event["error"].(map[string]any); ok {
+		event = nested
+	}
+	data, _ := event["data"].(map[string]any)
+	flatten := func(text string) string {
+		cleaned := strings.Map(func(r rune) rune {
+			if r < 32 {
+				return ' '
+			}
+			return r
+		}, text)
+		return strings.Join(strings.Fields(cleaned), " ")
+	}
+	var parts []string
+	name, _ := event["name"].(string)
+	if flattened := flatten(name); flattened != "" {
+		parts = append(parts, flattened)
+	}
+	if data != nil {
+		if statusCode, ok := data["statusCode"]; ok && statusCode != nil && statusCode != "" {
+			parts = append(parts, fmt.Sprint(statusCode))
+		}
+		message, _ := data["message"].(string)
+		if flattened := flatten(message); flattened != "" {
+			parts = append(parts, flattened)
+		}
+	}
+	if len(parts) == 0 {
+		return "runtime error — no cause emitted", true
+	}
+	runes := []rune(flatten(strings.Join(parts, " ")))
+	if len(runes) > 300 {
+		runes = runes[:300]
+	}
+	return string(runes), true
 }
 
 func truncateUTF16(s string, max int) string {

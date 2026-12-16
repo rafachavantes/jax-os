@@ -1,11 +1,11 @@
 package flow
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/core"
+	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
 // VerifyFrame carries one verify/build command and its captured result.
@@ -38,43 +38,6 @@ type Outcome struct {
 	HasResult  bool
 	Stage      string
 	Diagnostic string
-}
-
-func streamTerminalError(lastLine string) (map[string]any, bool) {
-	if lastLine == "" {
-		return nil, false
-	}
-	var event map[string]any
-	if err := json.Unmarshal([]byte(lastLine), &event); err != nil {
-		return nil, false
-	}
-	if event["type"] != "error" {
-		return nil, false
-	}
-	return event, true
-}
-
-func runtimeStreamDiagnostic(event map[string]any) string {
-	if nested, ok := event["error"].(map[string]any); ok {
-		event = nested
-	}
-	data, _ := event["data"].(map[string]any)
-	var parts []string
-	if name := flattenDiagnostic(strValue(event, "name")); name != "" {
-		parts = append(parts, name)
-	}
-	if data != nil {
-		if statusCode, ok := data["statusCode"]; ok && statusCode != nil && statusCode != "" {
-			parts = append(parts, fmt.Sprint(statusCode))
-		}
-		if message := flattenDiagnostic(strValue(data, "message")); message != "" {
-			parts = append(parts, message)
-		}
-	}
-	if len(parts) == 0 {
-		return "runtime error — no cause emitted"
-	}
-	return flatBound(flattenDiagnostic(strings.Join(parts, " ")), 300)
 }
 
 func runtimeExitSignalDiagnostic(exitCode int, exitKnown bool, signalName, lastText string) string {
@@ -111,8 +74,8 @@ func verifyCommandDiagnostic(command string, result RunResult) string {
 }
 
 func runtimeRow(evidence Evidence) (stage, diagnostic string, ok bool) {
-	if event, found := streamTerminalError(evidence.StreamLastLine); found {
-		return "runtime", runtimeStreamDiagnostic(event), true
+	if message, ok := workflow.RuntimeErrorDiagnostic(evidence.StreamLastLine); ok {
+		return "runtime", message, true
 	}
 	if evidence.Signal != "" || (evidence.ExitKnown && evidence.ExitCode != 0) {
 		return "runtime", runtimeExitSignalDiagnostic(evidence.ExitCode, evidence.ExitKnown, evidence.Signal, evidence.LastStreamText), true
