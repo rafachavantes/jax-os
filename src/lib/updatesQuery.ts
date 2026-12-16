@@ -24,13 +24,14 @@ export async function checkUpdatesNow(): Promise<UpdatesResult> {
   return apiPostJson<UpdatesResult>("/api/updates/check", {});
 }
 
-export function useUpdates() {
+export function useUpdates(enabled = true) {
   return useQuery<UpdatesResult>({
     queryKey: UPDATES_QUERY_KEY,
     queryFn: ({ signal }) => fetchUpdates(signal),
     staleTime: 5 * 60_000,
     refetchInterval: 15 * 60_000,
     retry: false,
+    enabled,
   });
 }
 

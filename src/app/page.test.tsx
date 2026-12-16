@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -48,7 +48,9 @@ vi.mock("@/lib/mission", async (importOriginal) => {
   };
 });
 vi.mock("@/components/mission/PitCounts", () => ({ PitCounts: () => createElement("div", null, "pits") }));
-vi.mock("@/components/mission/ProjectsColumn", () => ({ ProjectsColumn: () => createElement("div", null, "projects") }));
+vi.mock("@/components/mission/ProjectsColumn", () => ({
+  ProjectsColumn: ({ navigation }: { navigation?: ReturnType<typeof createElement> }) => createElement("div", null, "projects", navigation),
+}));
 vi.mock("@/components/mission/InboxStrip", () => ({ InboxStrip: () => createElement("div", null, "inbox") }));
 vi.mock("@/components/mission/ServerPanel", () => ({ ServerPanel: () => createElement("div", null, "server") }));
 vi.mock("@/components/mission/MissionBlock", () => ({ MissionBlock: () => createElement("div", null, "missionblock") }));
@@ -56,6 +58,7 @@ vi.mock("@/components/mission/ActivityFeed", () => ({ ActivityFeed: () => create
 
 import { boardCards, toggleFilter, type MissionCard } from "@/lib/mission";
 import { createAnswerDraftStore, draftKeys, draftUpdater, initialDraft, settleAnswer } from "@/components/mission/AnswerDrafts";
+import { installTestDom } from "@/spa/testDom";
 import MissionPage, {
   HOME_SNAPSHOT_KEY, homeBoardReady, homeViewHref, parseHomeSnapshot, parseHomeView, readHomeSnapshot, writeHomeSnapshot,
 } from "./page";
@@ -255,5 +258,48 @@ describe("answer drafts survive route content unmount (M3b Task 4)", () => {
     store.set(key, "still here");
     settleAnswer(store, false, { event_id: 11 });
     expect(initialDraft(store, key, () => "")).toBe("still here");
+  });
+});
+
+
+describe("MissionPage gates the Activity observer by visible view", () => {
+  afterEach(() => {
+    harness.perEndpoint = {};
+    useMissionSpy.mockClear();
+  });
+
+  it("enables mission/activity only while Activity is visible and shows its error only there", async () => {
+    harness.mission = { data: { ok: true, data: { projects: [], skipped: 0 } }, isError: false, dataUpdatedAt: 1, error: undefined };
+    harness.perEndpoint = {
+      activity: { data: undefined, isError: true, dataUpdatedAt: 0, error: new Error("git down") },
+    };
+    const dom = installTestDom();
+    try {
+      await dom.mountAsync(createElement(MissionPage));
+      const activityCall = () => useMissionSpy.mock.calls.filter((call) => call[0] === "activity").at(-1);
+      expect(activityCall()?.[2]).toBe(false);
+      expect(dom.container.textContent).not.toContain("inbox.unavailable");
+
+      for (const id of ["home-projects", "home-activity"]) {
+        const el = dom.document.getElementById(id) as unknown as { querySelector?: () => null } | null;
+        if (el) el.querySelector = () => null;
+      }
+      const activityLink = dom.findAll((el) => el.tagName === "A" && el.textContent === "activity")[0];
+      expect(activityLink).toBeTruthy();
+      dom.click(activityLink);
+      await act(async () => { await Promise.resolve(); });
+      expect(activityCall()?.[2]).toBe(true);
+      expect(dom.container.textContent).toContain("inbox.unavailable");
+
+      const projectsLink = dom.findAll((el) => el.tagName === "A" && el.textContent === "projects")[0];
+      expect(projectsLink).toBeTruthy();
+      dom.click(projectsLink);
+      await act(async () => { await Promise.resolve(); });
+      expect(activityCall()?.[2]).toBe(false);
+      expect(dom.container.textContent).not.toContain("inbox.unavailable");
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 });

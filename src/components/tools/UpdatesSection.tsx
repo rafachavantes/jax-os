@@ -42,10 +42,10 @@ function formatCheckedAt(value: string, locale: string): string {
   }
 }
 
-export function UpdatesSection() {
+export function UpdatesSection({ active = true }: { active?: boolean } = {}) {
   const t = useTranslations("tools.updates");
   const locale = useLocale();
-  const updates = useUpdates();
+  const updates = useUpdates(active);
   const check = useCheckUpdatesMutation();
   const [checkFailed, setCheckFailed] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);

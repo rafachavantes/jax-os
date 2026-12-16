@@ -138,7 +138,7 @@ function HomeCockpit() {
   }, [saved]);
   const projects = useMission<ProjectScan>("projects", 10_000);
   const hub = useMission<HubEnvelopeData>("hub", 10_000);
-  const activity = useMission<Commit[]>("activity", 10_000);
+  const activity = useMission<Commit[]>("activity", 10_000, view === "activity");
   const worktrees = useMission<Record<string, WorktreeResult>>("worktrees", 60_000);
   const [filter, setFilter] = useState<MissionBucket | null>(null);
   const [expandedDir, setExpandedDir] = useState<string | null>(null);
@@ -280,7 +280,7 @@ function HomeCockpit() {
     [mission],
   );
   // F3: worktrees is deliberately OUT of this array (spec §7 quiet-failure exception).
-  const staleSource = [projects, hub, activity, counts, cockpitSnapshot !== null ? prs : undefined].find((q) => q?.isError);
+  const staleSource = [projects, hub, view === "activity" ? activity : undefined, counts, cockpitSnapshot !== null ? prs : undefined].find((q) => q?.isError);
   const lastGood = staleSource && staleSource.dataUpdatedAt > 0 ? staleSource.dataUpdatedAt : undefined;
 
   const viewHref = (next: HomeView) => homeViewHref(location.path, location.search, next);
