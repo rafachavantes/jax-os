@@ -118,7 +118,7 @@ export function ServerPanel() {
           <Icon className="h-3.5 w-3.5" aria-hidden />
           <span>{t(`meters.${key}`)}</span>
           {healthPending ? (
-            <span className="h-4 w-12 animate-pulse rounded bg-surface-2" />
+            <span className="h-4 w-12 rounded bg-surface-2 [animation:jax-pulse_1.6s_infinite]" />
           ) : (
             <span className="font-semibold text-ink">{value}</span>
           )}
