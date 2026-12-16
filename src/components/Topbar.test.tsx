@@ -39,13 +39,14 @@ vi.mock("@/lib/useTokensApi", () => ({
 }));
 vi.mock("@/lib/settingsQuery", () => ({ useGeneralSettings: () => ({ data: harness.settings }) }));
 
-import { hubStatusKey, liveSourceCount, meterShown, pillReadinessOf, Topbar } from "./Topbar";
+import { hubStatusKey, liveSourceCount, meterShown, Topbar } from "./Topbar";
+import { requiredMissionReadiness } from "@/features/mission/buildModel";
 
-describe("pillReadinessOf (round-1 F1)", () => {
-  it("is ready once both resolve (regardless of prs, never passed in), loading while either is unresolved, failed when either errors", () => {
-    expect(pillReadinessOf({ ok: true }, { ok: true })).toEqual({ kind: "ready" });
-    expect(pillReadinessOf(undefined, { ok: true })).toEqual({ kind: "loading", pending: ["projects"] });
-    expect(pillReadinessOf({ ok: false }, { ok: true })).toEqual({ kind: "failed", failed: ["projects"], pending: [] });
+describe("requiredMissionReadiness (shared rule, round-1 F1)", () => {
+  it("is ready once both required sources resolve, loading while either is unresolved, failed when either errors", () => {
+    expect(requiredMissionReadiness({ ok: true }, { ok: true })).toEqual({ kind: "ready" });
+    expect(requiredMissionReadiness(undefined, { ok: true })).toEqual({ kind: "loading", pending: ["projects"] });
+    expect(requiredMissionReadiness({ ok: false }, { ok: true })).toEqual({ kind: "failed", failed: ["projects"], pending: [] });
   });
 });
 

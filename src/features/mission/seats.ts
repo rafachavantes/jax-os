@@ -38,8 +38,7 @@ export function isGrouped(split: HubSessionSplit | undefined): boolean {
 }
 
 export function buildSeatCard(
-  project: MissionCard, hp: HubProject, seat: HubSessionSeat,
-  worktreeSessions: { session: string | null; count: number }[] | undefined, nowMs: number,
+  project: MissionCard, hp: HubProject, seat: HubSessionSeat, nowMs: number,
   prefs: MissionCard["prefs"] = { pinned: false, hiddenAt: null },
   locations: ReadonlyMap<string, string> = new Map(),
 ): MissionCard {
@@ -77,7 +76,7 @@ export function buildSeatCard(
     lastRun: toMissionLastRun(activity.lastRun, locations),
     heartbeat: activity.heartbeat,
     lastAction: activity.lastAction,
-    retainedWorktrees: retainedCount(worktreeSessions, (s) => s !== null && s === seat.sessionId),
+    retainedWorktrees: null,
   };
 }
 
@@ -104,17 +103,15 @@ export function buildUnlinkedCard(project: MissionCard, unlinked: HubScopedActiv
 
 export function buildGroup(
   project: MissionCard, hp: HubProject, seats: HubSessionSeat[], unlinked: HubScopedActivity,
-  worktreeSessions: { session: string | null; count: number }[] | undefined, unownedLastRun: HubLastRun | null, nowMs: number,
+  unownedLastRun: HubLastRun | null, nowMs: number,
   prefs: Record<string, MissionCard["prefs"]>, locations: ReadonlyMap<string, string>, ownershipUnknown = false,
 ): MissionGroup {
-  const openIds = new Set(seats.flatMap((seat) => (seat.sessionId !== null ? [seat.sessionId] : [])));
-  const cards = seats.map((seat) => buildSeatCard(project, hp, seat, worktreeSessions, nowMs, prefs[seatKey(project.dir, seat)], locations));
+  const cards = seats.map((seat) => buildSeatCard(project, hp, seat, nowMs, prefs[seatKey(project.dir, seat)], locations));
   if (unlinked.activeRuns.length >= 1) cards.push(buildUnlinkedCard(project, unlinked, locations, ownershipUnknown));
-  const retainedWorktrees = retainedCount(worktreeSessions, (s) => s === null || !openIds.has(s));
   const lastRun = toMissionLastRun(unownedLastRun, locations);
   return {
     cards,
-    footer: retainedWorktrees !== null || lastRun !== null ? { retainedWorktrees, unownedLastRun: lastRun } : null,
+    footer: lastRun !== null ? { retainedWorktrees: null, unownedLastRun: lastRun } : null,
   };
 }
 

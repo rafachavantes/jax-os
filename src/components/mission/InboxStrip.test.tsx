@@ -37,12 +37,23 @@ function missionOf(inbox: InboxRow[]): Mission {
 }
 
 describe("InboxStrip — hidden when nothing waits (mobile AFK-move follow-up)", () => {
-  it("renders nothing (null) for an empty, ready, non-degraded mission", () => {
-    const html = renderToStaticMarkup(createElement(InboxStrip, { mission: missionOf([]), onExpand: () => {} }));
+  it("renders nothing (null) for an empty, ready mission even with pending or failed PR card metadata", () => {
+    const base = missionOf([]);
+    const mission: Mission = {
+      ...base,
+      model: {
+        ...base.model,
+        cards: [
+          { dir: "p1", pr: { status: "loading" } } as never,
+          { dir: "p2", pr: { status: "error", error: "gh down" } } as never,
+        ],
+      },
+    };
+    const html = renderToStaticMarkup(createElement(InboxStrip, { mission, onExpand: () => {} }));
     expect(html).toBe("");
   });
-  it("still renders the warning for a failed source even with an empty inbox", () => {
-    const failedMission: Mission = { ...missionOf([]), readiness: { kind: "failed", failed: ["prs"], pending: [] } };
+  it("still renders the warning for a failed required source even with an empty inbox", () => {
+    const failedMission: Mission = { ...missionOf([]), readiness: { kind: "failed", failed: ["hub"], pending: [] } };
     const html = renderToStaticMarkup(createElement(InboxStrip, { mission: failedMission, onExpand: () => {} }));
     expect(html).toContain("data-testid=\"source-warning\"");
     expect(html).toContain("unavailable");

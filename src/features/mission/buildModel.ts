@@ -4,26 +4,22 @@ import type { HubEnvelopeData, HubProject } from "@/types/workflow";
 import { hasQuestionText, isMergeAskEligible } from "./actions";
 import { boardCards, hiddenBoardCards, seatKey } from "./identity";
 import { STATE_RANK, groupTmuxPanes, headlineFor, paneQuestion, toMissionCodexSession } from "./paneState";
-import { buildGroup, buildSeatCard, isGrouped, newestPr, retainedCount, sortEpochMs, timelineCapsuleStatus, timelineRunFinishedFields, toMissionActiveRun, toMissionActiveRunSummary, toMissionLastRun, worstCi } from "./seats";
+import { buildGroup, buildSeatCard, isGrouped, sortEpochMs, timelineCapsuleStatus, timelineRunFinishedFields, toMissionActiveRun, toMissionActiveRunSummary, toMissionLastRun } from "./seats";
+import { withMissionOverlays } from "./overlays";
 import { liveSessions } from "./types";
-import type { InboxRow, Mission, MissionCard, MissionCardPr, MissionModel, MissionPendingQuestion, MissionReadiness, MissionSession, MissionState, MissionTimelineEntry, SourceName } from "./types";
+import type { InboxRow, Mission, MissionCard, MissionModel, MissionPendingQuestion, MissionReadiness, MissionSession, MissionState, MissionTimelineEntry, SourceName } from "./types";
 
 const FRESHNESS_WARNING_THRESHOLD = 20;
 const EMPTY_SCAN: ProjectScan = { projects: [], skipped: 0, reposRoot: "" }; // spec §7.3's own pinned empty value
-// The join, over whatever IS known. `hub`/`prs` being undefined or failed never prevents a
-// MissionModel from being built — every card still exists, with "unknown" headline/PR fields
-// where a source hasn't answered yet. Splitting this out from `buildMission` below keeps that
-// function itself tiny: compute the model, then compute readiness from the SAME already-built
-// cards (Finding 4 needs to see each card's resolved `pr.status` to decide whether `prs` still
-// counts as pending).
-function buildModel(
+// The base join, over whatever IS known. `hub` being undefined or failed never prevents a
+// MissionModel from being built — every card still exists, with "unknown" headline fields where
+// the hub hasn't answered yet. Optional PR/worktree metadata is layered on later by the overlay.
+// Readiness comes from the two required sources only.
+function buildBaseModel(
   projects: ProjectScan,
   projectsReady: boolean,
   hub: Envelope<HubEnvelopeData> | undefined,
-  prs: Envelope<Record<string, PrResult>> | undefined,
-  githubEnabled: boolean,
   nowMs: number,
-  worktrees?: Envelope<Record<string, WorktreeResult>> | undefined,
 ): MissionModel {
   const hubReady = hub !== undefined && hub.ok === true;
   const hubMap: Record<string, HubProject> = hub && hub.ok ? hub.data.byProject : {};
@@ -109,47 +105,17 @@ function buildModel(
       ? (hp?.timeline ?? []).map((e) => ({ ts: e.ts, type: e.type, pane: e.pane, role: e.role, capsuleStatus: timelineCapsuleStatus(e), ...timelineRunFinishedFields(e) }))
       : [];
 
-    let pr: MissionCardPr;
-    // github off (settings): a terminal "disabled" on every card, never "unknown" — the empty
-    // `prs` map is the correct, final, resolved answer, not a still-in-flight poll (buildMission
-    // below only keeps "prs" pending on "unknown").
-    if (!githubEnabled) pr = { status: "disabled" };
-    else if (prs === undefined) pr = { status: "loading" };
-    else if (!prs.ok) pr = { status: "error", error: prs.error };
-    else {
-      const result = prs.data[project.dir];
-      // Finding 4 (cold review round 3, closed at the source in round 4): a missing map entry used
-      // to be genuinely ambiguous between "no GitHub remote" and "not in this snapshot yet". Task
-      // 5's collector now resolves a no-remote project to an EXPLICIT entry ({ok:true, prs:[],
-      // truncated:false} — handled by the `else` branch below, same as a real zero-open-PRs
-      // remote), so a missing entry can mean only one thing: this project is newer than the prs
-      // poll's own 60s-old getProjects() snapshot, and nobody has checked yet (mission/projects
-      // polls at 10s, mission/prs at 60s, and the two routes call getProjects() independently).
-      // `unknown` is never merge-ready, and buildMission below keeps "prs" pending whenever any
-      // card is unknown, so a real merge-ready PR nobody has fetched yet can never be silently
-      // reported as "nothing waits on you".
-      if (!result) pr = { status: "unknown" };
-      else if (!result.ok) pr = { status: "error", error: result.error };
-      else pr = { status: "ok", count: result.prs.length, ci: worstCi(result.prs), truncated: result.truncated, newest: newestPr(result.prs) };
-    }
-
-    let retainedWorktrees: number | null;
-    if (worktrees === undefined || !worktrees.ok) retainedWorktrees = null;
-    else {
-      const wr = worktrees.data[project.dir];
-      retainedWorktrees = wr && wr.ok && wr.count > 0 ? wr.count : null;
-    }
-
     const card: MissionCard = {
       dir: project.dir, ...(project.path ? { path: project.path } : {}),
       name: project.name, stage: project.stage, branch: project.branch,
       builder: project.builder, flag: project.flag, gate: project.gate, legacyGateField: project.legacyGateField,
       now: project.now, residuals: project.residuals, updated: project.updated,
-      headline, hubReady, lastEventAgo, freshnessCount, freshnessWarning, sessions, pendingQuestions, timeline, pr,
+      headline, hubReady, lastEventAgo, freshnessCount, freshnessWarning, sessions, pendingQuestions, timeline,
+      pr: { status: "loading" },
       activeRun: hubReady ? toMissionActiveRun(hp?.activeRun) : null,
       activeRuns: hubReady ? (hp?.activeRuns ?? []).map(toMissionActiveRunSummary) : [],
       lastRun: hubReady ? toMissionLastRun(hp?.lastRun, locations) : null,
-      retainedWorktrees, loopSummary: hubReady ? (hp?.loopSummary ?? null) : null,
+      retainedWorktrees: null, loopSummary: hubReady ? (hp?.loopSummary ?? null) : null,
       codexSource: hubMapCodexSource,
       codexUntracked: hubReady ? (hp?.codexUntracked ?? false) : false,
       heartbeat, lastAction, prefs, visibility,
@@ -160,22 +126,20 @@ function buildModel(
     // exactly one, so 1→2→1 keeps the expansion state.
     const split = hubReady ? hp?.split : undefined;
     if (split && isGrouped(split)) {
-      const wr = worktrees !== undefined && worktrees.ok ? worktrees.data[project.dir] : undefined;
-      card.group = buildGroup(card, hp!, split.seats, split.unlinked, wr && wr.ok ? wr.sessions : undefined, split.unownedLastRun, nowMs, hub?.ok ? hub.data.prefs ?? {} : {}, locations, split.unlinkedOwnershipUnknown === true);
+      card.group = buildGroup(card, hp!, split.seats, split.unlinked, split.unownedLastRun, nowMs, hub?.ok ? hub.data.prefs ?? {} : {}, locations, split.unlinkedOwnershipUnknown === true);
     } else if (split && split.seats.length === 1) {
       // One open seat: the SAME session projection grouped cards use, never status.md's
       // historical builder/branch. Project facts stay accessible through `projectContext`.
       card.key = seatKey(project.dir, split.seats[0]);
-      const wr = worktrees !== undefined && worktrees.ok ? worktrees.data[project.dir] : undefined;
       // M1 review F5: the project pin is the project's, never a session pin. The lone session
       // keeps its own hiddenAt; only `pinned` comes from the project so a pinned project is not
       // demoted by the seat-default prefs. The session record and mutation targets stay intact
       // (the header is hide-only; projectContext.prefs keeps the project target).
       const seatPrefs = (hub?.ok ? hub.data.prefs?.[card.key] : undefined) ?? { pinned: false, hiddenAt: null };
-      const seat = buildSeatCard(card, hp!, split.seats[0], wr && wr.ok ? wr.sessions : undefined, nowMs, { ...seatPrefs, pinned: prefs.pinned }, locations);
+      const seat = buildSeatCard(card, hp!, split.seats[0], nowMs, { ...seatPrefs, pinned: prefs.pinned }, locations);
       seat.projectContext = {
         prefs, lastRun: toMissionLastRun(split.unownedLastRun, locations),
-        retainedWorktrees: retainedCount(wr && wr.ok ? wr.sessions : undefined, (s) => s === null || s !== split.seats[0].sessionId),
+        retainedWorktrees: null,
         ...(card.visibility === "hidden" ? { hidden: true } : {}),
       };
       return seat;
@@ -241,7 +205,6 @@ function buildModel(
   // M2 strict attention: ordinary PRs (even green/no-CI "merge-ready" ones) are informational
   // Activity, never a Waiting for You request.
   const inboxPrRemainder = 0;
-  const prTruncatedAny = cards.some((c) => c.pr.status === "ok" && c.pr.truncated);
   const hiddenCount = hiddenBoardCards(cards).length;
   const autoHiddenCount = cards.filter((c) => c.visibility === "autoHidden").length;
 
@@ -253,7 +216,7 @@ function buildModel(
     inbox: inboxRows,
     inboxTotalCount: inboxRows.length,
     inboxPrRemainder,
-    prTruncatedAny,
+    prTruncatedAny: false,
     codexSource: hubMapCodexSource,
     tmuxSource: hubMapTmuxSource,
     hiddenCount,
@@ -262,10 +225,38 @@ function buildModel(
   };
 }
 
-// The ONE page-level join (cold review round 3, Simplification 1 — recurrence ledger R3,
-// threshold crossed a third time). `ProjectsColumn` and `InboxStrip` (Task 8/9) both consume this
-// same `Mission`: `model` is always a real, usable `MissionModel`; `readiness` is a separate,
-// small statement of confidence, never a gate on whether `model` exists.
+// The one pure required-source readiness rule: only `projects` and `hub` gate the board, counts
+// and inbox. PRs and worktrees are optional metadata handled by the overlay and never affect it.
+export function requiredMissionReadiness(
+  projects: { ok: boolean } | undefined,
+  hub: { ok: boolean } | undefined,
+): MissionReadiness {
+  const failed: SourceName[] = [];
+  const pending: SourceName[] = [];
+  for (const [name, source] of [["projects", projects], ["hub", hub]] as const) {
+    if (source === undefined) pending.push(name);
+    else if (!source.ok) failed.push(name);
+  }
+  if (failed.length > 0) return { kind: "failed", failed, pending };
+  if (pending.length > 0) return { kind: "loading", pending };
+  return { kind: "ready" };
+}
+
+export function buildMissionBase(
+  projects: Envelope<ProjectScan> | undefined,
+  hub: Envelope<HubEnvelopeData> | undefined,
+  nowMs: number,
+): Mission {
+  const projectsReady = projects !== undefined && projects.ok;
+  const projectsData = projects !== undefined && projects.ok ? projects.data : EMPTY_SCAN;
+  const model = buildBaseModel(projectsData, projectsReady, hub, nowMs);
+  return { readiness: requiredMissionReadiness(projects, hub), model };
+}
+
+// The ONE page-level join. `ProjectsColumn` and `InboxStrip` both consume this same `Mission`:
+// `model` is always a real, usable `MissionModel`; `readiness` is a separate, small statement of
+// confidence about the required sources, never a gate on whether `model` exists. Optional PR and
+// worktree metadata are layered on top by `withMissionOverlays`.
 export function buildMission(
   projects: Envelope<ProjectScan> | undefined,
   hub: Envelope<HubEnvelopeData> | undefined,
@@ -274,68 +265,5 @@ export function buildMission(
   worktrees?: Envelope<Record<string, WorktreeResult>> | undefined,
   githubEnabled = true,
 ): Mission {
-  const projectsReady = projects !== undefined && projects.ok;
-  const projectsData = projects !== undefined && projects.ok ? projects.data : EMPTY_SCAN;
-  const model = buildModel(projectsData, projectsReady, hub, prs, githubEnabled, nowMs, worktrees);
-
-  // Backbone failure only (spec §7.1's table: projects/hub get a page-level warning, prs does
-  // not) — checked, and reported in full, before pending, so a failed source never reads as
-  // "still loading" (hard rule 3). `prs` is deliberately never pushed here (Finding 5): its
-  // failure is scoped to each card's own `pr` field above, never promoted to a page-level
-  // failure that would hide gate/question/attention rows that ARE fully known.
-  const failed: SourceName[] = [];
-  if (projects !== undefined && !projects.ok) failed.push("projects");
-  if (hub !== undefined && !hub.ok) failed.push("hub");
-  if (failed.length > 0) {
-    // Post-merge cold review, Finding 4 (MEDIUM): a failed source used to be reported alone, with
-    // no way to tell whether the OTHER backbone source (`projects`) has resolved yet at all. When
-    // it hasn't — e.g. hub failed while projects is still in flight — `ProjectsColumn` (Task 9)
-    // needs that distinction to keep its skeleton up instead of falling through to a false empty
-    // state. `pending` here lists every still-undefined source, same definition as the `loading`
-    // branch below, just not yet exclusive of a failure existing alongside it.
-    const stillPending: SourceName[] = [];
-    if (projects === undefined) stillPending.push("projects");
-    if (hub === undefined) stillPending.push("hub");
-    if (prs === undefined) stillPending.push("prs");
-    return { readiness: { kind: "failed", failed, pending: stillPending }, model };
-  }
-
-  const pending: SourceName[] = [];
-  if (projects === undefined) pending.push("projects");
-  if (hub === undefined) pending.push("hub");
-  if (prs === undefined) pending.push("prs");
-  // Finding 4: `prs` can be {ok:true} yet still incomplete for the CURRENT project set — a
-  // project newer than its snapshot has no map entry and reads as "unknown" on the card (above),
-  // not a confident "no remote". Treat that the same as `prs` still being in flight, so readiness
-  // can never call itself ready while a real PR might be sitting there unfetched.
-  if (prs !== undefined && prs.ok && !pending.includes("prs") && model.cards.some((c) => c.pr.status === "unknown")) {
-    pending.push("prs");
-  }
-  if (pending.length > 0) return { readiness: { kind: "loading", pending }, model };
-
-  // Cold review round 4, Finding 2 (R3's fifth occurrence of this recurrence class): a failed
-  // `prs` envelope is neither `failed` (Finding 5 — a PR outage is not a backbone failure) nor
-  // `pending` (it already resolved, just not successfully) — left uncounted here, it fell all the
-  // way through to `{kind:"ready"}` while GitHub was down, and an empty inbox then rendered the
-  // confident "NOTHING WAITS ON YOU" title. `degraded` names that state instead of stretching
-  // `ready` to cover it: known gate/question/attention rows still render (InboxStrip, Task 8) —
-  // a PR outage must never hide rows that are fully known — but the confident empty title is
-  // reachable only from `ready`.
-  //
-  // Post-merge cold review, Finding 1 (HIGH): the envelope itself can resolve `{ok:true}` while
-  // one project's OWN `PrResult` is `{ok:false}` (each project's PR fetch is independent —
-  // `github.ts`'s `getPrsForProjects` returns a per-project `PrResult`, not one outcome for the
-  // whole poll). That per-card failure already renders as `pr.status === "error"` on the one card
-  // (above), but until now nothing promoted it to `degraded` — a per-project GitHub failure with
-  // an otherwise-empty inbox reached the same confident `titleEmpty` this whole branch exists to
-  // prevent for a whole-envelope failure. Treated the same way: `prs.ok` alone is not enough to
-  // rule out `degraded` — a card-level error counts too. No page-level warning is added for this
-  // case (the per-card error is already visible on that one card); this only ever narrows
-  // `readiness` away from a confident `ready`.
-  const degraded: SourceName[] = [];
-  if (prs !== undefined && !prs.ok) degraded.push("prs");
-  else if (prs !== undefined && prs.ok && model.cards.some((c) => c.pr.status === "error")) degraded.push("prs");
-  if (degraded.length > 0) return { readiness: { kind: "degraded", degraded }, model };
-
-  return { readiness: { kind: "ready" }, model };
+  return withMissionOverlays(buildMissionBase(projects, hub, nowMs), prs, worktrees, githubEnabled);
 }

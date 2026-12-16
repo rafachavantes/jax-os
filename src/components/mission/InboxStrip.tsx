@@ -8,7 +8,7 @@ import { answerEventId, attentionRespondTarget, boardCardKeyFor, cancelAction, c
 import { RelativeTime } from "@/components/RelativeTime";
 import { SourceWarning } from "./SourceWarning";
 import { actionEventId, bareCapsuleStatus, CancelDialog, mergeApprovalDiffHref, pendingUiAction, PendingActionButtons } from "./ProjectCard";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 type Props = {
   mission: Mission;
@@ -284,16 +284,14 @@ export function InboxStrip({ mission, onExpand, ttydEnabled = true }: Props) {
   const shownInbox = showAll ? model.inbox : model.inbox.slice(0, PREVIEW_CAP);
 
   // Title AND the source-warning/skeleton branch below are both decided by the pure
-  // `stripPresentation` helper (mission.ts, Finding 8). M2 plan F1: attention membership comes
-  // only from projects/hub, so a PR-only pending (`loading` naming just `prs`) or degraded PR
-  // source is attention-ready — `titleEmpty` ("NOTHING WAITS ON YOU") is allowed when PRs are the
-  // only unresolved/failed source and no known request exists. A genuinely pending projects/hub
-  // source reads the neutral `titleUnknown` ("WAITING ON YOU", no count) + skeleton, and a failed
-  // projects/hub one reads `titleUnknown` + the source warning; a PR outage alone never renders a
-  // warning here (the per-card PR line carries it).
+  // `stripPresentation` helper from the required-source readiness (projects/hub only):
+  // pending required sources read the neutral `titleUnknown` ("WAITING ON YOU", no count) +
+  // skeleton (or the warning when rows are already known), failed required sources read
+  // `titleUnknown` + the source warning while still rendering known rows, and optional PR
+  // metadata never gates the strip.
   const presentation = stripPresentation(readiness, model);
-  const cardsByDir = new Map(model.cards.map((c) => [c.dir, c]));
-  const stuckCards = stuckBoardCards(model);
+  const cardsByDir = useMemo(() => new Map(model.cards.map((c) => [c.dir, c])), [model.cards]);
+  const stuckCards = useMemo(() => stuckBoardCards(model), [model.cards]);
 
   // Round-1 F6: presentation.title.count (mission.ts:620, Part 1) folds in PR rows; Decision 8 excludes them — computed here from model.inbox instead of editing Part 1's own type.
   const needsYouCount = model.inbox.filter((row) => row.kind !== "pr").length;

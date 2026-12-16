@@ -109,10 +109,10 @@ export function readHomeLocation(loc: { pathname: string; search: string }): { v
   return { view: parseHomeView(loc.search), location: { path: loc.pathname, search: loc.search } };
 }
 
-// "Board committed with real data": both backbone sources succeeded and the board is not still a
-// loading skeleton. degraded (a PR-only outage) is still a real board.
+// "Board committed with real data": both required sources succeeded and the board is not still a
+// loading skeleton. Optional metadata never gates this.
 export function homeBoardReady(readiness: MissionReadiness): boolean {
-  return readiness.kind === "ready" || readiness.kind === "degraded";
+  return readiness.kind === "ready";
 }
 
 function HomeCockpit() {

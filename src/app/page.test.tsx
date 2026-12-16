@@ -215,9 +215,8 @@ describe("Home UI snapshot (M3b Task 4)", () => {
 });
 
 describe("Home snapshot initialization and scroll readiness (M3b corrections)", () => {
-  it("arms the scroll restore only with real projects/hub data and a non-loading board", () => {
+  it("arms the scroll restore only with real projects/hub data and a ready board", () => {
     expect(homeBoardReady({ kind: "ready" })).toBe(true);
-    expect(homeBoardReady({ kind: "degraded", degraded: ["prs"] })).toBe(true);
     expect(homeBoardReady({ kind: "loading", pending: ["hub"] })).toBe(false);
     expect(homeBoardReady({ kind: "failed", failed: ["hub"], pending: [] })).toBe(false);
   });

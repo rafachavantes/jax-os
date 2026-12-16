@@ -11,7 +11,8 @@ import { useGeneralSettings } from "@/lib/settingsQuery";
 import { effectiveSubscriptions, type SubscriptionIntegrations } from "@/types/settings";
 import { useTokensApi } from "@/lib/useTokensApi";
 import { boardCards, buildMission, summarizeBuckets } from "@/lib/mission";
-import type { MissionBucket, MissionReadiness, SourceName } from "@/lib/mission";
+import type { MissionBucket } from "@/lib/mission";
+import { requiredMissionReadiness } from "@/features/mission/buildModel";
 import type { ProjectScan } from "@/types/mission";
 import type { HubEnvelopeData } from "@/types/workflow";
 import type { ProviderResult, SubscriptionsPayload } from "@/types/tokens";
@@ -28,23 +29,6 @@ const BUCKET_TONE: Record<MissionBucket, string> = {
   working: "border-accent-soft-border bg-accent-soft text-accent",
   idle: "border-line bg-surface-3 text-muted",
 };
-
-// round-1 F1: `mission.readiness` (from `buildMission`) folds in `prs`, permanently
-// "pending" since Topbar never fetches it — the pill would stay a skeleton forever.
-// Exported so the exact predicate is unit-testable without rendering. Part 1's
-// `summarizeBuckets(readiness, cards)` contract is used AS-IS — this only builds a
-// readiness value from the two sources Topbar actually polls, never `prs`.
-export function pillReadinessOf(projects: { ok: boolean } | undefined, hub: { ok: boolean } | undefined): MissionReadiness {
-  const failed: SourceName[] = [];
-  if (projects !== undefined && !projects.ok) failed.push("projects");
-  if (hub !== undefined && !hub.ok) failed.push("hub");
-  const pending: SourceName[] = [];
-  if (projects === undefined) pending.push("projects");
-  if (hub === undefined) pending.push("hub");
-  if (failed.length > 0) return { kind: "failed", failed, pending };
-  if (pending.length > 0) return { kind: "loading", pending };
-  return { kind: "ready" };
-}
 
 // a meter slot exists only for an agent that is on AND has a credential. "disabled" (agent
 // off) and "missing-credentials" omit it; any other failure keeps the placeholder (a credential
@@ -146,7 +130,7 @@ export function Topbar({
   );
   const liveCount = liveSourceCount(projectsEnvelope?.ok, hubEnvelope?.ok, mission.model.tmuxSource, mission.model.codexSource);
   const pillReadiness = useMemo(
-    () => pillReadinessOf(projectsEnvelope, hubEnvelope),
+    () => requiredMissionReadiness(projectsEnvelope, hubEnvelope),
     [projectsEnvelope, hubEnvelope],
   );
   const summary = useMemo(

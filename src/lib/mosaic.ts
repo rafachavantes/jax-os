@@ -50,13 +50,9 @@ export function selectSpotlightPane(groups: MosaicGroup[]): MosaicSpotlight {
 
 export type MosaicPageState = "loading" | "failed" | "empty" | "ready";
 
-// Spec §7 Decision 18 (round-2 F4): page state comes from pillReadinessOf (Topbar.tsx:35),
-// reused AS-IS by the caller — NEVER mission.readiness from buildMission, which stays pinned at
-// kind:"loading" forever when `prs` is passed as the literal `undefined` the mosaic page uses
-// (the exact trap Topbar.tsx's own comment documents for the identical call shape). This
-// function only folds that readiness together with the ALREADY-GROUPED live-pane count into the
-// one branch the page renders on; pillReadinessOf itself never returns "degraded" (it doesn't
-// poll prs), so that MissionReadiness variant is simply never reached here.
+// Spec §7 Decision 18 (round-2 F4): page state comes from the shared required-source readiness
+// rule (projects/hub only). This function only folds that readiness together with the
+// ALREADY-GROUPED live-pane count into the one branch the page renders on.
 export function mosaicPageState(readiness: MissionReadiness, groups: MosaicGroup[]): MosaicPageState {
   if (readiness.kind === "loading") return "loading";
   if (readiness.kind === "failed") return "failed";
