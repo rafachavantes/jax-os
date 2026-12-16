@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/rafachavantes/jax-os/internal/agentsettings"
@@ -102,6 +104,11 @@ type Server struct {
 	openRouterClient      *integrations.OpenRouterClient
 	usageCollector        *usage.Collector
 	updateChecker         *update.Checker
+
+	missionMu       sync.Mutex
+	missionRevision string
+	missionChanged  chan struct{}
+	missionWaiters  int
 }
 
 // New applies production defaults for nil dependencies.
@@ -160,6 +167,8 @@ func New(opts Options) *Server {
 		openRouterClient:      opts.OpenRouterClient,
 		usageCollector:        opts.UsageCollector,
 		updateChecker:         opts.UpdateChecker,
+		missionRevision:       rand.Text(),
+		missionChanged:        make(chan struct{}),
 	}
 	// Integration clients keep their own timeouts: never reuse the 800ms ttyd
 	// probe client for GraphQL or quota polling.
@@ -244,6 +253,7 @@ func (s *Server) Handler() http.Handler {
 	apiMux.HandleFunc("POST /api/workflow/checkpoints/restore", s.handleWorkflowCheckpointRestorePost)
 	apiMux.HandleFunc("POST /api/workflow/staleness-check", s.handleWorkflowStalenessCheckPost)
 	apiMux.HandleFunc("GET /api/mission/hub", s.handleMissionHubGet)
+	apiMux.HandleFunc("GET /api/mission/changes", s.handleMissionChanges)
 	apiMux.HandleFunc("GET /api/tmux/target", s.handleTmuxTargetGet)
 	apiMux.HandleFunc("POST /api/tmux/take-control", s.handleTmuxTakeControlPost)
 	apiMux.HandleFunc("GET /api/executions", s.handleExecutionsGet)
