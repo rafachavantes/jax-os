@@ -263,62 +263,10 @@ func (w *workflowPoll) streamStageDiagnostic(repo, runDir string) (string, strin
 			lastLine = line
 		}
 	}
-	if event, ok := streamTerminalError(lastLine); ok {
-		return "runtime", runtimeStreamDiagnostic(event)
+	if message, ok := workflow.RuntimeErrorDiagnostic(lastLine); ok {
+		return "runtime", message
 	}
 	return "worker", "worker interrupted — no cause emitted"
-}
-
-func streamTerminalError(lastLine string) (map[string]any, bool) {
-	if lastLine == "" {
-		return nil, false
-	}
-	var event map[string]any
-	if err := json.Unmarshal([]byte(lastLine), &event); err != nil {
-		return nil, false
-	}
-	if event["type"] != "error" {
-		return nil, false
-	}
-	return event, true
-}
-
-func flattenDiagnostic(text string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if r < 32 {
-			return ' '
-		}
-		return r
-	}, text)
-	return strings.Join(strings.Fields(cleaned), " ")
-}
-
-func runtimeStreamDiagnostic(event map[string]any) string {
-	if nested, ok := event["error"].(map[string]any); ok {
-		event = nested
-	}
-	data, _ := event["data"].(map[string]any)
-	name := flattenDiagnostic(stringValue(event["name"]))
-	message := flattenDiagnostic(stringValue(data["message"]))
-	parts := make([]string, 0, 3)
-	if name != "" {
-		parts = append(parts, name)
-	}
-	if statusCode := data["statusCode"]; statusCode != nil && statusCode != "" {
-		parts = append(parts, fmt.Sprint(statusCode))
-	}
-	if message != "" {
-		parts = append(parts, message)
-	}
-	if len(parts) == 0 {
-		return "runtime error — no cause emitted"
-	}
-	return boundRunes(flattenDiagnostic(strings.Join(parts, " ")), 300)
-}
-
-func stringValue(value any) string {
-	s, _ := value.(string)
-	return s
 }
 
 func boundRunes(text string, limit int) string {

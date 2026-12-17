@@ -272,6 +272,39 @@ func TestOpenValidatedCallbackSessionDirAncestorSymlinkAndFreshHome(t *testing.T
 		if len(entries) != 0 {
 			t.Fatalf("expected temp file cleaned up on lock timeout, found %d entries", len(entries))
 		}
+
+		sentinel := []byte("sentinel-line\n")
+		target := filepath.Join(sessionDir, runID+".line")
+		if err := os.WriteFile(target, sentinel, 0o600); err != nil {
+			t.Fatalf("seed target: %v", err)
+		}
+		errb.Reset()
+		start = time.Now()
+		ok = writeCallbackFile(e, convID, runID, ".line", "[JAXFLOW] locked again\n", "callback delivery")
+		elapsed = time.Since(start)
+		if ok {
+			t.Fatal("expected second writeCallbackFile to fail under held directory lock")
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("second writeCallbackFile stalled for %v under held lock, want < 500ms", elapsed)
+		}
+		if !strings.Contains(errb.String(), "write-error") {
+			t.Fatalf("second stderr = %q, want write-error", errb.String())
+		}
+		entries, err = os.ReadDir(sessionDir)
+		if err != nil {
+			t.Fatalf("ReadDir after second attempt: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != runID+".line" {
+			t.Fatalf("expected only sentinel target after timeout, got %v", entries)
+		}
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("read sentinel target: %v", err)
+		}
+		if string(raw) != string(sentinel) {
+			t.Fatalf("sentinel target modified: %q", raw)
+		}
 	})
 }
 

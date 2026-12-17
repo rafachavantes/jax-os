@@ -254,8 +254,8 @@ func TestWorkflowPollCallbackRejectsAncestorSymlinkAndPostValidationSwap(t *test
 			t.Fatal(err)
 		}
 
-		if err := writeAtomicNoFollowAt(dirFD, "aaaaaaaaaaaa.line", []byte("[JAXFLOW] pinned\n")); err != nil {
-			t.Fatalf("writeAtomicNoFollowAt: %v", err)
+		if err := workflow.WriteCallbackFileAt(dirFD, "aaaaaaaaaaaa.line", []byte("[JAXFLOW] pinned\n"), callbackDirLockWait); err != nil {
+			t.Fatalf("WriteCallbackFileAt: %v", err)
 		}
 		// File MUST land inside the originally opened (now moved) directory, NEVER outside.
 		if _, err := os.Stat(filepath.Join(outside, ".jax-os", "callbacks", testCallbackSession, "aaaaaaaaaaaa.line")); !os.IsNotExist(err) {
@@ -294,13 +294,13 @@ func TestWorkflowPollCallbackRejectsAncestorSymlinkAndPostValidationSwap(t *test
 		}()
 
 		start := time.Now()
-		writeErr := writeAtomicNoFollowAt(dirFD, "aaaaaaaaaaaa.line", []byte("[JAXFLOW] locked\n"))
+		writeErr := workflow.WriteCallbackFileAt(dirFD, "aaaaaaaaaaaa.line", []byte("[JAXFLOW] locked\n"), callbackDirLockWait)
 		elapsed := time.Since(start)
 		if !errors.Is(writeErr, context.DeadlineExceeded) {
-			t.Fatalf("writeAtomicNoFollowAt err = %v, want DeadlineExceeded", writeErr)
+			t.Fatalf("WriteCallbackFileAt err = %v, want DeadlineExceeded", writeErr)
 		}
 		if elapsed >= 500*time.Millisecond {
-			t.Fatalf("writeAtomicNoFollowAt stalled for %v under held lock, want < 500ms", elapsed)
+			t.Fatalf("WriteCallbackFileAt stalled for %v under held lock, want < 500ms", elapsed)
 		}
 		entries, err := os.ReadDir(sessionDir)
 		if err != nil {
@@ -308,6 +308,35 @@ func TestWorkflowPollCallbackRejectsAncestorSymlinkAndPostValidationSwap(t *test
 		}
 		if len(entries) != 0 {
 			t.Fatalf("expected temp file cleaned up on lock timeout, found %d entries", len(entries))
+		}
+
+		sentinel := []byte("sentinel-line\n")
+		target := filepath.Join(sessionDir, "aaaaaaaaaaaa.line")
+		if err := os.WriteFile(target, sentinel, 0o600); err != nil {
+			t.Fatalf("seed target: %v", err)
+		}
+		start = time.Now()
+		writeErr = workflow.WriteCallbackFileAt(dirFD, "aaaaaaaaaaaa.line", []byte("[JAXFLOW] locked again\n"), callbackDirLockWait)
+		elapsed = time.Since(start)
+		if !errors.Is(writeErr, context.DeadlineExceeded) {
+			t.Fatalf("second WriteCallbackFileAt err = %v, want DeadlineExceeded", writeErr)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("second WriteCallbackFileAt stalled for %v under held lock, want < 500ms", elapsed)
+		}
+		entries, err = os.ReadDir(sessionDir)
+		if err != nil {
+			t.Fatalf("ReadDir after second attempt: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "aaaaaaaaaaaa.line" {
+			t.Fatalf("expected only sentinel target after timeout, got %v", entries)
+		}
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("read sentinel target: %v", err)
+		}
+		if string(raw) != string(sentinel) {
+			t.Fatalf("sentinel target modified: %q", raw)
 		}
 	})
 }

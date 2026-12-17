@@ -264,6 +264,11 @@ func TestWorkflowPollReapIsolatesPerItemErrors(t *testing.T) {
 func TestWorkflowPollReapDeadRunWorkerDiagnosticAndCallback(t *testing.T) {
 	ph := newPollHarness(t)
 	runID := "aaaaaaaaaaaa"
+	callbackPath := ph.callbackPath(runID)
+	ph.writeFile(callbackPath, "stale-sentinel\n")
+	if err := os.Chmod(callbackPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ph.runDir(runID)
 	ph.writeFile(filepath.Join(ph.runDir(runID), "manifest.json"), `{}`)
 	ph.runStarted(runID, nil)
@@ -278,14 +283,20 @@ func TestWorkflowPollReapDeadRunWorkerDiagnosticAndCallback(t *testing.T) {
 		payload["diagnostic"] != "worker interrupted — no cause emitted" {
 		t.Fatalf("payload = %+v", payload)
 	}
-	raw, err := os.ReadFile(ph.callbackPath(runID))
+	wantLine := "[JAXFLOW] spec " + runID + " finished — failure · worker — worker interrupted — no cause emitted — no report\n"
+	raw, err := os.ReadFile(callbackPath)
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
-	line := string(raw)
-	if !strings.Contains(line, "[JAXFLOW] spec "+runID+" finished — failure") ||
-		!strings.Contains(line, " · worker — worker interrupted — no cause emitted — no report") {
-		t.Fatalf("callback line = %q", line)
+	if string(raw) != wantLine {
+		t.Fatalf("callback line = %q; want %q", string(raw), wantLine)
+	}
+	info, err := os.Stat(callbackPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("callback mode = %o, want 0600", info.Mode().Perm())
 	}
 }
 
@@ -303,6 +314,83 @@ func TestWorkflowPollReapRuntimeDiagnostic(t *testing.T) {
 	payload := ph.finishedPayload(runID)
 	if payload["stage"] != "runtime" || payload["diagnostic"] != "APIError 402 insufficient credits" {
 		t.Fatalf("payload = %+v", payload)
+	}
+}
+
+func TestWorkflowPollReapRuntimeDiagnosticCases(t *testing.T) {
+	multibyteLine := fmt.Sprintf(`{"type":"error","data":{"message":%q}}`, strings.Repeat("🌿", 301))
+	multibyteWant := strings.Repeat("🌿", 300)
+	cases := []struct {
+		name        string
+		lastLine    string
+		wantRuntime bool
+		wantDiag    string
+	}{
+		{
+			name:        "empty error",
+			lastLine:    `{"type":"error"}`,
+			wantRuntime: true,
+			wantDiag:    "runtime error — no cause emitted",
+		},
+		{
+			name:        "nested error overrides outer name",
+			lastLine:    `{"type":"error","name":"Outer","error":{"name":"Inner","data":{"message":"boom"}}}`,
+			wantRuntime: true,
+			wantDiag:    "Inner boom",
+		},
+		{
+			name:        "flat error with controls and numeric status",
+			lastLine:    `{"type":"error","name":"APIError","data":{"statusCode":402,"message":"bad\tkey\nnow"}}`,
+			wantRuntime: true,
+			wantDiag:    "APIError 402 bad key now",
+		},
+		{
+			name:        "missing status",
+			lastLine:    `{"type":"error","name":"APIError","data":{"message":"oops"}}`,
+			wantRuntime: true,
+			wantDiag:    "APIError oops",
+		},
+		{
+			name:        "301 multibyte characters",
+			lastLine:    multibyteLine,
+			wantRuntime: true,
+			wantDiag:    multibyteWant,
+		},
+		{
+			name:     "invalid json",
+			lastLine: `{not json`,
+		},
+		{
+			name:     "text event",
+			lastLine: `{"type":"text","part":{"text":"working"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ph := newPollHarness(t)
+			runID := "aaaaaaaaaaaa"
+			dir := ph.runDir(runID)
+			ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+			ph.writeFile(filepath.Join(dir, "child.log"), tc.lastLine+"\n")
+
+			wantStage := "worker"
+			wantDiag := "worker interrupted — no cause emitted"
+			if tc.wantRuntime {
+				wantStage = "runtime"
+				wantDiag = tc.wantDiag
+			}
+
+			ph.runStarted(runID, nil)
+			ph.now = ph.now.Add(time.Minute)
+			ph.tick()
+			payload := ph.finishedPayload(runID)
+			if payload == nil {
+				t.Fatal("run was not reaped")
+			}
+			if payload["stage"] != wantStage || payload["diagnostic"] != wantDiag {
+				t.Fatalf("payload = %+v, want stage=%q diagnostic=%q", payload, wantStage, wantDiag)
+			}
+		})
 	}
 }
 
@@ -927,6 +1015,9 @@ func TestWorkflowPollCallbackRejectsSymlinks(t *testing.T) {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
+				if err := os.WriteFile(filepath.Join(dir, runID+".line"), []byte("stale-sentinel\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Symlink(outsideFile, filepath.Join(dir, runID+".line.tmp")); err != nil {
 					t.Fatal(err)
 				}
@@ -975,12 +1066,20 @@ func TestWorkflowPollCallbackRejectsSymlinks(t *testing.T) {
 				t.Fatal("callback leaked into outside session directory")
 			}
 			if tc.expectCallback {
+				wantLine := "[JAXFLOW] spec " + runID + " finished — failure · worker — worker interrupted — no cause emitted — no report\n"
 				raw, err := os.ReadFile(ph.callbackPath(runID))
 				if err != nil {
 					t.Fatalf("expected valid callback despite stale .tmp symlink: %v", err)
 				}
-				if !strings.Contains(string(raw), "[JAXFLOW] spec "+runID) {
-					t.Fatalf("callback line = %q", string(raw))
+				if string(raw) != wantLine {
+					t.Fatalf("callback line = %q; want %q", string(raw), wantLine)
+				}
+				info, err := os.Stat(ph.callbackPath(runID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != 0o600 {
+					t.Fatalf("callback mode = %o, want 0600", info.Mode().Perm())
 				}
 			}
 		})
@@ -1207,6 +1306,34 @@ func TestWorkflowPollChildLogBoundedTail(t *testing.T) {
 			if strings.Contains(diagnostic, secret) {
 				t.Fatalf("secret leaked into fallback diagnostic: %q", diagnostic)
 			}
+		}
+	})
+
+	t.Run("synthetic multiline marker redaction leaves worker fallback", func(t *testing.T) {
+		ph := newPollHarness(t)
+		runID := "cccccccccccc"
+		dir := ph.runDir(runID)
+		ph.writeFile(filepath.Join(dir, "manifest.json"), `{}`)
+		logText := "-----BEGIN PRIVATE KEY-----\n" +
+			`{"type":"error","name":"synthetic-payload -----END PRIVATE KEY-----"}`
+		ph.writeFile(filepath.Join(dir, "child.log"), logText)
+		ph.runStarted(runID, nil)
+		ph.now = ph.now.Add(time.Minute)
+		ph.tick()
+
+		payload := ph.finishedPayload(runID)
+		if payload == nil {
+			t.Fatal("run was not reaped")
+		}
+		if payload["stage"] != "worker" || payload["diagnostic"] != "worker interrupted — no cause emitted" {
+			t.Fatalf("payload = %+v", payload)
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "synthetic-payload") {
+			t.Fatalf("marker payload leaked into finished event: %s", raw)
 		}
 	})
 }

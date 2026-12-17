@@ -2,6 +2,7 @@ package flow
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,6 +164,84 @@ func TestDeriveOutcomeLadder(t *testing.T) {
 	})
 	if reviewer.Result != "" || reviewer.Stage != "report" || reviewer.Diagnostic != "report missing" {
 		t.Fatalf("reviewer = %+v", reviewer)
+	}
+}
+
+func TestRuntimeErrorDiagnosticCompatibility(t *testing.T) {
+	multibyteLine := fmt.Sprintf(`{"type":"error","data":{"message":%q}}`, strings.Repeat("🌿", 301))
+	multibyteWant := strings.Repeat("🌿", 300)
+	cases := []struct {
+		name        string
+		lastLine    string
+		wantRuntime bool
+		wantDiag    string
+	}{
+		{
+			name:        "empty error",
+			lastLine:    `{"type":"error"}`,
+			wantRuntime: true,
+			wantDiag:    "runtime error — no cause emitted",
+		},
+		{
+			name:        "nested error overrides outer name",
+			lastLine:    `{"type":"error","name":"Outer","error":{"name":"Inner","data":{"message":"boom"}}}`,
+			wantRuntime: true,
+			wantDiag:    "Inner boom",
+		},
+		{
+			name:        "flat error with controls and numeric status",
+			lastLine:    `{"type":"error","name":"APIError","data":{"statusCode":402,"message":"bad\tkey\nnow"}}`,
+			wantRuntime: true,
+			wantDiag:    "APIError 402 bad key now",
+		},
+		{
+			name:        "missing status",
+			lastLine:    `{"type":"error","name":"APIError","data":{"message":"oops"}}`,
+			wantRuntime: true,
+			wantDiag:    "APIError oops",
+		},
+		{
+			name:        "301 multibyte characters",
+			lastLine:    multibyteLine,
+			wantRuntime: true,
+			wantDiag:    multibyteWant,
+		},
+		{
+			name:     "invalid json",
+			lastLine: `{not json`,
+		},
+		{
+			name:     "text event",
+			lastLine: `{"type":"text","part":{"text":"working"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			normal := DeriveOutcome(Evidence{
+				Role: "builder", ReportResult: "success", HasReportResult: true, ContractStatus: "ok",
+				StreamLastLine: tc.lastLine, ExitCode: 0, ExitKnown: true, TestsWritten: true,
+			})
+			ctx := &workerSignalContext{phase: "p1", role: "reviewer", kind: "diff", outcome: "no verdict"}
+			payload := interruptedPayload(nil, ctx, "SIGTERM", tc.lastLine)
+			if tc.wantRuntime {
+				if normal.Result != "failure" || normal.Stage != "runtime" || normal.Diagnostic != tc.wantDiag {
+					t.Fatalf("DeriveOutcome = %+v, want failure/runtime/%q", normal, tc.wantDiag)
+				}
+				if payload["stage"] != "runtime" || payload["diagnostic"] != tc.wantDiag {
+					t.Fatalf("interruptedPayload = %+v, want runtime/%q", payload, tc.wantDiag)
+				}
+				if payload["summary"] != flatBound(tc.wantDiag, 200) {
+					t.Fatalf("summary = %v, want %q", payload["summary"], flatBound(tc.wantDiag, 200))
+				}
+				return
+			}
+			if normal.Result != "success" || !normal.HasResult || normal.Stage != "" {
+				t.Fatalf("DeriveOutcome = %+v, want normal success", normal)
+			}
+			if payload["stage"] != "worker" || payload["diagnostic"] != "worker interrupted by SIGTERM" {
+				t.Fatalf("interruptedPayload = %+v, want worker signal fallback", payload)
+			}
+		})
 	}
 }
 
