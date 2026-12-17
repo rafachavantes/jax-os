@@ -25,21 +25,13 @@ type scriptedCall struct {
 	check func()
 }
 
-type recordedCall struct {
-	argv []string
-	cwd  string
-}
-
-func installScriptedRun(t *testing.T, e *Env, wantCwd string, script []scriptedCall) func() []recordedCall {
+func installScriptedRun(t *testing.T, e *Env, wantCwd string, script []scriptedCall) func() {
 	t.Helper()
 	original := e.Run
-	var calls []recordedCall
+	index := 0
 	e.Run = func(argv []string, cwd string) RunResult {
-		calls = append(calls, recordedCall{argv: append([]string(nil), argv...), cwd: cwd})
-		index := len(calls) - 1
 		if index >= len(script) {
 			t.Fatalf("unexpected command %d: %v in %q", index, argv, cwd)
-			return RunResult{Code: -1}
 		}
 		step := script[index]
 		if cwd != wantCwd {
@@ -48,17 +40,17 @@ func installScriptedRun(t *testing.T, e *Env, wantCwd string, script []scriptedC
 		if !slices.Equal(argv, step.argv) {
 			t.Fatalf("command %d = %v, want %v", index, argv, step.argv)
 		}
+		index++
 		if step.check != nil {
 			step.check()
 		}
 		return step.res
 	}
-	return func() []recordedCall {
+	return func() {
 		e.Run = original
-		if len(calls) != len(script) {
-			t.Fatalf("ran %d commands, want %d: %v", len(calls), len(script), calls)
+		if index != len(script) {
+			t.Fatalf("ran %d commands, want %d", index, len(script))
 		}
-		return calls
 	}
 }
 
@@ -125,12 +117,12 @@ func TestBranchResolution(t *testing.T) {
 				script = append(script, call)
 			}
 
+			e, _, _ := testEnv(t)
+			repo := filepath.Join(e.AllowlistRoot, "branch-repo")
+			if err := os.MkdirAll(repo, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			t.Run("DefaultBranch", func(t *testing.T) {
-				e, _, _ := testEnv(t)
-				repo := filepath.Join(e.AllowlistRoot, "branch-repo")
-				if err := os.MkdirAll(repo, 0o755); err != nil {
-					t.Fatal(err)
-				}
 				finish := installScriptedRun(t, e, repo, script)
 				got := DefaultBranch(e, repo)
 				finish()
@@ -140,11 +132,6 @@ func TestBranchResolution(t *testing.T) {
 			})
 
 			t.Run("resolveDeliveryTarget", func(t *testing.T) {
-				e, _, _ := testEnv(t)
-				repo := filepath.Join(e.AllowlistRoot, "branch-repo")
-				if err := os.MkdirAll(repo, 0o755); err != nil {
-					t.Fatal(err)
-				}
 				finish := installScriptedRun(t, e, repo, script)
 				target, noPreset, preset, err := resolveDeliveryTarget(e, repo)
 				finish()
