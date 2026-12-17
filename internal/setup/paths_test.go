@@ -237,8 +237,8 @@ func TestSetupHomeValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unexpectedRunner := func(context.Context, string, ...string) CmdResult {
-		t.Fatal("unexpected runner call")
+	base.Run = func(_ context.Context, name string, _ ...string) CmdResult {
+		t.Errorf("unexpected command %q during dry run", name)
 		return CmdResult{}
 	}
 
@@ -247,8 +247,7 @@ func TestSetupHomeValidation(t *testing.T) {
 		userHome   string
 		jaxosHome  string
 		wantErr    string
-		wantUnsafe bool
-		wantLink   string
+		unsafeLink string
 	}{
 		{
 			name:      "empty homes",
@@ -278,22 +277,19 @@ func TestSetupHomeValidation(t *testing.T) {
 			name:       "symlinked user home",
 			userHome:   userLink,
 			jaxosHome:  validStateHome,
-			wantUnsafe: true,
-			wantLink:   userLink,
+			unsafeLink: userLink,
 		},
 		{
 			name:       "symlinked state home",
 			userHome:   validUserHome,
 			jaxosHome:  stateLink,
-			wantUnsafe: true,
-			wantLink:   stateLink,
+			unsafeLink: stateLink,
 		},
 		{
 			name:       "both homes symlinked",
 			userHome:   userLink,
 			jaxosHome:  stateLink,
-			wantUnsafe: true,
-			wantLink:   userLink,
+			unsafeLink: userLink,
 		},
 	}
 
@@ -314,7 +310,6 @@ func TestSetupHomeValidation(t *testing.T) {
 					opts := base
 					opts.UserHome = tc.userHome
 					opts.JaxosHome = tc.jaxosHome
-					opts.Run = unexpectedRunner
 					plan := &Plan{DryRun: true}
 					err := entry.run(plan, opts)
 					if err == nil {
@@ -323,12 +318,12 @@ func TestSetupHomeValidation(t *testing.T) {
 					if len(plan.Actions) != 0 {
 						t.Fatalf("planned actions on refusal: %v", plan.Lines())
 					}
-					if tc.wantUnsafe {
+					if tc.unsafeLink != "" {
 						if !errors.Is(err, ErrUnsafePath) {
 							t.Fatalf("error = %v, want ErrUnsafePath", err)
 						}
-						if !strings.Contains(err.Error(), tc.wantLink) {
-							t.Fatalf("error %q does not contain %s", err, tc.wantLink)
+						if !strings.Contains(err.Error(), tc.unsafeLink) {
+							t.Fatalf("error %q does not contain %s", err, tc.unsafeLink)
 						}
 						return
 					}
@@ -343,9 +338,7 @@ func TestSetupHomeValidation(t *testing.T) {
 	t.Run("SyncSkills", func(t *testing.T) {
 		t.Run("valid user home and empty state home", func(t *testing.T) {
 			opts := base
-			opts.UserHome = validUserHome
 			opts.JaxosHome = ""
-			opts.Run = unexpectedRunner
 			plan := &Plan{DryRun: true}
 			if err := SyncSkills(plan, opts); err != nil {
 				t.Fatalf("SyncSkills = %v", err)
@@ -363,7 +356,6 @@ func TestSetupHomeValidation(t *testing.T) {
 			opts := base
 			opts.UserHome = userLink
 			opts.JaxosHome = ""
-			opts.Run = unexpectedRunner
 			plan := &Plan{DryRun: true}
 			err := SyncSkills(plan, opts)
 			if !errors.Is(err, ErrUnsafePath) {
