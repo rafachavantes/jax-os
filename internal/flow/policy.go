@@ -296,23 +296,6 @@ func directiveTarget(block, phrase string) (string, bool) {
 	return m[1], true
 }
 
-func defaultBranch(e *Env, repo string) string {
-	origin := e.run([]string{"git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}, repo)
-	if origin.Code == 0 {
-		if value := strings.TrimSpace(origin.Stdout); value != "" {
-			parts := strings.Split(value, "/")
-			return parts[len(parts)-1]
-		}
-	}
-	for _, name := range []string{"main", "master"} {
-		probe := e.run([]string{"git", "show-ref", "--verify", "--quiet", "refs/heads/" + name}, repo)
-		if probe.Code == 0 {
-			return name
-		}
-	}
-	return "main"
-}
-
 // resolveDeliveryTarget returns (target, noPresetBlock, preset).
 func resolveDeliveryTarget(e *Env, repo string) (string, bool, string, error) {
 	details, err := presetBlockDetails(e, repo)
@@ -320,7 +303,7 @@ func resolveDeliveryTarget(e *Env, repo string) (string, bool, string, error) {
 		return "", false, "", err
 	}
 	if details.Name == "" {
-		return defaultBranch(e, repo), true, "", nil
+		return DefaultBranch(e, repo), true, "", nil
 	}
 	if !containsString(localPresets, details.Name) && !containsString(prPresets, details.Name) {
 		return "", false, "", Refuse("preset-unknown", "hint: unknown preset `"+bound(details.Name, 40)+"`; valid presets: "+strings.Join(append(append([]string{}, localPresets...), prPresets...), ", "))
