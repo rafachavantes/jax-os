@@ -75,7 +75,7 @@ func controlAgentsTracked(e *Env, repo string) bool {
 	return e.run([]string{"git", "ls-files", "--error-unmatch", "--", "AGENTS.md"}, repo).Code == 0
 }
 
-func baseSHAForPolicy(e *Env, repo, baseSHA string) (string, error) {
+func resolveBuildBase(e *Env, repo, baseSHA string) (string, error) {
 	if baseSHA != "" {
 		return baseSHA, nil
 	}
@@ -99,7 +99,7 @@ func agentsPolicyPreflight(e *Env, repo, baseSHA string) (string, string, error)
 		}
 		return "local-only", baseSHA, nil
 	}
-	baseSHA, err := baseSHAForPolicy(e, repo, baseSHA)
+	baseSHA, err := resolveBuildBase(e, repo, baseSHA)
 	if err != nil {
 		return "", "", err
 	}
@@ -126,15 +126,10 @@ func reserveBuildWorktree(e *Env, repo, worktree, branch string, baseSHA string)
 		}
 		return "", Refuse("build failed: " + bound(err.Error(), 200))
 	}
-	if baseSHA == "" {
-		defaultBranch := DefaultBranch(e, repo)
-		probe := e.run([]string{"git", "rev-parse", "--verify", defaultBranch + "^{commit}"}, repo)
-		resolved := strings.TrimSpace(probe.Stdout)
-		if probe.Code != 0 || !isHexSHA(resolved) {
-			_ = os.RemoveAll(worktree)
-			return "", Refuse("build failed: base-invalid")
-		}
-		baseSHA = resolved
+	baseSHA, err := resolveBuildBase(e, repo, baseSHA)
+	if err != nil {
+		_ = os.RemoveAll(worktree)
+		return "", Refuse("build failed: base-invalid")
 	}
 	added := e.run([]string{"git", "worktree", "add", "-b", branch, worktree, baseSHA}, repo)
 	if added.Code != 0 {
