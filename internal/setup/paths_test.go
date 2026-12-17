@@ -237,9 +237,14 @@ func TestSetupHomeValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	base.Run = func(_ context.Context, name string, _ ...string) CmdResult {
-		t.Errorf("unexpected command %q during dry run", name)
-		return CmdResult{}
+	dryRunOptions := func(t *testing.T, userHome, stateHome string) Options {
+		opts := base
+		opts.UserHome, opts.JaxosHome = userHome, stateHome
+		opts.Run = func(_ context.Context, name string, _ ...string) CmdResult {
+			t.Errorf("unexpected command %q during dry run", name)
+			return CmdResult{}
+		}
+		return opts
 	}
 
 	cases := []struct {
@@ -307,9 +312,7 @@ func TestSetupHomeValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, entry := range entryPoints {
 				t.Run(entry.name, func(t *testing.T) {
-					opts := base
-					opts.UserHome = tc.userHome
-					opts.JaxosHome = tc.jaxosHome
+					opts := dryRunOptions(t, tc.userHome, tc.jaxosHome)
 					plan := &Plan{DryRun: true}
 					err := entry.run(plan, opts)
 					if err == nil {
@@ -337,8 +340,7 @@ func TestSetupHomeValidation(t *testing.T) {
 
 	t.Run("SyncSkills", func(t *testing.T) {
 		t.Run("valid user home and empty state home", func(t *testing.T) {
-			opts := base
-			opts.JaxosHome = ""
+			opts := dryRunOptions(t, validUserHome, "")
 			plan := &Plan{DryRun: true}
 			if err := SyncSkills(plan, opts); err != nil {
 				t.Fatalf("SyncSkills = %v", err)
@@ -353,9 +355,7 @@ func TestSetupHomeValidation(t *testing.T) {
 			}
 		})
 		t.Run("symlinked user home", func(t *testing.T) {
-			opts := base
-			opts.UserHome = userLink
-			opts.JaxosHome = ""
+			opts := dryRunOptions(t, userLink, "")
 			plan := &Plan{DryRun: true}
 			err := SyncSkills(plan, opts)
 			if !errors.Is(err, ErrUnsafePath) {
