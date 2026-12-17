@@ -218,15 +218,7 @@ var branchRefPrefix = "refs/heads/"
 
 func gitCommonDir(e *Env, path string) (string, bool) {
 	probe := e.run([]string{"git", "rev-parse", "--git-common-dir"}, path)
-	raw := strings.TrimSpace(probe.Stdout)
-	if probe.Code != 0 || raw == "" {
-		return "", false
-	}
-	found := raw
-	if !filepath.IsAbs(found) {
-		found = filepath.Join(path, found)
-	}
-	return ResolveLoose(found), true
+	return resolveGitPathOutput(path, probe)
 }
 
 func registeredWorktree(e *Env, repo, worktree, branch string) bool {

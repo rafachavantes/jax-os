@@ -19,7 +19,6 @@ var publicEnvTemplates = map[string]bool{
 }
 
 // IsSecretPath mirrors jax_init._is_secret_path.
-
 func IsSecretPath(path string) bool {
 	lowered := strings.ToLower(filepath.Base(path))
 	if publicEnvTemplates[lowered] {
@@ -39,53 +38,25 @@ func IsSecretPath(path string) bool {
 	return strings.Contains(lowered, "credentials") || strings.Contains(lowered, "secret")
 }
 
-// SafeRunSubpath resolves <repo>/.local/<subdir>/<runID><suffix>, refusing a
-// non-canonical run id or any escape from the base directory.
-
+// ResolveLoose mimics pathlib.Path.resolve(strict=False): resolve every existing
+// symlink and keep the missing remainder appended.
 func ResolveLoose(path string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return path
-	}
-	return resolveLooseAbs(abs, 0)
+	return core.ResolveLoosePath(path)
 }
 
-func resolveLooseAbs(abs string, depth int) string {
-	if depth > 40 {
-		return abs
+func resolveGitPathOutput(dir string, probe RunResult) (string, bool) {
+	raw := strings.TrimSpace(probe.Stdout)
+	if probe.Code != 0 || raw == "" {
+		return "", false
 	}
-	parts := strings.Split(strings.TrimPrefix(abs, string(filepath.Separator)), string(filepath.Separator))
-	cur := string(filepath.Separator)
-	for i, part := range parts {
-		if part == "" || part == "." {
-			continue
-		}
-		next := filepath.Join(cur, part)
-		info, err := os.Lstat(next)
-		if err != nil {
-			return filepath.Join(append([]string{next}, parts[i+1:]...)...)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(next)
-			if err != nil {
-				return filepath.Join(append([]string{next}, parts[i+1:]...)...)
-			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(cur, target)
-			}
-			combined := target
-			if i+1 < len(parts) {
-				combined = filepath.Join(append([]string{target}, parts[i+1:]...)...)
-			}
-			return resolveLooseAbs(filepath.Clean(combined), depth+1)
-		}
-		cur = next
+	found := raw
+	if !filepath.IsAbs(found) {
+		found = filepath.Join(dir, found)
 	}
-	return cur
+	return ResolveLoose(found), true
 }
 
 // Contained reports whether path resolves inside root (equality included).
-
 func Contained(path, root string) bool {
 	resolvedPath := ResolveLoose(path)
 	resolvedRoot := ResolveLoose(root)
@@ -96,6 +67,8 @@ func Contained(path, root string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
+// SafeRunSubpath resolves <repo>/.local/<subdir>/<runID><suffix>, refusing a
+// non-canonical run id or any escape from the base directory.
 func SafeRunSubpath(repo, subdir, runID, suffix string) (string, bool) {
 	if !core.RunIDRe.MatchString(runID) {
 		return "", false
@@ -110,7 +83,6 @@ func SafeRunSubpath(repo, subdir, runID, suffix string) (string, bool) {
 
 // ReadCappedNoFollow reads a regular file without following a final symlink.
 // O_NONBLOCK keeps a FIFO from ever blocking; Fstat then rejects it.
-
 func ReadCappedNoFollow(path string, cap int64) ([]byte, bool) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {

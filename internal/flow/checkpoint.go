@@ -29,28 +29,12 @@ var (
 
 func gitDirResolved(e *Env, dir string) (string, bool) {
 	probe := e.run([]string{"git", "rev-parse", "--git-dir"}, dir)
-	raw := strings.TrimSpace(probe.Stdout)
-	if probe.Code != 0 || raw == "" {
-		return "", false
-	}
-	found := raw
-	if !filepath.IsAbs(found) {
-		found = filepath.Join(dir, found)
-	}
-	return ResolveLoose(found), true
+	return resolveGitPathOutput(dir, probe)
 }
 
 func gitPathResolved(e *Env, dir, rel string) (string, bool) {
 	probe := e.run([]string{"git", "rev-parse", "--git-path", rel}, dir)
-	raw := strings.TrimSpace(probe.Stdout)
-	if probe.Code != 0 || raw == "" {
-		return "", false
-	}
-	found := raw
-	if !filepath.IsAbs(found) {
-		found = filepath.Join(dir, found)
-	}
-	return ResolveLoose(found), true
+	return resolveGitPathOutput(dir, probe)
 }
 
 func isAbsentOnDisk(err error) bool {

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 var (
@@ -339,5 +341,232 @@ func TestBuildBaseResolution(t *testing.T) {
 		if data, readErr := os.ReadFile(sentinel); readErr != nil || string(data) != "keep\n" {
 			t.Fatalf("sentinel = (%q, %v), want preserved", data, readErr)
 		}
+	})
+}
+
+func TestLoosePathResolution(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", filepath.Join(root, "rel-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "abs-link")); err != nil {
+		t.Fatal(err)
+	}
+	missingTarget := filepath.Join(root, "missing-target")
+	if err := os.Symlink(missingTarget, filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("b", filepath.Join(root, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a", filepath.Join(root, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "relative link with missing suffix",
+			in:   filepath.Join(root, "rel-link", "missing", "suffix"),
+			want: filepath.Join(target, "missing", "suffix"),
+		},
+		{
+			name: "absolute link with missing suffix",
+			in:   filepath.Join(root, "abs-link", "missing"),
+			want: filepath.Join(target, "missing"),
+		},
+		{
+			name: "dangling link resolves to missing target",
+			in:   filepath.Join(root, "dangling"),
+			want: missingTarget,
+		},
+		{
+			name: "missing path below regular file stays appended",
+			in:   filepath.Join(root, "file.txt", "below"),
+			want: filepath.Join(root, "file.txt", "below"),
+		},
+		{
+			name: "two-link cycle stops after 41 expansions",
+			in:   filepath.Join(root, "a"),
+			want: filepath.Join(root, "b"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveLoose(tc.in); got != tc.want {
+				t.Fatalf("ResolveLoose(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if got := core.ResolveLoosePath(tc.in); got != tc.want {
+				t.Fatalf("core.ResolveLoosePath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("link to outside directory fails containment", func(t *testing.T) {
+		outside, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(root, "escape")
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatal(err)
+		}
+		if Contained(link, root) {
+			t.Fatalf("Contained(%q, %q) = true, want false", link, root)
+		}
+		if Contained(filepath.Join(link, "child"), root) {
+			t.Fatalf("Contained(%q, %q) = true, want false", filepath.Join(link, "child"), root)
+		}
+	})
+}
+
+func TestGitPathResolution(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(root, "real", "gitdir")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+
+	indexArgv := []string{"git", "rev-parse", "--git-path", "index"}
+	probes := []struct {
+		name string
+		argv []string
+		call func(e *Env, dir string) (string, bool)
+	}{
+		{
+			name: "gitCommonDir",
+			argv: []string{"git", "rev-parse", "--git-common-dir"},
+			call: gitCommonDir,
+		},
+		{
+			name: "gitDirResolved",
+			argv: []string{"git", "rev-parse", "--git-dir"},
+			call: gitDirResolved,
+		},
+		{
+			name: "gitPathResolved",
+			argv: indexArgv,
+			call: func(e *Env, dir string) (string, bool) {
+				return gitPathResolved(e, dir, "index")
+			},
+		},
+	}
+	cases := []struct {
+		name string
+		res  RunResult
+		want string
+		ok   bool
+	}{
+		{
+			name: "padded relative path through symlink",
+			res:  RunResult{Code: 0, Stdout: "  alias/gitdir  \n"},
+			want: realDir,
+			ok:   true,
+		},
+		{
+			name: "padded absolute path through symlink",
+			res:  RunResult{Code: 0, Stdout: "  " + filepath.Join(root, "alias", "gitdir") + "  \n"},
+			want: realDir,
+			ok:   true,
+		},
+		{
+			name: "blank success",
+			res:  RunResult{Code: 0, Stdout: "   \n"},
+		},
+		{
+			name: "failure with nonblank stdout",
+			res:  RunResult{Code: 1, Stdout: "alias/gitdir\n"},
+		},
+	}
+	for _, probe := range probes {
+		for _, tc := range cases {
+			t.Run(probe.name+"/"+tc.name, func(t *testing.T) {
+				e, _, _ := testEnv(t)
+				finish := installScriptedRun(t, e, root, []scriptedCall{{argv: probe.argv, res: tc.res}})
+				got, ok := probe.call(e, root)
+				finish()
+				if got != tc.want || ok != tc.ok {
+					t.Fatalf("got (%q, %v), want (%q, %v)", got, ok, tc.want, tc.ok)
+				}
+			})
+		}
+	}
+
+	t.Run("linked worktree validation", func(t *testing.T) {
+		h := newCheckpointHarness(t)
+		repoGit, repoOK := gitDirResolved(h.e, h.repo)
+		wtGit, wtOK := gitDirResolved(h.e, h.worktree)
+		if !repoOK || !wtOK || repoGit == wtGit {
+			t.Fatalf("local git dirs: repo=(%q, %v) worktree=(%q, %v), want distinct", repoGit, repoOK, wtGit, wtOK)
+		}
+		repoCommon, repoCommonOK := gitCommonDir(h.e, h.repo)
+		wtCommon, wtCommonOK := gitCommonDir(h.e, h.worktree)
+		if !repoCommonOK || !wtCommonOK || repoCommon != wtCommon {
+			t.Fatalf("common git dirs: repo=(%q, %v) worktree=(%q, %v), want equal", repoCommon, repoCommonOK, wtCommon, wtCommonOK)
+		}
+		const failCode = "checkpoint-capture-failed"
+		if err := validateGitDirsContained(h.e, h.root, h.repo, h.worktree, false, failCode); err != nil {
+			t.Fatalf("valid linked worktree refused: %v", err)
+		}
+
+		original := h.e.Run
+		other := filepath.Join(h.root, "other-common")
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h.e.Run = func(argv []string, cwd string) RunResult {
+			if cwd == h.worktree && slices.Equal(argv, []string{"git", "rev-parse", "--git-common-dir"}) {
+				return RunResult{Code: 0, Stdout: other + "\n"}
+			}
+			return original(argv, cwd)
+		}
+		err := validateGitDirsContained(h.e, h.root, h.repo, h.worktree, false, failCode)
+		requireRefusal(t, err, failCode)
+		h.e.Run = original
+	})
+
+	t.Run("worktree-index-symlink-escape", func(t *testing.T) {
+		h := newCheckpointHarness(t)
+		outside, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(outside, "index")
+		if err := os.WriteFile(target, []byte("index\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(h.root, "index-link")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		original := h.e.Run
+		h.e.Run = func(argv []string, cwd string) RunResult {
+			if cwd == h.worktree && slices.Equal(argv, indexArgv) {
+				return RunResult{Code: 0, Stdout: link + "\n"}
+			}
+			return original(argv, cwd)
+		}
+		const failCode = "checkpoint-index-probe-failed"
+		err = validateGitDirsContained(h.e, h.root, h.repo, h.worktree, false, failCode)
+		requireRefusal(t, err, "path-outside-allowlist")
 	})
 }

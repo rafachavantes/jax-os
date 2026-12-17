@@ -366,8 +366,3 @@ func FormatCallbackLine(kind, runID, outcome string, stage, diagnostic, contract
 	}
 	return line
 }
-
-// --- path safety ------------------------------------------------------------
-
-// ResolveLoose mimics pathlib.Path.resolve(strict=False): resolve every existing
-// symlink and keep the missing remainder appended.
