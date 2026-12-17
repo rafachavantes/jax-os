@@ -5,8 +5,7 @@ import (
 	"fmt"
 )
 
-// NewUUID returns a random version 4 UUID, or an empty string when the system
-// random source fails.
+// NewUUID returns a random version 4 UUID.
 func NewUUID() string {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {

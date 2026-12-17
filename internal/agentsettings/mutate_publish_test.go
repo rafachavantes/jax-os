@@ -86,13 +86,9 @@ func TestPublication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expected := map[string]string{}
-		for name, token := range pair.Sources {
-			expected[name] = token
-		}
-		expected["opencode.jsonc"] = strings.Repeat("0", 64)
+		pair.Sources["opencode.jsonc"] = strings.Repeat("0", 64)
 		operationID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-		result, err := PublishOpenCodeCandidate(paths, "opencode.json", "{}\n", operationID, expected, pair.Settings)
+		result, err := PublishOpenCodeCandidate(paths, "opencode.json", "{}\n", operationID, pair.Sources, pair.Settings)
 		if err == nil || result != nil {
 			t.Fatalf("expected stale refusal, result=%#v err=%v", result, err)
 		}
@@ -123,6 +119,31 @@ func TestPublication(t *testing.T) {
 		}
 		requireNoPublicationWrites(t, paths, seedRaw)
 	})
+
+	for _, changed := range []string{"jsonc", "settings"} {
+		t.Run("final check "+changed, func(t *testing.T) {
+			paths := testPaths(t)
+			claim, err := configedit.ClaimLock(paths.Lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = claim.Close() }()
+			expected := revisionOf(t, paths)
+			if changed == "jsonc" {
+				writeNative(t, paths.OpenCodeJSONC, "{}\n")
+			} else {
+				seedPublicationSettings(t, paths, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+			}
+			native := []configedit.FileCandidate{{Path: paths.OpenCodeJSON, Content: []byte("{}\n"), Cap: SourceCap}}
+			result, err := publishUnderLock(paths, expected, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", native, nil, "")
+			if code, _ := configedit.CodeOf(err); result != nil || code != "agent-settings-source-changed" {
+				t.Fatalf("expected refusal after %s changed, got %#v, %v", changed, result, err)
+			}
+			if _, err := os.Stat(paths.OpenCodeJSON); !os.IsNotExist(err) {
+				t.Fatalf("unexpected native publication: %v", err)
+			}
+		})
+	}
 
 	t.Run("missing settings with malformed source", func(t *testing.T) {
 		paths := testPaths(t)
