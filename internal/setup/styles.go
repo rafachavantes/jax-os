@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"os"
 	"strings"
 
 	"github.com/charmbracelet/huh"
@@ -67,7 +66,7 @@ type theme struct {
 }
 
 func newTheme(interactive bool) theme {
-	noColor := !interactive || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"
+	noColor := plainTerminal(interactive)
 	if noColor {
 		plain := lipgloss.NewStyle()
 		bold := lipgloss.NewStyle().Bold(true)
