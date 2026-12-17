@@ -3,6 +3,7 @@ package agentsettings
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -85,6 +86,16 @@ func TestSaveConnectionPreservesJSONCComments(t *testing.T) {
 	if result.Effect != "published" {
 		t.Fatalf("effect: %#v", result)
 	}
+	if result.Settings != nil {
+		t.Fatalf("native-only result settings: %#v", result.Settings)
+	}
+	wantRevision := revisionOf(t, paths)
+	if result.EditorRevision == nil || *result.EditorRevision != wantRevision {
+		t.Fatalf("editor revision: got %#v want %#v", result.EditorRevision, wantRevision)
+	}
+	if result.EditorRevision.Settings != "absent" {
+		t.Fatalf("settings revision: %#v", result.EditorRevision)
+	}
 	raw, _ := os.ReadFile(paths.OpenCodeJSONC)
 	if !strings.Contains(string(raw), "// keep this") {
 		t.Fatalf("comment lost: %s", raw)
@@ -129,6 +140,13 @@ func TestSaveSettingsPublishesAliasesAndSanitizesSnapshot(t *testing.T) {
 	settings, err := ReadSettings(paths.Settings)
 	if err != nil || settings == nil {
 		t.Fatalf("settings missing: %v", err)
+	}
+	if !reflect.DeepEqual(result.Settings, settings) {
+		t.Fatalf("returned settings differ from persisted: got %#v want %#v", result.Settings, settings)
+	}
+	wantRevision := revisionOf(t, paths)
+	if result.EditorRevision == nil || *result.EditorRevision != wantRevision {
+		t.Fatalf("editor revision: got %#v want %#v", result.EditorRevision, wantRevision)
 	}
 	if settings.Builders.Default.Connection != "conn" {
 		t.Fatalf("builder not persisted: %#v", settings.Builders)
@@ -199,7 +217,8 @@ func TestRepublishSettingsAvoidsExistingOperationBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision = revisionOf(t, paths)
-	if _, err := RepublishSettings(paths, revision, "66666666-6666-6666-6666-666666666666"); err != nil {
+	result, err := RepublishSettings(paths, revision, "66666666-6666-6666-6666-666666666666")
+	if err != nil {
 		t.Fatalf("reconcile republish failed: %v", err)
 	}
 	settings, err := ReadSettings(paths.Settings)
@@ -208,6 +227,13 @@ func TestRepublishSettingsAvoidsExistingOperationBackup(t *testing.T) {
 	}
 	if settings.Revision != "66666666666666666666666666666666" {
 		t.Fatalf("fresh revision not published: %s", settings.Revision)
+	}
+	if !reflect.DeepEqual(result.Settings, settings) {
+		t.Fatalf("returned settings differ from persisted: got %#v want %#v", result.Settings, settings)
+	}
+	wantRevision := revisionOf(t, paths)
+	if result.EditorRevision == nil || *result.EditorRevision != wantRevision {
+		t.Fatalf("editor revision: got %#v want %#v", result.EditorRevision, wantRevision)
 	}
 	if _, err := os.Stat(paths.Settings + ".bak-66666666-6666-6666-6666-666666666666"); err != nil {
 		t.Fatalf("expected fresh backup: %v", err)

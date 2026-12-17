@@ -1,8 +1,6 @@
 package agentsettings
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/configedit"
@@ -99,28 +97,26 @@ func (p *projectState) projectSettings(intent Intent, settings *AgentSettings, a
 	return affected, nil
 }
 
-func settingsDocument(reviewers Reviewers, builders Builders, operationID string, texts map[string]*string) ([]byte, string, error) {
-	revision := strings.ReplaceAll(operationID, "-", "")
+func candidateSources(texts map[string]*string) SourceRevisions {
 	sources := SourceRevisions{}
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		text := texts[name]
-		if text == nil {
-			if name == "opencode.json" {
-				sources.OpenCodeJSON = "absent"
-			} else {
-				sources.OpenCodeJSONC = "absent"
-			}
-			continue
+		token := "absent"
+		if text != nil {
+			token = configedit.SHA256Hex([]byte(*text))
 		}
-		sum := sha256.Sum256([]byte(*text))
-		token := hex.EncodeToString(sum[:])
 		if name == "opencode.json" {
 			sources.OpenCodeJSON = token
 		} else {
 			sources.OpenCodeJSONC = token
 		}
 	}
-	doc := AgentSettings{SchemaVersion: 1, Revision: revision, Reviewers: reviewers, Builders: builders, SourceRevisions: sources}
+	return sources
+}
+
+func settingsDocument(reviewers Reviewers, builders Builders, operationID string, texts map[string]*string) ([]byte, string, error) {
+	revision := strings.ReplaceAll(operationID, "-", "")
+	doc := AgentSettings{SchemaVersion: 1, Revision: revision, Reviewers: reviewers, Builders: builders, SourceRevisions: candidateSources(texts)}
 	encoded, err := MarshalSettingsEnvelope(&doc)
 	if err != nil {
 		return nil, "", malformed()
