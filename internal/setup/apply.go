@@ -141,22 +141,7 @@ func SyncSkills(plan *Plan, opts Options) error {
 }
 
 func validateApplyInputs(guard *guard, opts Options, cfg Config) error {
-	if opts.UserHome == "" {
-		return errors.New("setup-refused: userHome is empty")
-	}
-	if err := checkText("userHome", opts.UserHome); err != nil {
-		return fmt.Errorf("setup-refused: %w", err)
-	}
-	if opts.JaxosHome == "" {
-		return errors.New("setup-refused: jaxosHome is empty")
-	}
-	if err := checkText("jaxosHome", opts.JaxosHome); err != nil {
-		return fmt.Errorf("setup-refused: %w", err)
-	}
-	if err := guard.checkComponents(opts.UserHome); err != nil {
-		return err
-	}
-	if err := guard.checkComponents(opts.JaxosHome); err != nil {
+	if err := opts.validateHomes(guard); err != nil {
 		return err
 	}
 	if cfg.InstallSkills {
