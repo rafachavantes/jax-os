@@ -114,6 +114,13 @@ func TestOpenCodeApplyRefusesExternalEditBeforeLockedLoad(t *testing.T) {
 			if got := readString(t, path); got != external {
 				t.Fatalf("external edit was overwritten: %s", got)
 			}
+			claim, err := configedit.ClaimLock(pathsFor(roots).Lock)
+			if err != nil {
+				t.Fatalf("lock not reclaimed after refusal: %v", err)
+			}
+			if err := claim.Close(); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
