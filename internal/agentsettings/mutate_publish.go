@@ -49,12 +49,11 @@ func ApplyWithOptions(paths Paths, intent Intent, expected EditorRevision, opera
 		return nil, err
 	}
 	affected = orderedAffected(affected)
-	publishSettings := intent.Kind == "save-settings" || settings != nil
 	var settingsRaw []byte
 	var revision string
 	var documentReviewers Reviewers
 	var documentBuilders Builders
-	if publishSettings {
+	if intent.Kind == "save-settings" || settings != nil {
 		if intent.Kind == "save-settings" {
 			documentReviewers = *intent.Reviewers
 			documentBuilders = *intent.Builders
@@ -107,7 +106,7 @@ func ApplyWithOptions(paths Paths, intent Intent, expected EditorRevision, opera
 	if err != nil {
 		return nil, err
 	}
-	if !publishSettings && result.Effect == "published" {
+	if settingsRaw == nil && result.Effect == "published" {
 		result.EditorRevision = &EditorRevision{Settings: "absent", Sources: candidateSources(p.Texts)}
 	}
 	return result, nil
