@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rafachavantes/jax-os/internal/agentsettings"
 	"github.com/rafachavantes/jax-os/internal/inventory"
 )
 
@@ -136,6 +137,35 @@ func TestInventoryDisableLifecycleAndStatuses(t *testing.T) {
 	}
 	if status, body := postInventory(t, env, map[string]any{"action": "reconcile", "operationId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "expectedRevision": strings.Repeat("a", 64)}); status != 404 {
 		t.Fatalf("reconcile unknown: status=%d body=%#v", status, body)
+	}
+}
+
+func TestOperationIDFrom(t *testing.T) {
+	first, ok := operationIDFrom(map[string]any{})
+	if !ok || !agentsettings.ValidUUID(first) {
+		t.Fatalf("generated id: got=%q ok=%v", first, ok)
+	}
+	second, ok := operationIDFrom(map[string]any{})
+	if !ok || !agentsettings.ValidUUID(second) || first == second {
+		t.Fatalf("second generated id: got=%q ok=%v first=%q", second, ok, first)
+	}
+	for _, id := range []string{first, second} {
+		if id[14] != '4' {
+			t.Fatalf("uuid version byte: %s", id)
+		}
+		if !strings.ContainsRune("89ab", rune(id[19])) {
+			t.Fatalf("uuid variant byte: %s", id)
+		}
+	}
+	supplied := "12345678-1234-4123-8123-123456789abc"
+	got, ok := operationIDFrom(map[string]any{"operation_id": supplied})
+	if !ok || got != supplied {
+		t.Fatalf("supplied id: got=%q ok=%v", got, ok)
+	}
+	for _, invalid := range []any{"", "not-a-uuid", 42, nil} {
+		if _, ok := operationIDFrom(map[string]any{"operation_id": invalid}); ok {
+			t.Fatalf("expected refusal for %#v", invalid)
+		}
 	}
 }
 
