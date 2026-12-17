@@ -3,6 +3,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -52,6 +53,25 @@ func (o Options) emitProgress(stage, status, detail string) {
 	if o.OnProgress != nil {
 		o.OnProgress(stage, status, detail)
 	}
+}
+
+func (o Options) validateHomes(g *guard) error {
+	if o.UserHome == "" {
+		return errors.New("setup-refused: userHome is empty")
+	}
+	if err := checkText("userHome", o.UserHome); err != nil {
+		return fmt.Errorf("setup-refused: %w", err)
+	}
+	if o.JaxosHome == "" {
+		return errors.New("setup-refused: jaxosHome is empty")
+	}
+	if err := checkText("jaxosHome", o.JaxosHome); err != nil {
+		return fmt.Errorf("setup-refused: %w", err)
+	}
+	if err := g.checkComponents(o.UserHome); err != nil {
+		return err
+	}
+	return g.checkComponents(o.JaxosHome)
 }
 
 // DefaultOptions wires the real host.

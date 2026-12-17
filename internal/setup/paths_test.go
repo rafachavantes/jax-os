@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -217,6 +218,157 @@ func TestGuardRefusesSymlinkedUserHomeAndAncestors(t *testing.T) {
 	if string(raw) != "untouched" {
 		t.Fatalf("sentinel mutated: %q", raw)
 	}
+}
+
+func TestSetupHomeValidation(t *testing.T) {
+	base := testOptions(t)
+	validUserHome := base.UserHome
+	validStateHome := base.JaxosHome
+	cfg := DefaultConfig(validUserHome)
+
+	linkRoot := t.TempDir()
+	linkTarget := t.TempDir()
+	userLink := filepath.Join(linkRoot, "user-link")
+	stateLink := filepath.Join(linkRoot, "state-link")
+	if err := os.Symlink(linkTarget, userLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkTarget, stateLink); err != nil {
+		t.Fatal(err)
+	}
+
+	dryRunOptions := func(t *testing.T, userHome, stateHome string) Options {
+		opts := base
+		opts.UserHome, opts.JaxosHome = userHome, stateHome
+		opts.Run = func(_ context.Context, name string, _ ...string) CmdResult {
+			t.Errorf("unexpected command %q during dry run", name)
+			return CmdResult{}
+		}
+		return opts
+	}
+
+	cases := []struct {
+		name       string
+		userHome   string
+		jaxosHome  string
+		wantErr    string
+		unsafeLink string
+	}{
+		{
+			name:      "empty homes",
+			userHome:  "",
+			jaxosHome: "",
+			wantErr:   "setup-refused: userHome is empty",
+		},
+		{
+			name:      "NUL in user home",
+			userHome:  validUserHome + "\x00",
+			jaxosHome: "",
+			wantErr:   "setup-refused: config: userHome must not contain NUL",
+		},
+		{
+			name:      "empty state home",
+			userHome:  validUserHome,
+			jaxosHome: "",
+			wantErr:   "setup-refused: jaxosHome is empty",
+		},
+		{
+			name:      "newline in state home",
+			userHome:  userLink,
+			jaxosHome: validStateHome + "\n",
+			wantErr:   "setup-refused: config: jaxosHome must not contain control characters",
+		},
+		{
+			name:       "symlinked user home",
+			userHome:   userLink,
+			jaxosHome:  validStateHome,
+			unsafeLink: userLink,
+		},
+		{
+			name:       "symlinked state home",
+			userHome:   validUserHome,
+			jaxosHome:  stateLink,
+			unsafeLink: stateLink,
+		},
+		{
+			name:       "both homes symlinked",
+			userHome:   userLink,
+			jaxosHome:  stateLink,
+			unsafeLink: userLink,
+		},
+	}
+
+	entryPoints := []struct {
+		name string
+		run  func(*Plan, Options) error
+	}{
+		{"Apply", func(plan *Plan, opts Options) error { return Apply(context.Background(), plan, opts, cfg) }},
+		{"Uninstall", func(plan *Plan, opts Options) error {
+			return Uninstall(context.Background(), plan, opts, UninstallOptions{})
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, entry := range entryPoints {
+				t.Run(entry.name, func(t *testing.T) {
+					opts := dryRunOptions(t, tc.userHome, tc.jaxosHome)
+					plan := &Plan{DryRun: true}
+					err := entry.run(plan, opts)
+					if err == nil {
+						t.Fatal("expected refusal")
+					}
+					if len(plan.Actions) != 0 {
+						t.Fatalf("planned actions on refusal: %v", plan.Lines())
+					}
+					if tc.unsafeLink != "" {
+						if !errors.Is(err, ErrUnsafePath) {
+							t.Fatalf("error = %v, want ErrUnsafePath", err)
+						}
+						if !strings.Contains(err.Error(), tc.unsafeLink) {
+							t.Fatalf("error %q does not contain %s", err, tc.unsafeLink)
+						}
+						return
+					}
+					if err.Error() != tc.wantErr {
+						t.Fatalf("error = %q, want %q", err, tc.wantErr)
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("SyncSkills", func(t *testing.T) {
+		t.Run("valid user home and empty state home", func(t *testing.T) {
+			opts := dryRunOptions(t, validUserHome, "")
+			plan := &Plan{DryRun: true}
+			if err := SyncSkills(plan, opts); err != nil {
+				t.Fatalf("SyncSkills = %v", err)
+			}
+			if len(plan.Actions) != len(skillRoots)*len(skillNames) {
+				t.Fatalf("planned actions = %d, want %d skills", len(plan.Actions), len(skillRoots)*len(skillNames))
+			}
+			for _, action := range plan.Actions {
+				if action.Kind != "skill" {
+					t.Fatalf("unexpected planned action: %+v", action)
+				}
+			}
+		})
+		t.Run("symlinked user home", func(t *testing.T) {
+			opts := dryRunOptions(t, userLink, "")
+			plan := &Plan{DryRun: true}
+			err := SyncSkills(plan, opts)
+			if !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("SyncSkills error = %v, want ErrUnsafePath", err)
+			}
+			if !strings.Contains(err.Error(), userLink) {
+				t.Fatalf("error %q does not contain %s", err, userLink)
+			}
+			if len(plan.Actions) != 0 {
+				t.Fatalf("planned actions on refusal: %v", plan.Lines())
+			}
+		})
+	})
 }
 
 func TestShellSafePathRejectsMetacharacters(t *testing.T) {

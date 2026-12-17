@@ -6,48 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/rafachavantes/jax-os/internal/setup"
 )
-
-type uninstallStyles struct {
-	card    lipgloss.Style
-	title   lipgloss.Style
-	ink     lipgloss.Style
-	muted   lipgloss.Style
-	warning lipgloss.Style
-	accent  lipgloss.Style
-}
-
-func newUninstallStyles(colorize bool) uninstallStyles {
-	if !colorize || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
-		plain := lipgloss.NewStyle()
-		bold := lipgloss.NewStyle().Bold(true)
-		return uninstallStyles{
-			card:    lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2),
-			title:   bold,
-			ink:     plain,
-			muted:   plain,
-			warning: bold,
-			accent:  bold,
-		}
-	}
-	terracotta := lipgloss.Color("#E46C54")
-	warmInk := lipgloss.Color("#F7F1EA")
-	muted := lipgloss.Color("#8A7B6F")
-	warning := lipgloss.Color("#E0A458")
-	return uninstallStyles{
-		card:    lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(terracotta).Padding(1, 2),
-		title:   lipgloss.NewStyle().Bold(true).Foreground(terracotta),
-		ink:     lipgloss.NewStyle().Foreground(warmInk),
-		muted:   lipgloss.NewStyle().Foreground(muted),
-		warning: lipgloss.NewStyle().Bold(true).Foreground(warning),
-		accent:  lipgloss.NewStyle().Bold(true).Foreground(terracotta),
-	}
-}
 
 func runUninstallCLI(args []string, opts setup.Options) int {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
@@ -82,7 +44,7 @@ func runUninstallCLI(args []string, opts setup.Options) int {
 	}
 
 	uopts := setup.UninstallOptions{Purge: *purge}
-	styles := newUninstallStyles(opts.IsTTY)
+	styles := setup.NewCommandStyles(opts.IsTTY)
 
 	if opts.IsTTY && !headless {
 		cliLine(opts.Stdout, "%s", renderUninstallPreviewCard(styles, opts, uopts))
@@ -90,7 +52,7 @@ func runUninstallCLI(args []string, opts setup.Options) int {
 			if *jsonOut {
 				writeUninstallJSON(opts.Stdout, setupJSONEnvelope{OK: false, Code: "cancelled", Error: "uninstall cancelled"})
 			} else {
-				cliLine(opts.Stdout, "%s", styles.muted.Render("Cancelled — nothing was removed."))
+				cliLine(opts.Stdout, "%s", styles.Muted.Render("Cancelled — nothing was removed."))
 			}
 			return 0
 		}
@@ -136,11 +98,11 @@ func runUninstallCLI(args []string, opts setup.Options) int {
 	return 0
 }
 
-func renderUninstallPreviewCard(styles uninstallStyles, opts setup.Options, uopts setup.UninstallOptions) string {
+func renderUninstallPreviewCard(styles setup.CommandStyles, opts setup.Options, uopts setup.UninstallOptions) string {
 	var b strings.Builder
-	b.WriteString(styles.title.Render("JAX OS  ·  Uninstall"))
+	b.WriteString(styles.Title.Render("JAX OS  ·  Uninstall"))
 	b.WriteString("\n\n")
-	b.WriteString(styles.ink.Render("The following Jax OS components will be removed:"))
+	b.WriteString(styles.Ink.Render("The following Jax OS components will be removed:"))
 	b.WriteString("\n")
 	items := []string{
 		"Systemd user service (jaxos.service) & legacy timers",
@@ -149,24 +111,24 @@ func renderUninstallPreviewCard(styles uninstallStyles, opts setup.Options, uopt
 		"Managed skills (9 directories in ~/.claude, ~/.codex, ~/.agents)",
 	}
 	for _, item := range items {
-		b.WriteString("  " + styles.accent.Render("•") + " " + styles.ink.Render(item) + "\n")
+		b.WriteString("  " + styles.Accent.Render("•") + " " + styles.Ink.Render(item) + "\n")
 	}
 	b.WriteString("\n")
 	if uopts.Purge {
-		b.WriteString(styles.warning.Render("State directory WILL BE PURGED: ") + styles.ink.Render(opts.JaxosHome))
+		b.WriteString(styles.Warning.Render("State directory WILL BE PURGED: ") + styles.Ink.Render(opts.JaxosHome))
 		b.WriteString("\n")
-		b.WriteString(styles.muted.Render("  Database (jaxos.db), .env secrets, and settings.json will be permanently deleted."))
+		b.WriteString(styles.Muted.Render("  Database (jaxos.db), .env secrets, and settings.json will be permanently deleted."))
 	} else {
-		b.WriteString(styles.warning.Render("State directory preserved: ") + styles.ink.Render(opts.JaxosHome))
+		b.WriteString(styles.Warning.Render("State directory preserved: ") + styles.Ink.Render(opts.JaxosHome))
 		b.WriteString("\n")
-		b.WriteString(styles.muted.Render("  Pass --purge to also delete jaxos.db, .env, and settings.json."))
+		b.WriteString(styles.Muted.Render("  Pass --purge to also delete jaxos.db, .env, and settings.json."))
 	}
-	return styles.card.Render(b.String())
+	return styles.Card.Render(b.String())
 }
 
-func renderUninstallSummaryCard(styles uninstallStyles, plan *setup.Plan, result setup.UninstallResult) string {
+func renderUninstallSummaryCard(styles setup.CommandStyles, plan *setup.Plan, result setup.UninstallResult) string {
 	var b strings.Builder
-	b.WriteString(styles.title.Render("JAX OS  ·  Uninstall Complete"))
+	b.WriteString(styles.Title.Render("JAX OS  ·  Uninstall Complete"))
 	b.WriteString("\n\n")
 	if plan != nil && len(plan.Actions) > 0 {
 		for _, action := range plan.Actions {
@@ -177,26 +139,26 @@ func renderUninstallSummaryCard(styles uninstallStyles, plan *setup.Plan, result
 			if action.Detail != "" {
 				line += " (" + action.Detail + ")"
 			}
-			b.WriteString("  " + styles.accent.Render("✓") + " " + styles.ink.Render(line) + "\n")
+			b.WriteString("  " + styles.Accent.Render("✓") + " " + styles.Ink.Render(line) + "\n")
 		}
 		b.WriteString("\n")
 	}
 	if result.Purge {
-		b.WriteString(styles.warning.Render("State purged: ") + styles.ink.Render(result.JaxosHome) + "\n")
+		b.WriteString(styles.Warning.Render("State purged: ") + styles.Ink.Render(result.JaxosHome) + "\n")
 	} else {
-		b.WriteString(styles.warning.Render("State preserved: ") + styles.ink.Render(result.JaxosHome) + "\n")
-		b.WriteString(styles.muted.Render("  Re-run with --purge to remove database, .env, and settings.") + "\n")
+		b.WriteString(styles.Warning.Render("State preserved: ") + styles.Ink.Render(result.JaxosHome) + "\n")
+		b.WriteString(styles.Muted.Render("  Re-run with --purge to remove database, .env, and settings.") + "\n")
 	}
 	if result.RemoveBinaryCommand != "" {
 		b.WriteString("\n")
-		b.WriteString(styles.muted.Render("Remove binary manually if desired: ") + styles.ink.Render(result.RemoveBinaryCommand))
+		b.WriteString(styles.Muted.Render("Remove binary manually if desired: ") + styles.Ink.Render(result.RemoveBinaryCommand))
 	}
-	return styles.card.Render(b.String())
+	return styles.Card.Render(b.String())
 }
 
-func confirmUninstall(in io.Reader, out io.Writer, styles uninstallStyles) bool {
+func confirmUninstall(in io.Reader, out io.Writer, styles setup.CommandStyles) bool {
 	if out != nil {
-		_, _ = fmt.Fprint(out, styles.warning.Render("Proceed with uninstall? [y/N]: "))
+		_, _ = fmt.Fprint(out, styles.Warning.Render("Proceed with uninstall? [y/N]: "))
 	}
 	if in == nil {
 		return false
