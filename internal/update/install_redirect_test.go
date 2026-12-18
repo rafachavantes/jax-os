@@ -10,20 +10,10 @@ import (
 	"time"
 )
 
-var redirectChainStatuses = []int{
-	http.StatusMovedPermanently,
-	http.StatusFound,
-	http.StatusSeeOther,
-	http.StatusTemporaryRedirect,
-	http.StatusPermanentRedirect,
-}
-
 func registerRedirectChain(f *installFixture, method, start string, statuses []int, target string) {
-	f.t.Helper()
 	current := start
 	dir := path.Dir(start)
 	for i, status := range statuses {
-		status := status
 		location := target
 		next := target
 		if i < len(statuses)-1 {
@@ -40,9 +30,10 @@ func registerRedirectChain(f *installFixture, method, start string, statuses []i
 
 func assertRefusedInstall(t *testing.T, f *installFixture, wantErr string) {
 	t.Helper()
+	f.writeDest(t, "OLD", 0o600)
 	_, stderr, code := f.runScript(t, nil, 20*time.Second)
-	if code != 1 || !strings.Contains(stderr, wantErr) {
-		t.Fatalf("exit = %d, stderr = %s", code, stderr)
+	if code != 1 || strings.TrimSpace(stderr) != "jaxos installer: "+wantErr {
+		t.Fatalf("want %s, got exit = %d, stderr = %s", wantErr, code, stderr)
 	}
 	data, mode := f.installedBytes(t)
 	if string(data) != "OLD" || mode != 0o600 {
@@ -51,10 +42,11 @@ func assertRefusedInstall(t *testing.T, f *installFixture, wantErr string) {
 }
 
 func TestInstallRedirectChain(t *testing.T) {
+	statuses := []int{301, 302, 303, 307, 308}
 	t.Run("five redirects per request", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		registerRedirectChain(f, "HEAD", "/latest", redirectChainStatuses, "/tag/v0.2.0")
-		registerRedirectChain(f, "GET", "/download/v0.2.0/jaxos-linux-amd64", redirectChainStatuses, "/tag/v9.9.9")
+		registerRedirectChain(f, "HEAD", "/latest", statuses, "/tag/v0.2.0")
+		registerRedirectChain(f, "GET", "/download/v0.2.0/jaxos-linux-amd64", statuses, "/tag/v9.9.9")
 		registerRedirectChain(f, "GET", "/download/v0.2.0/checksums.txt", []int{http.StatusFound}, "sums")
 		binary := f.binary
 		checksum := f.checksum
@@ -81,12 +73,8 @@ func TestInstallRedirectChain(t *testing.T) {
 			"/download/v0.2.0/jaxos-linux-amd64",
 			"/download/v0.2.0/hop1", "/download/v0.2.0/hop2", "/download/v0.2.0/hop3", "/download/v0.2.0/hop4",
 			"/tag/v9.9.9",
+			"/download/v0.2.0/checksums.txt", "/download/v0.2.0/sums",
 		} {
-			if hits := f.hitCount("GET", p); hits != 1 {
-				t.Fatalf("GET %s hits = %d", p, hits)
-			}
-		}
-		for _, p := range []string{"/download/v0.2.0/checksums.txt", "/download/v0.2.0/sums"} {
 			if hits := f.hitCount("GET", p); hits != 1 {
 				t.Fatalf("GET %s hits = %d", p, hits)
 			}
@@ -99,11 +87,10 @@ func TestInstallRedirectChain(t *testing.T) {
 		}
 	})
 
-	sixRedirects := append(append([]int{}, redirectChainStatuses...), http.StatusFound)
+	sixRedirects := append(statuses, http.StatusFound)
 
 	t.Run("sixth discovery redirect refused", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		f.writeDest(t, "OLD", 0o600)
 		registerRedirectChain(f, "HEAD", "/latest", sixRedirects, "/tag/v0.2.0")
 		assertRefusedInstall(t, f, "redirect-blocked")
 		if hits := f.hitCount("HEAD", "/tag/v0.2.0"); hits != 0 {
@@ -116,7 +103,6 @@ func TestInstallRedirectChain(t *testing.T) {
 
 	t.Run("sixth asset redirect refused", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		f.writeDest(t, "OLD", 0o600)
 		registerRedirectChain(f, "GET", "/download/v0.2.0/jaxos-linux-amd64", sixRedirects, "/overflow")
 		assertRefusedInstall(t, f, "redirect-blocked")
 		if hits := f.hitCount("GET", "/overflow"); hits != 0 {
@@ -129,7 +115,6 @@ func TestInstallRedirectChain(t *testing.T) {
 
 	t.Run("terminal asset status refused", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		f.writeDest(t, "OLD", 0o600)
 		f.route("GET", "/download/v0.2.0/jaxos-linux-amd64", func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "boom", http.StatusInternalServerError)
 		})
@@ -141,7 +126,6 @@ func TestInstallRedirectChain(t *testing.T) {
 
 	t.Run("terminal discovery status refused", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		f.writeDest(t, "OLD", 0o600)
 		f.route("HEAD", "/latest", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		})
@@ -156,7 +140,6 @@ func TestInstallRedirectChain(t *testing.T) {
 
 	t.Run("disallowed asset redirect refused", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		f.writeDest(t, "OLD", 0o600)
 		other := newInstallFixture(t, "v0.2.0")
 		f.route("GET", "/download/v0.2.0/jaxos-linux-amd64", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", other.server.URL+"/steal")
@@ -170,7 +153,6 @@ func TestInstallRedirectChain(t *testing.T) {
 
 	t.Run("malformed asset location refused", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		f.writeDest(t, "OLD", 0o600)
 		f.route("GET", "/download/v0.2.0/jaxos-linux-amd64", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", "../other")
 			w.WriteHeader(http.StatusFound)
@@ -180,7 +162,6 @@ func TestInstallRedirectChain(t *testing.T) {
 
 	t.Run("malformed release tag refused", func(t *testing.T) {
 		f := newInstallFixture(t, "v0.2.0")
-		f.writeDest(t, "OLD", 0o600)
 		f.route("HEAD", "/latest", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", "/tag/not-a-version")
 			w.WriteHeader(http.StatusFound)
