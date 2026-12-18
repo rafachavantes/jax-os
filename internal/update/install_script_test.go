@@ -296,6 +296,7 @@ func TestInstallBootstrapHardening(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("sh", "-c", bootstrapOneLiner(f.server.URL+"/install.sh"))
+		cmd.Dir = t.TempDir()
 		cmd.Env = f.environ(map[string]string{"CURL_HOME": curlHome})
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -304,9 +305,9 @@ func TestInstallBootstrapHardening(t *testing.T) {
 		if _, err := os.Stat(traceFile); !os.IsNotExist(err) {
 			t.Fatalf(".curlrc was honored (trace file created)")
 		}
-		data, _ := f.installedBytes(t)
-		if !bytes.Equal(data, f.binary) {
-			t.Fatalf("bootstrap installed wrong bytes")
+		data, mode := f.installedBytes(t)
+		if !bytes.Equal(data, f.binary) || mode != 0o755 {
+			t.Fatalf("bootstrap installed wrong bytes or mode %o", mode)
 		}
 	})
 	t.Run("300-with-body is not executed", func(t *testing.T) {

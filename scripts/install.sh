@@ -404,12 +404,12 @@ try_extract_tag() {
     return 1
 }
 
-resolve_tag() {
+fetch_release() {
+    current=$2
     hops=0
-    current="${release_base}/latest"
+    url_allowed "${current}" || fail "redirect-blocked"
     while :; do
-        url_allowed "${current}" || fail "redirect-blocked"
-        http_fetch HEAD "${current}" "" 0
+        http_fetch "$1" "${current}" "$3" "$4"
         case "${http_status}" in
             301|302|303|307|308)
                 hops=$((hops + 1))
@@ -419,51 +419,22 @@ resolve_tag() {
                 validate_location "${http_location}"
                 current=$(resolve_location "${current}" "${http_location}")
                 url_allowed "${current}" || fail "redirect-blocked"
-                if try_extract_tag "${current}"; then
-                    return 0
+                if [ "$1" = "HEAD" ]; then
+                    if try_extract_tag "${current}"; then
+                        return 0
+                    fi
                 fi
                 ;;
-            200)
-                try_extract_tag "${current}" || fail "invalid-release-url"
-                return 0
-                ;;
             *)
-                clean=$(strip_url_suffix "${current}")
-                case "${clean}" in
-                    "${release_base}/tag/"*) ;;
-                    *) fail "invalid-release-url" ;;
-                esac
-                fail "http-status"
+                break
                 ;;
         esac
     done
-}
-
-download_asset() {
-    current=$1
-    out=$2
-    cap=$3
-    hops=0
-    while :; do
-        url_allowed "${current}" || fail "redirect-blocked"
-        http_fetch GET "${current}" "${out}" "${cap}"
-        case "${http_status}" in
-            301|302|303|307|308)
-                hops=$((hops + 1))
-                if [ "${hops}" -gt 5 ]; then
-                    fail "redirect-blocked"
-                fi
-                validate_location "${http_location}"
-                current=$(resolve_location "${current}" "${http_location}")
-                ;;
-            200)
-                return 0
-                ;;
-            *)
-                fail "http-status"
-                ;;
-        esac
-    done
+    if [ "$1" = "HEAD" ]; then
+        fail "invalid-release-url"
+    fi
+    [ "${http_status}" = "200" ] || fail "http-status"
+    return 0
 }
 
 semver_compare() {
@@ -629,14 +600,14 @@ hdr="${tmp}/hdr"
 
 # --- Step 5: resolve release tag once --------------------------------------
 if [ "${JAXOS_VERSION}" = "latest" ]; then
-    resolve_tag
+    fetch_release HEAD "${release_base}/latest" "" 0
 else
     resolved_tag=${JAXOS_VERSION}
 fi
 
 asset="jaxos-linux-${arch}"
-download_asset "${release_base}/download/${resolved_tag}/${asset}" "${tmp}/${asset}" 134217728
-download_asset "${release_base}/download/${resolved_tag}/checksums.txt" "${tmp}/checksums.txt" 65536
+fetch_release GET "${release_base}/download/${resolved_tag}/${asset}" "${tmp}/${asset}" 134217728
+fetch_release GET "${release_base}/download/${resolved_tag}/checksums.txt" "${tmp}/checksums.txt" 65536
 
 # --- Step 7: verify checksum ------------------------------------------------
 expected=""
