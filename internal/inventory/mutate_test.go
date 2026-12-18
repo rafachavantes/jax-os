@@ -131,6 +131,9 @@ func TestOpenCodeSkillDisableEnablePreservesPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	provenance := result["provenance"]
+	if provenance == nil {
+		t.Fatalf("disable should return provenance: %#v", result)
+	}
 	raw := readString(t, filepath.Join(roots.OpenCodeDir, "opencode.jsonc"))
 	if !strings.Contains(raw, "// inventory fixture") {
 		t.Fatalf("comment lost: %s", raw)
@@ -144,13 +147,77 @@ func TestOpenCodeSkillDisableEnablePreservesPermission(t *testing.T) {
 		t.Fatalf("unrelated plugin list lost: %#v", value)
 	}
 	item = findItemByName(t, roots, "opencode", "asked")
-	if _, err := Apply(roots, item.ID, ChangeEnable, itemRevision(t, roots, item), "66666666-6666-6666-6666-666666666666", provenance); err != nil {
+	enabled, err := Apply(roots, item.ID, ChangeEnable, itemRevision(t, roots, item), "66666666-6666-6666-6666-666666666666", provenance)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, present := enabled["provenance"]; present {
+		t.Fatalf("enable should not return provenance: %#v", enabled)
 	}
 	value, _ = configedit.ParseJSONObject(readString(t, filepath.Join(roots.OpenCodeDir, "opencode.jsonc")), true)
 	policy = value["permission"].(map[string]any)["skill"].(map[string]any)
 	if policy["asked"] != "ask" {
 		t.Fatalf("not restored: %#v", policy)
+	}
+}
+
+func TestOpenCodeRemovePlugin(t *testing.T) {
+	roots := fixtureRoots(t)
+	writeMinimalSettings(t, roots, strings.Repeat("a", 32), 0o600)
+	jsoncPath := filepath.Join(roots.OpenCodeDir, "opencode.jsonc")
+	jsonPath := filepath.Join(roots.OpenCodeDir, "opencode.json")
+	jsonText := `{"plugin": ["jsonpkg@9.9.9", "./json.ts"], "permission": {"skill": {"asked": "ask"}}}`
+	write(t, jsonPath, jsonText)
+	item := findItemByName(t, roots, "opencode", "pkg@1.2.3")
+	previous := configedit.PublishRenameHook
+	t.Cleanup(func() { configedit.PublishRenameHook = previous })
+	events := []string{}
+	configedit.PublishRenameHook = func(kind, leaf string) {
+		events = append(events, kind+":"+leaf)
+		claim, err := configedit.ClaimLock(pathsFor(roots).Lock)
+		if err == nil {
+			_ = claim.Close()
+			t.Errorf("lock was free during %s rename for %s", kind, leaf)
+			return
+		}
+		if code, _ := configedit.CodeOf(err); code != "agent-settings-permissions" {
+			t.Errorf("lock contention during %s rename for %s: %v", kind, leaf, err)
+		}
+	}
+	result, err := Apply(roots, item.ID, ChangeRemoveRegistration, itemRevision(t, roots, item), "12121212-1212-4121-8121-121212121212", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["effect"] != "published" {
+		t.Fatalf("result: %#v", result)
+	}
+	if _, present := result["provenance"]; present {
+		t.Fatalf("removal should not return provenance: %#v", result)
+	}
+	if len(events) != 2 || events[0] != "native:opencode.jsonc" || events[1] != "settings:agent-settings.json" {
+		t.Fatalf("rename events: %#v", events)
+	}
+	raw := readString(t, jsoncPath)
+	if !strings.Contains(raw, "// inventory fixture") {
+		t.Fatalf("comment lost: %s", raw)
+	}
+	value, err := configedit.ParseJSONObject(raw, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugins, _ := value["plugin"].([]any)
+	if len(plugins) != 1 || plugins[0] != "./local.ts" {
+		t.Fatalf("plugins: %#v", plugins)
+	}
+	if got := readString(t, jsonPath); got != jsonText {
+		t.Fatalf("json changed: %s", got)
+	}
+	claim, err := configedit.ClaimLock(pathsFor(roots).Lock)
+	if err != nil {
+		t.Fatalf("lock not reclaimed after success: %v", err)
+	}
+	if err := claim.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

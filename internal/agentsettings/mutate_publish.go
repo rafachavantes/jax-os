@@ -1,9 +1,6 @@
 package agentsettings
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-
 	"github.com/rafachavantes/jax-os/internal/configedit"
 )
 
@@ -52,12 +49,11 @@ func ApplyWithOptions(paths Paths, intent Intent, expected EditorRevision, opera
 		return nil, err
 	}
 	affected = orderedAffected(affected)
-	publishSettings := intent.Kind == "save-settings" || settings != nil
 	var settingsRaw []byte
 	var revision string
 	var documentReviewers Reviewers
 	var documentBuilders Builders
-	if publishSettings {
+	if intent.Kind == "save-settings" || settings != nil {
 		if intent.Kind == "save-settings" {
 			documentReviewers = *intent.Reviewers
 			documentBuilders = *intent.Builders
@@ -106,87 +102,14 @@ func ApplyWithOptions(paths Paths, intent Intent, expected EditorRevision, opera
 		}
 		nativeCandidates = append(nativeCandidates, configedit.FileCandidate{Path: path, Content: []byte(*text), Cap: SourceCap})
 	}
-	var settingsCandidate *configedit.FileCandidate
-	if publishSettings {
-		settingsCandidate = &configedit.FileCandidate{Path: paths.Settings, Content: settingsRaw, Cap: SettingsCap}
-	}
-	verify := func() error {
-		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-			path := paths.OpenCodeJSON
-			if name == "opencode.jsonc" {
-				path = paths.OpenCodeJSONC
-			}
-			expectedToken := expected.Sources.OpenCodeJSON
-			if name == "opencode.jsonc" {
-				expectedToken = expected.Sources.OpenCodeJSONC
-			}
-			token, err := configedit.SourceToken(path, SourceCap, "agent-settings")
-			if err != nil {
-				return err
-			}
-			if token != expectedToken {
-				return configedit.Refuse("agent-settings-source-changed")
-			}
-		}
-		now, err := ReadSettings(paths.Settings)
-		if err != nil {
-			return err
-		}
-		nowRevision := "absent"
-		if now != nil {
-			nowRevision = now.Revision
-		}
-		if nowRevision != expected.Settings {
-			return configedit.Refuse("agent-settings-source-changed")
-		}
-		return nil
-	}
-	pending, err := configedit.PublishTwoPhase(operationID, nativeCandidates, settingsCandidate, verify)
-	invalidateModelCatalog()
+	result, err := publishUnderLock(paths, expected, operationID, nativeCandidates, settingsRaw, revision)
 	if err != nil {
 		return nil, err
 	}
-	if pending {
-		return &ApplyResult{Effect: "activation-pending"}, nil
+	if settingsRaw == nil && result.Effect == "published" {
+		result.EditorRevision = &EditorRevision{Settings: "absent", Sources: candidateSources(p.Texts)}
 	}
-	if !publishSettings {
-		sources := SourceRevisions{}
-		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-			text := p.Texts[name]
-			if text == nil {
-				if name == "opencode.json" {
-					sources.OpenCodeJSON = "absent"
-				} else {
-					sources.OpenCodeJSONC = "absent"
-				}
-				continue
-			}
-			sum := sha256.Sum256([]byte(*text))
-			token := hex.EncodeToString(sum[:])
-			if name == "opencode.json" {
-				sources.OpenCodeJSON = token
-			} else {
-				sources.OpenCodeJSONC = token
-			}
-		}
-		return &ApplyResult{Effect: "published", EditorRevision: &EditorRevision{Settings: "absent", Sources: sources}}, nil
-	}
-	published, err := ReadSettings(paths.Settings)
-	if err != nil {
-		return nil, err
-	}
-	if published == nil || published.Revision != revision {
-		return nil, configedit.Refuse("activation-pending")
-	}
-	tokens, err := SourceTokens(paths)
-	if err != nil {
-		return nil, err
-	}
-	return &ApplyResult{
-		Effect:         "published",
-		EditorRevision: &EditorRevision{Settings: published.Revision, Sources: tokens},
-		Settings:       published,
-	}, nil
+	return result, nil
 }
 
 // RepublishSettings rewrites only agent-settings.json with a fresh artifact id
@@ -218,48 +141,29 @@ func RepublishSettings(paths Paths, expected EditorRevision, artifactID string) 
 	if err != nil {
 		return nil, err
 	}
-	candidate := &configedit.FileCandidate{Path: paths.Settings, Content: settingsRaw, Cap: SettingsCap}
-	verify := func() error {
-		now := ""
-		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-			path := paths.OpenCodeJSON
-			if name == "opencode.jsonc" {
-				path = paths.OpenCodeJSONC
-			}
-			token, err := configedit.SourceToken(path, SourceCap, "agent-settings")
-			if err != nil {
-				return err
-			}
-			expectedToken := expected.Sources.OpenCodeJSON
-			if name == "opencode.jsonc" {
-				expectedToken = expected.Sources.OpenCodeJSONC
-			}
-			if token != expectedToken {
-				return configedit.Refuse("agent-settings-source-changed")
-			}
+	return publishUnderLock(paths, expected, artifactID, nil, settingsRaw, revision)
+}
+
+func checkNativeSources(paths Paths, expected SourceRevisions) error {
+	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
+		path := paths.OpenCodeJSON
+		expectedToken := expected.OpenCodeJSON
+		if name == "opencode.jsonc" {
+			path = paths.OpenCodeJSONC
+			expectedToken = expected.OpenCodeJSONC
 		}
-		settingsNow, err := ReadSettings(paths.Settings)
+		token, err := configedit.SourceToken(path, SourceCap, "agent-settings")
 		if err != nil {
 			return err
 		}
-		if settingsNow != nil {
-			now = settingsNow.Revision
-		} else {
-			now = "absent"
-		}
-		if now != expected.Settings {
+		if token != expectedToken {
 			return configedit.Refuse("agent-settings-source-changed")
 		}
-		return nil
 	}
-	pending, err := configedit.PublishTwoPhase(artifactID, nil, candidate, verify)
-	invalidateModelCatalog()
-	if err != nil {
-		return nil, err
-	}
-	if pending {
-		return &ApplyResult{Effect: "activation-pending"}, nil
-	}
+	return nil
+}
+
+func readPublishedSettings(paths Paths, revision string) (*ApplyResult, error) {
 	published, err := ReadSettings(paths.Settings)
 	if err != nil {
 		return nil, err
@@ -276,4 +180,40 @@ func RepublishSettings(paths Paths, expected EditorRevision, artifactID string) 
 		EditorRevision: &EditorRevision{Settings: published.Revision, Sources: tokens},
 		Settings:       published,
 	}, nil
+}
+
+func publishUnderLock(paths Paths, expected EditorRevision, artifactID string, native []configedit.FileCandidate, settingsRaw []byte, revision string) (*ApplyResult, error) {
+	var settingsCandidate *configedit.FileCandidate
+	if settingsRaw != nil {
+		settingsCandidate = &configedit.FileCandidate{Path: paths.Settings, Content: settingsRaw, Cap: SettingsCap}
+	}
+	verify := func() error {
+		if err := checkNativeSources(paths, expected.Sources); err != nil {
+			return err
+		}
+		now, err := ReadSettings(paths.Settings)
+		if err != nil {
+			return err
+		}
+		nowRevision := "absent"
+		if now != nil {
+			nowRevision = now.Revision
+		}
+		if nowRevision != expected.Settings {
+			return configedit.Refuse("agent-settings-source-changed")
+		}
+		return nil
+	}
+	pending, err := configedit.PublishTwoPhase(artifactID, native, settingsCandidate, verify)
+	invalidateModelCatalog()
+	if err != nil {
+		return nil, err
+	}
+	if pending {
+		return &ApplyResult{Effect: "activation-pending"}, nil
+	}
+	if settingsRaw == nil {
+		return &ApplyResult{Effect: "published"}, nil
+	}
+	return readPublishedSettings(paths, revision)
 }

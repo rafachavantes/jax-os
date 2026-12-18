@@ -1,8 +1,6 @@
 package inventory
 
 import (
-	"crypto/rand"
-	"fmt"
 	"path/filepath"
 
 	"github.com/rafachavantes/jax-os/internal/agentsettings"
@@ -71,22 +69,12 @@ func Reconcile(roots Roots, expected RevisionPair, operationID string) (map[stri
 			OpenCodeJSONC: expected.Sources["opencode.jsonc"],
 		},
 	}
-	artifactID := newUUID()
+	artifactID := configedit.NewUUID()
 	result, err := agentsettings.RepublishSettings(paths, editorExpected, artifactID)
 	if err != nil {
 		return nil, err
 	}
 	return applyResultMap(result), nil
-}
-
-func newUUID() string {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return ""
-	}
-	buf[6] = (buf[6] & 0x0f) | 0x40
-	buf[8] = (buf[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16])
 }
 
 // ReconcileConfirmation computes the client confirmation digest.

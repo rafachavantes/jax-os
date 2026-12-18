@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/rafachavantes/jax-os/internal/configedit"
 	"github.com/rafachavantes/jax-os/internal/core"
 	"github.com/rafachavantes/jax-os/internal/db"
 	"github.com/rafachavantes/jax-os/internal/inventory"
@@ -301,7 +302,7 @@ func (s *Server) handleInventoryPost(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, status, map[string]any{"ok": false, "error": err.Error(), "effect": "not-applied"})
 			return
 		}
-		reservationID := newUUID()
+		reservationID := configedit.NewUUID()
 		out := db.RunMutation(r.Context(), s.opts.DB.Writer(), db.MutationEntry{
 			"ts": core.FormatTS(s.opts.Now()), "kind": db.InventoryKind,
 			"operationId": operationID, "itemId": itemID, "change": string(change),

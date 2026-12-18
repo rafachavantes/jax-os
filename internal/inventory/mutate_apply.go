@@ -74,7 +74,7 @@ func applyEffect(roots Roots, item Item, change Change, expectedRevision, operat
 			return removeRegistrationLink(roots, item, expectedRevision)
 		}
 		if item.Executor == ExecutorOpenCode && item.Origin == "config-array" {
-			return opencodeRemovePlugin(roots, item, operationID, expectedRevision)
+			return opencodeChange(roots, item, ChangeRemoveRegistration, operationID, nil, expectedRevision)
 		}
 		return nil, configedit.Refuse("inventory-unsupported")
 	case ChangeRemoveInstallation:
@@ -94,7 +94,7 @@ func applyEffect(roots Roots, item Item, change Change, expectedRevision, operat
 		return codexChange(roots, item, change, expectedRevision, operationID, provenance)
 	case ExecutorOpenCode:
 		if item.Kind == KindSkill {
-			return opencodeSkillChange(roots, item, change, operationID, provenance, expectedRevision)
+			return opencodeChange(roots, item, change, operationID, provenance, expectedRevision)
 		}
 	}
 	return nil, configedit.Refuse("inventory-unsupported")
@@ -220,39 +220,7 @@ func opencodeSourceNameFromSet(item Item, set *agentsettings.SourceSet) string {
 	return "opencode.json"
 }
 
-func opencodeRemovePlugin(roots Roots, item Item, operationID, expectedRevision string) (map[string]any, error) {
-	paths := pathsFor(roots)
-	claim, err := configedit.ClaimLock(paths.Lock)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = claim.Close() }()
-	set, err := loadOpenCodeSourcesLocked(paths)
-	if err != nil {
-		return nil, err
-	}
-	if revisionFromOpenCodeSet(roots, item, set) != expectedRevision {
-		return nil, configedit.Refuse("inventory-source-changed")
-	}
-	settings, err := agentsettings.ReadSettings(paths.Settings)
-	if err != nil {
-		return nil, err
-	}
-	if settings == nil {
-		return nil, configedit.Refuse("agent-settings-source-changed")
-	}
-	text, _, err := candidateEditWithSet(roots, item, ChangeRemoveRegistration, nil, set)
-	if err != nil {
-		return nil, err
-	}
-	result, err := agentsettings.PublishOpenCodeCandidateUnderLock(paths, filepath.Base(item.Path), *text, operationID, sourceTokensFrom(set), settings.Revision)
-	if err != nil {
-		return nil, err
-	}
-	return applyResultMap(result), nil
-}
-
-func opencodeSkillChange(roots Roots, item Item, change Change, operationID string, provenance any, expectedRevision string) (map[string]any, error) {
+func opencodeChange(roots Roots, item Item, change Change, operationID string, provenance any, expectedRevision string) (map[string]any, error) {
 	paths := pathsFor(roots)
 	claim, err := configedit.ClaimLock(paths.Lock)
 	if err != nil {
@@ -277,7 +245,11 @@ func opencodeSkillChange(roots Roots, item Item, change Change, operationID stri
 	if err != nil {
 		return nil, err
 	}
-	result, err := agentsettings.PublishOpenCodeCandidateUnderLock(paths, opencodeSourceNameFromSet(item, set), *text, operationID, sourceTokensFrom(set), settings.Revision)
+	target := opencodeSourceNameFromSet(item, set)
+	if change == ChangeRemoveRegistration {
+		target = filepath.Base(item.Path)
+	}
+	result, err := agentsettings.PublishOpenCodeCandidateUnderLock(paths, target, *text, operationID, sourceTokensFrom(set), settings.Revision)
 	if err != nil {
 		return nil, err
 	}

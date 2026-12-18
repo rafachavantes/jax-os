@@ -3,9 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -21,16 +19,6 @@ import (
 )
 
 const providersKinds = "save-connection|save-model|remove-model|remove-connection|bind-credential"
-
-func newUUID() string {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return ""
-	}
-	buf[6] = (buf[6] & 0x0f) | 0x40
-	buf[8] = (buf[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", buf[0:4], buf[4:6], buf[6:8], buf[8:10], buf[10:16])
-}
 
 func (s *Server) settingsPaths() agentsettings.Paths {
 	return agentsettings.DefaultPaths(s.opts.JaxosHome, s.opts.UserHome)
@@ -130,7 +118,7 @@ func readSettingsJSON(w http.ResponseWriter, r *http.Request, cap int64) (map[st
 
 func operationIDFrom(body map[string]any) (string, bool) {
 	if _, present := body["operation_id"]; !present {
-		id := newUUID()
+		id := configedit.NewUUID()
 		return id, id != ""
 	}
 	text, ok := body["operation_id"].(string)
