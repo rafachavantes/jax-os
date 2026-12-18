@@ -1,11 +1,11 @@
 "use client";
-import { apiFetch } from "@/api/client";
+import { apiFetch, apiPostJson } from "@/api/client";
 
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl";
 import type { Envelope } from "@/lib/api";
-import type { MutationFailure } from "@/lib/mutationOutcome";
+import { UNCONFIRMED, parseWriteFailure, type WriteFailure } from "@/lib/mutationOutcome";
 import type { KanbanIssue, KanbanLabel, KanbanState, LinearMember } from "@/types/kanban";
 
 // Linear priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low (Linear's own dropdown order)
@@ -21,79 +21,30 @@ export const PRIORITY_ORDER = [0, 1, 2, 3, 4];
 const SELECT_CLASS =
   "w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 text-[13px] text-ink outline-none focus:border-line-strong";
 
-// Result of a sanctioned mutation POST, preserving the server's effect/audit
-// metadata (src/server/mutations.ts): a bare {ok:false,error} means the route
-// rejected the request outright, MutationFailure carries the uncertainty
-// classification the UI must not flatten into a plain "failed".
-export type WriteOutcome =
-  | { ok: true }
-  | (MutationFailure & { ok: false })
-  | { ok: false; code?: undefined; effect?: undefined; audit?: undefined; error: string };
+export type WriteOutcome = { ok: true } | WriteFailure;
 
 export type WriteGuidance =
   | { kind: "refused"; error: string }
   | { kind: "unconfirmed" }
   | { kind: "applied-unrecorded" };
 
-const UNCONFIRMED: WriteOutcome = {
-  ok: false,
-  code: "mutation-unconfirmed",
-  effect: "unconfirmed",
-  audit: "unavailable",
-  error: "unavailable",
-};
-
-const FAILURE_CODES = new Set<string>([
-  "audit-unavailable",
-  "mutation-rejected",
-  "mutation-unconfirmed",
-  "audit-finalization-failed",
-]);
-const FAILURE_EFFECTS = new Set<string>(["not-applied", "unconfirmed", "applied"]);
-const FAILURE_AUDITS = new Set<string>(["unavailable", "pending", "recorded"]);
+function isEnvelope(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 // shared write helper (also used by the comment composer, rule apply and board
 // moves) — POST + classify. Transport/JSON failures AND syntactically valid
 // but malformed responses (null, arrays, unknown shapes, invalid ok value or
-// metadata) are unconfirmed, never a proven refusal or success. Only the
-// explicit legacy {ok:false,error:string} rejection and fully validated
-// MutationFailure combinations are classified refused/uncertain/applied.
+// metadata) are unconfirmed, never a proven refusal or success.
 export async function write(url: string, body: unknown): Promise<WriteOutcome> {
   let res: unknown;
   try {
-    res = await apiFetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }).then((r) => r.json());
+    res = await apiPostJson<unknown>(url, body);
   } catch {
     return UNCONFIRMED;
   }
-  if (typeof res !== "object" || res === null || Array.isArray(res)) return UNCONFIRMED;
-  const env = res as Record<string, unknown>;
-  if (env.ok === true) return { ok: true };
-  if (env.ok === false && typeof env.error === "string") {
-    if (env.code === undefined && env.effect === undefined && env.audit === undefined) {
-      return { ok: false, error: env.error };
-    }
-    if (
-      typeof env.code === "string" &&
-      FAILURE_CODES.has(env.code) &&
-      typeof env.effect === "string" &&
-      FAILURE_EFFECTS.has(env.effect) &&
-      typeof env.audit === "string" &&
-      FAILURE_AUDITS.has(env.audit)
-    ) {
-      return {
-        ok: false,
-        code: env.code as MutationFailure["code"],
-        effect: env.effect as MutationFailure["effect"],
-        audit: env.audit as MutationFailure["audit"],
-        error: env.error,
-      };
-    }
-  }
-  return UNCONFIRMED;
+  if (!isEnvelope(res)) return UNCONFIRMED;
+  return res.ok === true ? { ok: true } : parseWriteFailure(res);
 }
 
 // synchronous per-field reservation: admits the first call for a field and
@@ -153,57 +104,22 @@ export function reconcileWrite<T>(snapshot: T, applied: T, outcome: WriteGuidanc
   return outcome?.kind === "refused" ? snapshot : applied;
 }
 
-export type CreateIssueOutcome =
-  | { ok: true; id: string; identifier: string }
-  | (MutationFailure & { ok: false })
-  | { ok: false; code?: undefined; effect?: undefined; audit?: undefined; error: string };
+export type CreateIssueOutcome = { ok: true; id: string; identifier: string } | WriteFailure;
 
-// Round-2 F2: same value as UNCONFIRMED, but typed CreateIssueOutcome. UNCONFIRMED is
-// typed WriteOutcome, whose {ok:true} variant has no id/identifier and is not
-// assignable to CreateIssueOutcome's success case — reusing it here is a
-// `tsc` build error, not just a lint nit.
-const UNCONFIRMED_CREATE: CreateIssueOutcome = { ok: false, code: "mutation-unconfirmed", effect: "unconfirmed", audit: "unavailable", error: "unavailable" };
-
-// Pure mapper: turns the /api/kanban/create envelope into a typed outcome —
-// same three-shape classification `write` already uses, but preserving
-// id/identifier on success so the caller can open the new issue.
 export function parseCreateResponse(res: unknown): CreateIssueOutcome {
-  if (typeof res !== "object" || res === null || Array.isArray(res)) return UNCONFIRMED_CREATE;
-  const env = res as Record<string, unknown>;
-  if (env.ok === true && typeof env.id === "string" && typeof env.identifier === "string") {
-    return { ok: true, id: env.id, identifier: env.identifier };
+  if (!isEnvelope(res)) return UNCONFIRMED;
+  if (res.ok === true && typeof res.id === "string" && typeof res.identifier === "string") {
+    return { ok: true, id: res.id, identifier: res.identifier };
   }
-  if (env.ok === false && typeof env.error === "string") {
-    if (env.code === undefined && env.effect === undefined && env.audit === undefined) {
-      return { ok: false, error: env.error };
-    }
-    if (
-      typeof env.code === "string" && FAILURE_CODES.has(env.code) &&
-      typeof env.effect === "string" && FAILURE_EFFECTS.has(env.effect) &&
-      typeof env.audit === "string" && FAILURE_AUDITS.has(env.audit)
-    ) {
-      return {
-        ok: false,
-        code: env.code as MutationFailure["code"],
-        effect: env.effect as MutationFailure["effect"],
-        audit: env.audit as MutationFailure["audit"],
-        error: env.error,
-      };
-    }
-  }
-  return UNCONFIRMED_CREATE;
+  return parseWriteFailure(res);
 }
 
 export async function postCreateIssue(body: unknown): Promise<CreateIssueOutcome> {
   let res: unknown;
   try {
-    res = await apiFetch("/api/kanban/create", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }).then((r) => r.json());
+    res = await apiPostJson<unknown>("/api/kanban/create", body);
   } catch {
-    return UNCONFIRMED_CREATE;
+    return UNCONFIRMED;
   }
   return parseCreateResponse(res);
 }

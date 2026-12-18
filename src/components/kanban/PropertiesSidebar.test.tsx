@@ -109,6 +109,55 @@ describe("write (shared mutation POST)", () => {
       if (!out.ok) expect(writeGuidance(out)).toEqual({ kind: "unconfirmed" });
     }
   });
+
+  it("preserves audited non-2xx responses and sends each JSON POST once", async () => {
+    const failure = { ok: false, code: "audit-finalization-failed", effect: "applied", audit: "pending", error: "recording failed" };
+    const fetchMock = vi.fn().mockResolvedValue({ ...jsonResponse({ ...failure, extra: 1 }, false), status: 503 });
+    vi.stubGlobal("fetch", fetchMock);
+    const update = { issueId: "i1", patch: { priority: 2 } };
+    const create = { teamId: "t1", title: "New issue" };
+    expect(await write("/api/kanban/update", update)).toStrictEqual(failure);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await postCreateIssue(create)).toStrictEqual(failure);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const headers = { "Content-Type": "application/json" };
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/kanban/update", { method: "POST", headers, body: JSON.stringify(update) });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/kanban/create", { method: "POST", headers, body: JSON.stringify(create) });
+  });
+
+  it("shares failure classification but requires both strings for creation", async () => {
+    const fallback = { ok: false, code: "mutation-unconfirmed", effect: "unconfirmed", audit: "unavailable", error: "unavailable" };
+    const plain = { ok: false, error: "invalid payload" };
+    const audited = { ...plain, code: "mutation-rejected", effect: "not-applied", audit: "recorded" };
+    const independent = { ...audited, effect: "applied" };
+    const created = { ok: true, id: "i1", identifier: "ENG-1" };
+    const success = { ok: true };
+    const cases: [unknown, unknown, unknown][] = [
+      [{ ...plain, extra: 1 }, plain, plain],
+      [{ ...plain, code: undefined, effect: undefined, audit: undefined }, plain, plain],
+      [audited, audited, audited],
+      [independent, independent, independent],
+      [{ ...plain, code: "mutation-rejected" }, fallback, fallback],
+      [{ ...audited, audit: null }, fallback, fallback],
+      [{ ...audited, audit: "unknown" }, fallback, fallback],
+      [{ ...audited, effect: "unknown" }, fallback, fallback],
+      [{ ...audited, code: "unknown" }, fallback, fallback],
+      [{ ...audited, error: 3 }, fallback, fallback],
+      [null, fallback, fallback],
+      [[], fallback, fallback],
+      [{ ok: true, id: "i1" }, success, fallback],
+      [{ ok: true, identifier: "ENG-1" }, success, fallback],
+      [{ ...created, id: 1 }, success, fallback],
+      [{ ...created, identifier: null }, success, fallback],
+      [{ ...created, extra: 1 }, success, created],
+      [{ ok: true, id: "", identifier: "" }, success, { ok: true, id: "", identifier: "" }],
+    ];
+    for (const [input, expectedWrite, expectedCreate] of cases) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(input)));
+      expect(await write("/api/x", {})).toStrictEqual(expectedWrite);
+      expect(parseCreateResponse(input)).toStrictEqual(expectedCreate);
+    }
+  });
 });
 
 describe("per-field write guards (production submission path)", () => {
