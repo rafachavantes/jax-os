@@ -103,7 +103,11 @@ func (s *Server) handleKanbanProjectCounts(w http.ResponseWriter, r *http.Reques
 	writeOK(w, counts)
 }
 
-func (s *Server) teamParam(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (s *Server) linearTeamParam(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if !s.linearEnabled() {
+		writeErr(w, http.StatusOK, "disabled")
+		return "", false
+	}
 	team := r.URL.Query().Get("team")
 	if team == "" {
 		writeErr(w, http.StatusOK, "missing team")
@@ -117,11 +121,7 @@ func (s *Server) teamParam(w http.ResponseWriter, r *http.Request) (string, bool
 }
 
 func (s *Server) handleKanbanBoard(w http.ResponseWriter, r *http.Request) {
-	if !s.linearEnabled() {
-		writeErr(w, http.StatusOK, "disabled")
-		return
-	}
-	team, ok := s.teamParam(w, r)
+	team, ok := s.linearTeamParam(w, r)
 	if !ok {
 		return
 	}
@@ -134,11 +134,7 @@ func (s *Server) handleKanbanBoard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleKanbanLabels(w http.ResponseWriter, r *http.Request) {
-	if !s.linearEnabled() {
-		writeErr(w, http.StatusOK, "disabled")
-		return
-	}
-	team, ok := s.teamParam(w, r)
+	team, ok := s.linearTeamParam(w, r)
 	if !ok {
 		return
 	}
@@ -151,11 +147,7 @@ func (s *Server) handleKanbanLabels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleKanbanMembers(w http.ResponseWriter, r *http.Request) {
-	if !s.linearEnabled() {
-		writeErr(w, http.StatusOK, "disabled")
-		return
-	}
-	team, ok := s.teamParam(w, r)
+	team, ok := s.linearTeamParam(w, r)
 	if !ok {
 		return
 	}

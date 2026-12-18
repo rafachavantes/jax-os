@@ -230,14 +230,7 @@ func (c *LinearClient) UpdateIssue(ctx context.Context, issueID string, patch ma
 	if resp.Data != nil && resp.Data.IssueUpdate != nil {
 		success = resp.Data.IssueUpdate.Success
 	}
-	if success != nil && !*success {
-		return &LinearRejectedError{Message: "issueUpdate did not succeed"}
-	}
-	if success == nil || !*success {
-		return errors.New("issueUpdate outcome unconfirmed")
-	}
-	c.cache.Clear()
-	return nil
+	return c.finishLinearMutation("issueUpdate", success)
 }
 
 func (c *LinearClient) CreateComment(ctx context.Context, issueID, body string) error {
@@ -259,11 +252,15 @@ func (c *LinearClient) CreateComment(ctx context.Context, issueID, body string) 
 	if resp.Data != nil && resp.Data.CommentCreate != nil {
 		success = resp.Data.CommentCreate.Success
 	}
-	if success != nil && !*success {
-		return &LinearRejectedError{Message: "commentCreate did not succeed"}
+	return c.finishLinearMutation("commentCreate", success)
+}
+
+func (c *LinearClient) finishLinearMutation(operation string, success *bool) error {
+	if success == nil {
+		return errors.New(operation + " outcome unconfirmed")
 	}
-	if success == nil || !*success {
-		return errors.New("commentCreate outcome unconfirmed")
+	if !*success {
+		return &LinearRejectedError{Message: operation + " did not succeed"}
 	}
 	c.cache.Clear()
 	return nil
