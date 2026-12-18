@@ -36,24 +36,33 @@ func validSearchQuery(q string) bool {
 	return len(q) <= 256
 }
 
-func (s *Server) handleFilesSearch(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
+func (s *Server) searchRequest(w http.ResponseWriter, r *http.Request) (string, files.Roots, files.Scope, bool) {
+	params := r.URL.Query()
+	q := params.Get("q")
 	if !validSearchQuery(q) {
 		writeErr(w, http.StatusOK, "invalid payload")
-		return
+		return "", files.Roots{}, files.Scope{}, false
 	}
 	roots, vaultUsable := s.resolveFileRoots()
-	scope, ok := files.ParseScope(r.URL.Query().Get("scope"), roots.Repos)
+	scope, ok := files.ParseScope(params.Get("scope"), roots.Repos)
 	if !ok {
 		writeErr(w, http.StatusOK, "invalid payload")
-		return
+		return "", files.Roots{}, files.Scope{}, false
 	}
 	gated, ok := files.GateVaultScope(scope, vaultUsable)
 	if !ok {
 		writeErr(w, http.StatusOK, "disabled")
+		return "", files.Roots{}, files.Scope{}, false
+	}
+	return q, roots, gated, true
+}
+
+func (s *Server) handleFilesSearch(w http.ResponseWriter, r *http.Request) {
+	q, roots, scope, ok := s.searchRequest(w, r)
+	if !ok {
 		return
 	}
-	result, err := files.SearchByName(r.Context(), roots, gated, q)
+	result, err := files.SearchByName(r.Context(), roots, scope, q)
 	if err != nil {
 		if isRequestCancelled(err) {
 			writeErr(w, http.StatusOK, "search cancelled")
@@ -66,23 +75,11 @@ func (s *Server) handleFilesSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFilesContentSearch(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query().Get("q")
-	if !validSearchQuery(q) {
-		writeErr(w, http.StatusOK, "invalid payload")
-		return
-	}
-	roots, vaultUsable := s.resolveFileRoots()
-	scope, ok := files.ParseScope(r.URL.Query().Get("scope"), roots.Repos)
+	q, roots, scope, ok := s.searchRequest(w, r)
 	if !ok {
-		writeErr(w, http.StatusOK, "invalid payload")
 		return
 	}
-	gated, ok := files.GateVaultScope(scope, vaultUsable)
-	if !ok {
-		writeErr(w, http.StatusOK, "disabled")
-		return
-	}
-	result, err := files.SearchContent(r.Context(), roots, gated, q, "rg")
+	result, err := files.SearchContent(r.Context(), roots, scope, q, "rg")
 	if err != nil {
 		if isRequestCancelled(err) {
 			writeErr(w, http.StatusOK, "search cancelled")
