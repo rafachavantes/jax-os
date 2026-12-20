@@ -61,6 +61,28 @@ function deferred<T>(): Deferred<T> {
 }
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+type FetchRequest = {
+  url: string;
+  method: string;
+  signal?: AbortSignal;
+  deferred: Deferred<{ json: () => Promise<unknown> }>;
+};
+
+function recordRequests(): FetchRequest[] {
+  const requests: FetchRequest[] = [];
+  vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string; signal?: AbortSignal }) => {
+    const entry: FetchRequest = {
+      url: String(url),
+      method: opts?.method ?? "GET",
+      signal: opts?.signal,
+      deferred: deferred<{ json: () => Promise<unknown> }>(),
+    };
+    requests.push(entry);
+    return entry.deferred.promise;
+  }));
+  return requests;
+}
+
 const settingsResult = (ownerName: string, subscriptions: { claude: boolean; codex: boolean; opencodeGo: boolean; agy: boolean }) => ({
   ok: true as const,
   data: {
@@ -106,12 +128,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
   }
 
   it("never lets a stale out-of-order response overwrite the newer save and converges on the authoritative refetch", async () => {
-    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
-      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     const initial = settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never;
     qc.setQueryData(SETTINGS_QUERY_KEY, initial);
@@ -149,12 +166,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
   });
 
   it("does not cancel the subscriptions query when a save leaves the effective meters unchanged", async () => {
-    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
-      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     const initial = settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never;
     qc.setQueryData(SETTINGS_QUERY_KEY, initial);
@@ -172,12 +184,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
   });
 
   it("F8: shares write sequencing and in-flight burst state across TWO separate hook instances on one QueryClient", async () => {
-    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
-      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     activeQc = qc;
     qc.setQueryData(SETTINGS_QUERY_KEY, settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never);
@@ -226,23 +233,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
   });
 
   it("F8: cancels an actual in-flight ['tokens', 'subscriptions'] fetch before invalidation runs", async () => {
-    type FetchReq = {
-      url: string;
-      method: string;
-      signal?: AbortSignal;
-      deferred: Deferred<{ json: () => Promise<unknown> }>;
-    };
-    const requests: FetchReq[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string; signal?: AbortSignal }) => {
-      const entry: FetchReq = {
-        url: String(url),
-        method: opts?.method ?? "GET",
-        signal: opts?.signal,
-        deferred: deferred<{ json: () => Promise<unknown> }>(),
-      };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     activeQc = qc;
     qc.setQueryData(SETTINGS_QUERY_KEY, settingsResult("Initial", { claude: true, codex: false, opencodeGo: false, agy: false }) as never);
@@ -297,23 +288,7 @@ describe("useUpdateGeneralSettingsMutation — ordering, cancellation and conver
   });
 
   it("F3: an older out-of-order response never cancels a subscriptions fetch started by a newer response", async () => {
-    type FetchReq = {
-      url: string;
-      method: string;
-      signal?: AbortSignal;
-      deferred: Deferred<{ json: () => Promise<unknown> }>;
-    };
-    const requests: FetchReq[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string; signal?: AbortSignal }) => {
-      const entry: FetchReq = {
-        url: String(url),
-        method: opts?.method ?? "GET",
-        signal: opts?.signal,
-        deferred: deferred<{ json: () => Promise<unknown> }>(),
-      };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     activeQc = qc;
     const allOff = { claude: false, codex: false, opencodeGo: false, agy: false };
@@ -424,12 +399,7 @@ describe("useUpdateGeneralSettingsMutation — updates cache coupling", () => {
   }
 
   it("an agent-toggle save bumps the updates generation and cancels/invalidates on burst settle", async () => {
-    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
-      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     activeQc = qc;
     qc.setQueryData(SETTINGS_QUERY_KEY, settingsWithAgents({ claude: true, codex: true, opencode: true, agy: true }) as never);
@@ -454,12 +424,7 @@ describe("useUpdateGeneralSettingsMutation — updates cache coupling", () => {
   });
 
   it("settles a delayed pre-save updates GET to idle before invalidating, even when the latest save fails", async () => {
-    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
-      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     activeQc = qc;
     qc.setQueryData(SETTINGS_QUERY_KEY, settingsWithAgents({ claude: true, codex: true, opencode: true, agy: true }) as never);
@@ -500,12 +465,7 @@ describe("useUpdateGeneralSettingsMutation — updates cache coupling", () => {
   });
 
   it("discards a Check now started before an agent-toggle save", async () => {
-    const requests: { url: string; method: string; deferred: Deferred<{ json: () => Promise<unknown> }> }[] = [];
-    vi.stubGlobal("fetch", vi.fn((url: string, opts?: { method?: string }) => {
-      const entry = { url: String(url), method: opts?.method ?? "GET", deferred: deferred<{ json: () => Promise<unknown> }>() };
-      requests.push(entry);
-      return entry.deferred.promise;
-    }));
+    const requests = recordRequests();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     activeQc = qc;
     qc.setQueryData(SETTINGS_QUERY_KEY, settingsWithAgents({ claude: true, codex: true, opencode: true, agy: true }) as never);
