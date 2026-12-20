@@ -1,9 +1,10 @@
 import { CONTRACT_STATUSES, STAGES, paneKey } from "@/lib/workflow";
 import type { ContractStatus, Role, Stage } from "@/lib/workflow";
 import type { CiState, Pr } from "@/types/mission";
-import type { HubActiveRun, HubActiveRunSummary, HubLastRun, HubPane, HubProject, HubScopedActivity, HubSessionSeat, HubSessionSplit, HubTimelineEvent, PaneRuntime } from "@/types/workflow";
+import type { HubActiveRun, HubActiveRunSummary, HubLastRun, HubScopedActivity, HubSessionSeat, HubSessionSplit, HubTimelineEvent, PaneRuntime } from "@/types/workflow";
 import { seatKey, sessionStatusOf, unlinkedKey } from "./identity";
-import { groupTmuxPanes, headlineFor, paneQuestion, toMissionCodexSession } from "./paneState";
+import { projectMissionCard, toMissionPane } from "./paneState";
+import type { MissionProjectInput } from "./paneState";
 import type { LastRunLabelKey, LastRunTone, MissionActiveRun, MissionActiveRunSummary, MissionCard, MissionGroup, MissionLastRun, MissionSession, MissionState, MissionTimelineEntry, MissionSessionStatus } from "./types";
 
 function scopedTimeline(activity: HubScopedActivity): MissionTimelineEntry[] {
@@ -11,19 +12,6 @@ function scopedTimeline(activity: HubScopedActivity): MissionTimelineEntry[] {
 }
 
 // ---- Session cards (spec §5, §6, §7) --------------------------------------------------------
-
-// A pane's capsule/question stays on a session card only when the row behind it was recorded by
-// that same session (or recorded none — the pane is then the only link there is). One left on
-// the pane by a previous occupant is not this session's: it is dropped from the card (the inbox,
-// which is project-based, still lists it).
-function paneForSeat(p: HubPane, sessionId: string | null): HubPane {
-  const foreign = (recorded: string | null | undefined) => recorded != null && recorded !== sessionId;
-  return {
-    ...p,
-    capsule: foreign(p.capsuleSession) ? null : p.capsule,
-    pendingQuestion: foreign(p.questionSession) ? null : p.pendingQuestion,
-  };
-}
 
 // Worktrees retained by an open session's runs, or by nobody. null when the session list is
 // absent; a count of 0 is not a footer.
@@ -38,20 +26,31 @@ export function isGrouped(split: HubSessionSplit | undefined): boolean {
 }
 
 export function buildSeatCard(
-  project: MissionCard, hp: HubProject, seat: HubSessionSeat, nowMs: number,
+  project: MissionCard, input: MissionProjectInput, seat: HubSessionSeat, nowMs: number,
   prefs: MissionCard["prefs"] = { pinned: false, hiddenAt: null },
   locations: ReadonlyMap<string, string> = new Map(),
 ): MissionCard {
   const seatPaneKeys = new Set(seat.panes.map((r) => paneKey(r.pane, r.tmuxIncarnation)));
-  const panes = hp.panes.filter((p) => seatPaneKeys.has(paneKey(p.pane, p.tmuxIncarnation))).map((p) => paneForSeat(p, seat.sessionId));
-  const codex = seat.transport === "codex" ? hp.codexSessions.filter((c) => c.threadId === seat.sessionId) : [];
+  const matched = input.panes.filter(({ source }) => seatPaneKeys.has(paneKey(source.pane, source.tmuxIncarnation)));
+  // A pane's capsule/question stays on a session card only when the row behind it was recorded by
+  // that same session (or recorded none — the pane is then the only link there is). One left on
+  // the pane by a previous occupant is dropped from the card; the inbox lists only visible board
+  // targets, so that record is not actionable there either.
+  const foreign = (recorded: string | null | undefined) => recorded != null && recorded !== seat.sessionId;
+  const panes = matched.map(({ source, row }) => {
+    const capsule = foreign(source.capsuleSession) ? null : source.capsule;
+    const pendingQuestion = foreign(source.questionSession) ? null : source.pendingQuestion;
+    if (capsule === source.capsule && pendingQuestion === source.pendingQuestion) return row;
+    return toMissionPane({ ...source, capsule, pendingQuestion }, nowMs, pendingQuestion ? row.pendingQuestion : null);
+  });
+  const codex = seat.transport === "codex" ? input.codexSessions.filter((c) => c.threadId === seat.sessionId) : [];
   const activity = seat.activity;
   // The session's own state — the project gate is the project's, not this session's. A session
   // whose agent is idle while one of its own runs is in flight is waiting on that run.
-  const own = headlineFor(null, panes, codex, nowMs);
-  const headline: MissionState = own === "idle" && activity.activeRuns.length > 0 ? "waiting" : own;
+  const projection = projectMissionCard(null, panes, codex);
+  const headline: MissionState = projection.headline === "idle" && activity.activeRuns.length > 0 ? "waiting" : projection.headline;
   const status = sessionStatusOf(activity.status);
-  const runtime: PaneRuntime = seat.transport === "codex" ? "codex" : (panes.find((p) => p.runtime !== "unknown")?.runtime ?? "unknown");
+  const runtime: PaneRuntime = seat.transport === "codex" ? "codex" : (matched.find(({ source }) => source.runtime !== "unknown")?.source.runtime ?? "unknown");
   return {
     ...project,
     key: seatKey(project.dir, seat),
@@ -59,16 +58,16 @@ export function buildSeatCard(
     visibility: project.visibility === "visible" && prefs.hiddenAt !== null && (activity.newestEventTs === null || Date.parse(activity.newestEventTs) <= Date.parse(prefs.hiddenAt)) ? "hidden" : project.visibility,
     scope: {
       kind: "session", sessionId: seat.sessionId, transport: seat.transport, runtime, name: seat.name,
-      tmuxSessions: [...new Set(panes.flatMap((p) => (p.session ? [p.session] : [])))],
-      panes: panes.map((p) => p.pane),
+      tmuxSessions: [...new Set(matched.flatMap(({ source }) => (source.session ? [source.session] : [])))],
+      panes: matched.map(({ source }) => source.pane),
     },
     sessionStatus: status,
     group: undefined,
     gate: null, legacyGateField: false, builder: "", now: "", residuals: [], loopSummary: null,
     branch: status?.branch ?? "", stage: status?.stage ?? project.stage,
     headline,
-    sessions: [...groupTmuxPanes(panes, nowMs), ...codex.map((c) => toMissionCodexSession(c, nowMs))],
-    pendingQuestions: panes.flatMap((p) => (p.live && p.pendingQuestion ? [paneQuestion(p)!] : [])),
+    sessions: projection.sessions,
+    pendingQuestions: projection.pendingQuestions,
     lastEventAgo: activity.newestEventTs,
     timeline: scopedTimeline(activity),
     activeRun: toMissionActiveRun(activity.activeRun),
@@ -102,11 +101,11 @@ export function buildUnlinkedCard(project: MissionCard, unlinked: HubScopedActiv
 }
 
 export function buildGroup(
-  project: MissionCard, hp: HubProject, seats: HubSessionSeat[], unlinked: HubScopedActivity,
+  project: MissionCard, input: MissionProjectInput, seats: HubSessionSeat[], unlinked: HubScopedActivity,
   unownedLastRun: HubLastRun | null, nowMs: number,
   prefs: Record<string, MissionCard["prefs"]>, locations: ReadonlyMap<string, string>, ownershipUnknown = false,
 ): MissionGroup {
-  const cards = seats.map((seat) => buildSeatCard(project, hp, seat, nowMs, prefs[seatKey(project.dir, seat)], locations));
+  const cards = seats.map((seat) => buildSeatCard(project, input, seat, nowMs, prefs[seatKey(project.dir, seat)], locations));
   if (unlinked.activeRuns.length >= 1) cards.push(buildUnlinkedCard(project, unlinked, locations, ownershipUnknown));
   const lastRun = toMissionLastRun(unownedLastRun, locations);
   return {

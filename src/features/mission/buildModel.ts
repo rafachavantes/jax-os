@@ -3,11 +3,12 @@ import type { PrResult, ProjectScan, WorktreeResult } from "@/types/mission";
 import type { HubEnvelopeData, HubProject } from "@/types/workflow";
 import { hasQuestionText, isMergeAskEligible } from "./actions";
 import { boardCards, hiddenBoardCards, seatKey } from "./identity";
-import { STATE_RANK, groupTmuxPanes, headlineFor, paneQuestion, toMissionCodexSession } from "./paneState";
+import { STATE_RANK, projectMissionCard, toMissionCodexSession, toMissionPane } from "./paneState";
+import type { MissionProjectInput } from "./paneState";
 import { buildGroup, buildSeatCard, isGrouped, sortEpochMs, timelineCapsuleStatus, timelineRunFinishedFields, toMissionActiveRun, toMissionActiveRunSummary, toMissionLastRun } from "./seats";
 import { withMissionOverlays } from "./overlays";
 import { liveSessions } from "./types";
-import type { InboxRow, Mission, MissionCard, MissionModel, MissionPendingQuestion, MissionReadiness, MissionSession, MissionState, MissionTimelineEntry, SourceName } from "./types";
+import type { InboxRow, Mission, MissionCard, MissionModel, MissionReadiness, MissionState, MissionTimelineEntry, SourceName } from "./types";
 
 const FRESHNESS_WARNING_THRESHOLD = 20;
 const EMPTY_SCAN: ProjectScan = { projects: [], skipped: 0, reposRoot: "" }; // spec §7.3's own pinned empty value
@@ -44,22 +45,13 @@ function buildBaseModel(
     const hp = hubMap[project.dir];
     const panes = hp?.panes ?? [];
     const codexSessions = hp?.codexSessions ?? [];
+    const paneInputs = panes.map((source) => ({ source, row: toMissionPane(source, nowMs) }));
+    const codexRows = codexSessions.map((s) => toMissionCodexSession(s, nowMs));
+    const input: MissionProjectInput = { panes: paneInputs, codexSessions: codexRows };
+    const projection = projectMissionCard(project.gate, paneInputs.map(({ row }) => row), codexRows);
 
-    const headline: MissionState = hubReady ? headlineFor(project.gate, panes, codexSessions, nowMs) : "unknown";
-
-    const pendingQuestions: MissionPendingQuestion[] = [];
-    for (const p of panes) {
-      // actionable inbox/question rows come only from a LIVE pane — a dead
-      // pane's stale capsule/question stays on its session display row below, never on the inbox.
-      if (p.live) {
-        const pendingQuestion = paneQuestion(p);
-        if (pendingQuestion) pendingQuestions.push(pendingQuestion);
-      }
-    }
-    const sessions: MissionSession[] = [
-      ...groupTmuxPanes(panes, nowMs),
-      ...codexSessions.map((s) => toMissionCodexSession(s, nowMs)),
-    ];
+    const headline: MissionState = hubReady ? projection.headline : "unknown";
+    const { sessions, pendingQuestions } = projection;
 
     // freshnessCount/newestEventTs are already computed server-side (Task 4), already exclude
     // emitter='jaxos', and are NOT capped the way `timeline` is — reading them directly here
@@ -126,7 +118,7 @@ function buildBaseModel(
     // exactly one, so 1→2→1 keeps the expansion state.
     const split = hubReady ? hp?.split : undefined;
     if (split && isGrouped(split)) {
-      card.group = buildGroup(card, hp!, split.seats, split.unlinked, split.unownedLastRun, nowMs, hub?.ok ? hub.data.prefs ?? {} : {}, locations, split.unlinkedOwnershipUnknown === true);
+      card.group = buildGroup(card, input, split.seats, split.unlinked, split.unownedLastRun, nowMs, hub?.ok ? hub.data.prefs ?? {} : {}, locations, split.unlinkedOwnershipUnknown === true);
     } else if (split && split.seats.length === 1) {
       // One open seat: the SAME session projection grouped cards use, never status.md's
       // historical builder/branch. Project facts stay accessible through `projectContext`.
@@ -136,7 +128,7 @@ function buildBaseModel(
       // demoted by the seat-default prefs. The session record and mutation targets stay intact
       // (the header is hide-only; projectContext.prefs keeps the project target).
       const seatPrefs = (hub?.ok ? hub.data.prefs?.[card.key] : undefined) ?? { pinned: false, hiddenAt: null };
-      const seat = buildSeatCard(card, hp!, split.seats[0], nowMs, { ...seatPrefs, pinned: prefs.pinned }, locations);
+      const seat = buildSeatCard(card, input, split.seats[0], nowMs, { ...seatPrefs, pinned: prefs.pinned }, locations);
       seat.projectContext = {
         prefs, lastRun: toMissionLastRun(split.unownedLastRun, locations),
         retainedWorktrees: null,
