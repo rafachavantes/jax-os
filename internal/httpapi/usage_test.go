@@ -110,7 +110,7 @@ func TestTokensUsageDBFailureIsSafeEnvelope(t *testing.T) {
 	}
 }
 
-func collectorForEnv(t *testing.T, env *testEnv) (*usage.Collector, usage.NativeRoots) {
+func setupUsageCollector(t *testing.T, env *testEnv) usage.NativeRoots {
 	t.Helper()
 	root := t.TempDir()
 	roots := usage.NativeRoots{
@@ -140,12 +140,6 @@ func collectorForEnv(t *testing.T, env *testEnv) (*usage.Collector, usage.Native
 		Now:       func() time.Time { return env.now },
 		ReposRoot: filepath.Join(root, "repos"),
 	})
-	return collector, roots
-}
-
-func TestTokensUsageCollectNoCSRFGuardAndRoundTrip(t *testing.T) {
-	env := usageTestEnv(t)
-	collector, roots := collectorForEnv(t, env)
 	env.srv = New(Options{
 		DB:             env.handle,
 		JaxosHome:      env.jaxosHome,
@@ -156,6 +150,12 @@ func TestTokensUsageCollectNoCSRFGuardAndRoundTrip(t *testing.T) {
 		Hostname:       func() (string, error) { return "testhost", nil },
 		UsageCollector: collector,
 	})
+	return roots
+}
+
+func TestTokensUsageCollectNoCSRFGuardAndRoundTrip(t *testing.T) {
+	env := usageTestEnv(t)
+	roots := setupUsageCollector(t, env)
 
 	line := `{"type":"assistant","sessionId":"sess-1","timestamp":"2026-11-17T10:00:00Z",` +
 		`"message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
@@ -212,17 +212,7 @@ func TestTokensUsageCollectSafeEnvelopeWithoutDB(t *testing.T) {
 
 func TestTokensUsageCollectMultiPassHistoricalFilesRolledUpImmediately(t *testing.T) {
 	env := usageTestEnv(t)
-	collector, roots := collectorForEnv(t, env)
-	env.srv = New(Options{
-		DB:             env.handle,
-		JaxosHome:      env.jaxosHome,
-		UserHome:       env.userHome,
-		LookupEnv:      func(string) (string, bool) { return "", false },
-		Now:            func() time.Time { return env.now },
-		Cores:          func() int { return 4 },
-		Hostname:       func() (string, error) { return "testhost", nil },
-		UsageCollector: collector,
-	})
+	roots := setupUsageCollector(t, env)
 
 	writeHistoricalBatch := func(start, count int) {
 		t.Helper()
@@ -279,17 +269,7 @@ func TestTokensUsageCollectMultiPassHistoricalFilesRolledUpImmediately(t *testin
 
 func TestTokensUsageCollectClosedDBReturnsSafeError(t *testing.T) {
 	env := usageTestEnv(t)
-	collector, _ := collectorForEnv(t, env)
-	env.srv = New(Options{
-		DB:             env.handle,
-		JaxosHome:      env.jaxosHome,
-		UserHome:       env.userHome,
-		LookupEnv:      func(string) (string, bool) { return "", false },
-		Now:            func() time.Time { return env.now },
-		Cores:          func() int { return 4 },
-		Hostname:       func() (string, error) { return "testhost", nil },
-		UsageCollector: collector,
-	})
+	setupUsageCollector(t, env)
 	if err := env.handle.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -302,17 +282,7 @@ func TestTokensUsageCollectClosedDBReturnsSafeError(t *testing.T) {
 
 func TestTokensUsageCollectRollupFailurePropagatesSafeError(t *testing.T) {
 	env := usageTestEnv(t)
-	collector, roots := collectorForEnv(t, env)
-	env.srv = New(Options{
-		DB:             env.handle,
-		JaxosHome:      env.jaxosHome,
-		UserHome:       env.userHome,
-		LookupEnv:      func(string) (string, bool) { return "", false },
-		Now:            func() time.Time { return env.now },
-		Cores:          func() int { return 4 },
-		Hostname:       func() (string, error) { return "testhost", nil },
-		UsageCollector: collector,
-	})
+	roots := setupUsageCollector(t, env)
 	line := `{"type":"assistant","sessionId":"sess-1","timestamp":"2026-11-17T10:00:00Z",` +
 		`"message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
 	if err := os.MkdirAll(filepath.Join(roots.Claude, "proj"), 0o700); err != nil {
