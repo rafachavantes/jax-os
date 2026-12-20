@@ -11,12 +11,7 @@ vi.mock("react-router", () => ({
     createElement("a", { href: to, ...rest }, children),
 }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
-vi.mock("@tanstack/react-query", () => ({
-  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
-
-  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
-  useQuery: () => ({ data: { ok: true, data: { integrations: { github: true } } } }),
-}));
+vi.mock("@tanstack/react-query", () => import("./missionQueryMock"));
 vi.mock("@/lib/mission", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/mission")>();
   return { ...actual, postWorkflowAction: vi.fn() };
@@ -111,19 +106,16 @@ describe("session lifecycle keeps expansion and drafts (spec §11, §15)", () =>
     const targets = (["two", "one", "zero", "two"] as const).map((step) => {
       const m = modelAt(step);
       const holder = cardsShown(m).find((c) => (c.activeRuns ?? []).some((r) => r.runId === "rB") || c.activeRun?.runId === "rB");
-      return { step, key: holder ? cardKey(holder) : null, runId: holder ? cancelAction(holder)?.body.run_id ?? null : null };
+      const key = holder ? cardKey(holder) : null;
+      const working = boardEntries(m.model.cards, "working").flatMap((e) => (e.kind === "group" ? e.cards : [e.card])).map(cardKey);
+      return { key, runId: holder ? cancelAction(holder)?.body.run_id ?? null : null, working };
     });
     expect(targets.map((t) => t.runId)).toEqual(["rB", "rB", "rB", "rB"]);
     expect(targets[0].key).toBe(`Alpha#session:${B}`);
     expect(targets[1].key).toBe("Alpha#unlinked");
     expect(targets[2].key).toBe("Alpha#unlinked");
     expect(targets[3].key).toBe(`Alpha#session:${B}`);
-
-    for (const step of ["two", "one", "zero", "two"] as const) {
-      const m = modelAt(step);
-      const working = boardEntries(m.model.cards, "working").flatMap((e) => (e.kind === "group" ? e.cards : [e.card])).map(cardKey);
-      expect(working).toContain(targets.find((t) => t.step === step)!.key);
-    }
+    for (const t of targets) expect(t.working).toContain(t.key);
   });
 
   it("a different question event on the reopened session does not inherit the draft, and B never shows it", () => {
