@@ -355,24 +355,13 @@ func TestDispatchBuildLegacyFlagsRefused(t *testing.T) {
 	}
 }
 
-func setupResumeFixture(t *testing.T) (*dispatchHarness, string, string, string, string) {
+func seedResumeCheckpoint(t *testing.T, h *dispatchHarness, base, worktree, planPath, whitelistEntry string) string {
 	t.Helper()
-	h := newDispatchHarness(t)
-	base := gitTest(t, h.repo, "rev-parse", "HEAD")
-	planPath := h.writeFile("plan.md", "# Plan\n", 0o600)
-	worktree := filepath.Join(h.root, "control-feat-p1")
-	gitTest(t, h.repo, "worktree", "add", "-q", "-b", "feat/p1", worktree, base)
-	if err := os.WriteFile(filepath.Join(worktree, "work.txt"), []byte("one\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	gitTest(t, worktree, "add", "work.txt")
-	gitTest(t, worktree, "commit", "-q", "-m", "work")
-
 	priorID := "aaaaaaaaaaaa"
 	prior := map[string]any{
 		"kind": "build", "role": "builder", "project": "control", "phase": "p1",
 		"repo": h.repo, "worktree": worktree, "branch": "feat/p1", "target": "feat/p1",
-		"base_sha": base, "plan_path": planPath, "whitelist": []any{"internal/"},
+		"base_sha": base, "plan_path": planPath, "whitelist": []any{whitelistEntry},
 		"verify": "true", "requested_profile": "default", "root_build_run_id": priorID,
 		"runtime": "opencode-builder", "run_id": priorID,
 	}
@@ -396,16 +385,31 @@ func setupResumeFixture(t *testing.T) (*dispatchHarness, string, string, string,
 	if err := writeCheckpoint(checkpointPath(h.repo, priorID), checkpoint); err != nil {
 		t.Fatal(err)
 	}
-	startedPayload := map[string]any{
+	h.insertEvent(priorID, "control", "builder", "run-started", map[string]any{
 		"phase": "p1", "runtime": "opencode-builder", "kind": "build", "target": "feat/p1",
 		"repo": h.repo, "requested_profile": "default", "root_build_run_id": priorID,
 		"session": "jax-control-build-" + priorID, "verify": "true",
-	}
-	h.insertEvent(priorID, "control", "builder", "run-started", startedPayload)
+	})
 	h.insertEvent(priorID, "control", "builder", "run-finished", map[string]any{
 		"phase": "p1", "exit_code": 1, "contract_status": "ok", "result": "failure",
 		"head_sha": state.Head,
 	})
+	return priorID
+}
+
+func setupResumeFixture(t *testing.T) (*dispatchHarness, string, string, string, string) {
+	t.Helper()
+	h := newDispatchHarness(t)
+	base := gitTest(t, h.repo, "rev-parse", "HEAD")
+	planPath := h.writeFile("plan.md", "# Plan\n", 0o600)
+	worktree := filepath.Join(h.root, "control-feat-p1")
+	gitTest(t, h.repo, "worktree", "add", "-q", "-b", "feat/p1", worktree, base)
+	if err := os.WriteFile(filepath.Join(worktree, "work.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, worktree, "add", "work.txt")
+	gitTest(t, worktree, "commit", "-q", "-m", "work")
+	priorID := seedResumeCheckpoint(t, h, base, worktree, planPath, "internal/")
 	return h, priorID, worktree, planPath, base
 }
 
@@ -473,43 +477,7 @@ func TestDispatchResumeAndWorkerAllowCheckpointedTrackedEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	priorID := "aaaaaaaaaaaa"
-	prior := map[string]any{
-		"kind": "build", "role": "builder", "project": "control", "phase": "p1",
-		"repo": h.repo, "worktree": worktree, "branch": "feat/p1", "target": "feat/p1",
-		"base_sha": base, "plan_path": planPath, "whitelist": []any{"work.txt"},
-		"verify": "true", "requested_profile": "default", "root_build_run_id": priorID,
-		"runtime": "opencode-builder", "run_id": priorID,
-	}
-	runDir := filepath.Join(h.repo, ".local", "runs", priorID)
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(prior)
-	if err := os.WriteFile(filepath.Join(runDir, "manifest.json"), raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	state, err := CaptureWorkState(h.e, worktree, planPath)
-	if err != nil {
-		t.Fatalf("capture: %v", err)
-	}
-	checkpoint := ResumeCheckpoint{
-		Version: 1, RunID: priorID, RootBuildRunID: priorID, Repo: h.repo,
-		Worktree: worktree, Branch: "feat/p1", Base: base, Outcome: "failure",
-		PlanRevision: state.PlanSHA256, WorkState: state,
-	}
-	if err := writeCheckpoint(checkpointPath(h.repo, priorID), checkpoint); err != nil {
-		t.Fatal(err)
-	}
-	h.insertEvent(priorID, "control", "builder", "run-started", map[string]any{
-		"phase": "p1", "runtime": "opencode-builder", "kind": "build", "target": "feat/p1",
-		"repo": h.repo, "requested_profile": "default", "root_build_run_id": priorID,
-		"session": "jax-control-build-" + priorID, "verify": "true",
-	})
-	h.insertEvent(priorID, "control", "builder", "run-finished", map[string]any{
-		"phase": "p1", "exit_code": 1, "contract_status": "ok", "result": "failure",
-		"head_sha": state.Head,
-	})
+	priorID := seedResumeCheckpoint(t, h, base, worktree, planPath, "work.txt")
 
 	h.e.Post = func(url string, payload any) (int, map[string]any, error) {
 		if event, ok := payload.(map[string]any); ok {
