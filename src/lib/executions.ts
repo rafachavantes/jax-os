@@ -216,12 +216,6 @@ function contractOf(payload: Record<string, unknown> | null): ContractStatus {
   return "invalid";
 }
 
-// Terminal lifecycle: the latest admissible finish applies only when it is newer than the
-// latest admissible start; a later start reopens the same destination/run.
-export function terminalOf(facts: Pick<ExecutionFacts, "start" | "finish">): boolean {
-  return facts.finish !== null && (facts.start === null || facts.finish.id > facts.start.id);
-}
-
 // Duration uses only the latest start preceding the selected finish with finite, ordered
 // timestamps. Never zero, never negative, never borrowed from another attempt.
 export function executionDurationMs(startTs: string | null, finishTs: string | null): number | null {
@@ -377,10 +371,4 @@ export function decodeExecutionCursor(raw: string): ExecutionCursor | null {
     cutoff: c.cutoff as string | null,
     identity: c.identity,
   };
-}
-
-export function executionPeriodCutoff(period: ExecutionPeriod, nowMs: number): string | null {
-  if (period === "all") return null;
-  const days = period === "7d" ? 7 : 30;
-  return new Date(nowMs - days * 86_400_000).toISOString();
 }

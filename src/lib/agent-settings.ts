@@ -258,15 +258,6 @@ export function isValidCredentialEnvName(env: string): boolean {
   return NATIVE_ENV.has(env) || JAX_ENV_RE.test(env);
 }
 
-export function validCredentialBinding(value: unknown): value is CredentialRef {
-  try {
-    credential(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function credential(value: unknown): void {
   if (!isObj(value) || !("kind" in value)) malformed();
   if (value.kind === "native") {
