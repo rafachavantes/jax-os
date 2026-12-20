@@ -4,7 +4,7 @@ import {
   parseExpectedTarget,
   parseSessionAccessOrigin,
   parseSessionAccessSelector,
-  sessionAccessHref,
+  sessionSelectorParams,
   type ExpectedSessionTarget,
   type ResolvedSessionAccess,
   type SessionAccessCode,
@@ -34,17 +34,7 @@ export function targetQueryString(
   selector: SessionAccessSelector,
   expected: ExpectedSessionTarget | null,
 ): string {
-  const params = new URLSearchParams();
-  if (selector.kind === "card") {
-    params.set("kind", "card");
-    params.set("project", selector.project);
-    params.set("harnessSession", selector.harnessSession ?? "");
-    params.set("pane", selector.pane);
-    params.set("incarnation", selector.incarnation);
-  } else {
-    params.set("kind", "tmux");
-    params.set("session", selector.session);
-  }
+  const params = sessionSelectorParams(selector);
   if (expected) {
     params.set("expectedTarget", expected.target);
     params.set("expectedIncarnation", expected.incarnation);
@@ -163,9 +153,7 @@ export function backHref(origin: "home" | "mosaic" | null): string {
 // A new/larger window never trusts a free-form return URL; it revalidates and starts RO, and
 // Back there falls back to Home because the origin enum is deliberately absent.
 export function largerWindowHref(selector: SessionAccessSelector): string {
-  const params = new URLSearchParams(sessionAccessHref(selector, "home").split("?")[1]);
-  params.delete("from");
-  return `/tmux?${params.toString()}`;
+  return `/tmux?${sessionSelectorParams(selector).toString()}`;
 }
 
 // The first render already reflects the live search string, so a same-route query navigation is

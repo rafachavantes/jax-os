@@ -5,6 +5,7 @@ import {
   parseSessionAccessOrigin,
   parseSessionAccessSelector,
   sessionAccessHref,
+  sessionSelectorParams,
   type SessionAccessSelector,
 } from "./sessionAccess";
 
@@ -55,6 +56,18 @@ describe("parseSessionAccessSelector", () => {
       expect(href.startsWith("/tmux?")).toBe(true);
       expect(parseSessionAccessSelector(queryOf(href))).toEqual(selector);
     }
+  });
+});
+
+describe("sessionSelectorParams", () => {
+  it("returns independent selector parameters on every call", () => {
+    const first = sessionSelectorParams(card);
+    first.set("from", "home");
+    first.delete("pane");
+    const next = sessionSelectorParams(card);
+    expect(next).not.toBe(first);
+    expect(next.has("from")).toBe(false);
+    expect(next.get("pane")).toBe("%7");
   });
 });
 

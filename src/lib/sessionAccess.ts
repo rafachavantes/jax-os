@@ -168,7 +168,7 @@ export function parseSessionAccessQuery(value: unknown): SessionAccessQuery {
   return expected.kind === "valid" ? { kind: "valid", selector, expected: expected.expected } : { kind: "valid", selector };
 }
 
-export function sessionAccessHref(selector: SessionAccessSelector, from: "home" | "mosaic"): string {
+export function sessionSelectorParams(selector: SessionAccessSelector): URLSearchParams {
   const params = new URLSearchParams();
   if (selector.kind === "card") {
     params.set("kind", "card");
@@ -180,6 +180,11 @@ export function sessionAccessHref(selector: SessionAccessSelector, from: "home" 
     params.set("kind", "tmux");
     params.set("session", selector.session);
   }
+  return params;
+}
+
+export function sessionAccessHref(selector: SessionAccessSelector, from: "home" | "mosaic"): string {
+  const params = sessionSelectorParams(selector);
   params.set("from", from);
   return `/tmux?${params.toString()}`;
 }
