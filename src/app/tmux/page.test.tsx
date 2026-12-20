@@ -263,6 +263,24 @@ describe("focused deep links", () => {
     expect(selectorIdentity(parsedCodex.kind === "focus" ? parsedCodex.selector : cardSelector))
       .toBe("card|jax-os|01a1ea73-662c-7c31-9f94-cf1567bd851e|%183|3421408:1793045754");
   });
+
+  it("keeps selector bytes separate from navigation and target binding", () => {
+    const named = { kind: "tmux", session: "a +&%é", project: "ignored" } as const;
+    const cases: [SessionAccessSelector, string][] = [
+      [cardSelector, "kind=card&project=jax-os&harnessSession=sess-a&pane=%257&incarnation=1234%3A1700000000"],
+      [{ kind: "card", project: "jax-os", harnessSession: null, pane: "%7", incarnation: "1234:1700000000" },
+        "kind=card&project=jax-os&harnessSession=&pane=%257&incarnation=1234%3A1700000000"],
+      [named, "kind=tmux&session=a+%2B%26%25%C3%A9"],
+    ];
+    const binding = { target: "$2:@3.%7", incarnation: "42:99" };
+    for (const [selector, fields] of cases) {
+      expect(sessionAccessHref(selector, "home")).toBe("/tmux?" + fields + "&from=home");
+      expect(sessionAccessHref(selector, "mosaic")).toBe("/tmux?" + fields + "&from=mosaic");
+      expect(targetQueryString(selector, binding)).toBe(fields + "&expectedTarget=%242%3A%403.%257&expectedIncarnation=42%3A99");
+      expect(targetQueryString(selector, null)).toBe(fields);
+      expect(largerWindowHref(selector)).toBe("/tmux?" + fields);
+    }
+  });
 });
 
 const expected: ExpectedSessionTarget = { target: "$2:@3.%7", incarnation: "1234:1700000000" };
