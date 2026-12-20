@@ -85,6 +85,22 @@ func isolateCliEnv(t *testing.T, root string) {
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
 }
 
+func holdAgyCallbackLock(t *testing.T, home string) func() {
+	t.Helper()
+	lockFD, err := unix.Open(filepath.Join(home, workflow.AgyLockName), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = unix.Close(lockFD)
+		t.Fatal(err)
+	}
+	return func() {
+		_ = unix.Flock(lockFD, unix.LOCK_UN)
+		_ = unix.Close(lockFD)
+	}
+}
+
 func startServe(t *testing.T, home, userHome string) (net.Addr, context.CancelFunc, <-chan error) {
 	t.Helper()
 	return startServeWithArgs(t, home, userHome)
@@ -508,18 +524,7 @@ func TestServeLiveListenerConflictAndStartupLockContention(t *testing.T) {
 		}
 		defer func() { _ = liveSock.Close(context.Background()) }()
 
-		lockFD, err := unix.Open(filepath.Join(home, workflow.AgyLockName), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-			_ = unix.Close(lockFD)
-			t.Fatal(err)
-		}
-		defer func() {
-			_ = unix.Flock(lockFD, unix.LOCK_UN)
-			_ = unix.Close(lockFD)
-		}()
+		defer holdAgyCallbackLock(t, home)()
 
 		addr, cancel, errCh := startServe(t, home, userHome)
 		defer stopServe(t, cancel, errCh)
@@ -581,18 +586,7 @@ func TestServeLiveListenerConflictAndStartupLockContention(t *testing.T) {
 		}
 
 		// Hold agy-callback.lock externally with NO live Unix socket listener present.
-		lockFD, err := unix.Open(filepath.Join(home, workflow.AgyLockName), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-			_ = unix.Close(lockFD)
-			t.Fatal(err)
-		}
-		defer func() {
-			_ = unix.Flock(lockFD, unix.LOCK_UN)
-			_ = unix.Close(lockFD)
-		}()
+		defer holdAgyCallbackLock(t, home)()
 
 		bootStart := time.Now()
 		addr, cancel, errCh := startServeWithArgs(t, home, userHome, "--workers", "--workers-immediate")
@@ -690,18 +684,7 @@ func TestServeConcurrentShutdownDrainsDashboardHTTPRequestUnderContention(t *tes
 	}
 
 	// Hold agy-callback.lock externally so agySock.Close contends for the full shutdownTimeout.
-	lockFD, err := unix.Open(filepath.Join(home, workflow.AgyLockName), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = unix.Close(lockFD)
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = unix.Flock(lockFD, unix.LOCK_UN)
-		_ = unix.Close(lockFD)
-	}()
+	defer holdAgyCallbackLock(t, home)()
 
 	// Wait briefly for stalled worker to enter Run.
 	deadline := time.Now().Add(2 * time.Second)
