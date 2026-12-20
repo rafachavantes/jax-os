@@ -143,67 +143,72 @@ func TestSingleFlightCacheLeaderCancellation(t *testing.T) {
 	}
 }
 
+func testCacheReplacementFencesFlight(t *testing.T, replace func(*SingleFlightCache[string, string])) {
+	t.Helper()
+	c := NewSingleFlightCache[string, string](time.Minute, 0)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var computes atomic.Int32
+	compute := func(context.Context) (string, error) {
+		if computes.Add(1) == 1 {
+			close(started)
+			<-release
+			return "stale", nil
+		}
+		return "fresh", nil
+	}
+	flight1 := make(chan callResult[string], 1)
+	go func() {
+		v, err := c.GetOrCompute(context.Background(), "k", compute)
+		flight1 <- callResult[string]{v, err}
+	}()
+	<-started
+
+	waiterAttached := make(chan struct{})
+	c.onWaiterJoined = func() { close(waiterAttached) }
+	preReplacement := make(chan callResult[string], 1)
+	go func() {
+		v, err := c.GetOrCompute(context.Background(), "k", compute)
+		preReplacement <- callResult[string]{v, err}
+	}()
+	<-waiterAttached
+	c.mu.Lock()
+	c.onWaiterJoined = nil
+	c.mu.Unlock()
+
+	replace(c)
+	flight2 := make(chan callResult[string], 1)
+	go func() {
+		v, err := c.GetOrCompute(context.Background(), "k", compute)
+		flight2 <- callResult[string]{v, err}
+	}()
+	fr2 := waitResult(t, flight2)
+	if fr2.err != nil || fr2.val != "fresh" {
+		t.Fatalf("%s: flight2 got (%v,%v)", t.Name(), fr2.val, fr2.err)
+	}
+
+	close(release)
+	fr1 := waitResult(t, flight1)
+	if fr1.err != nil || fr1.val != "stale" {
+		t.Fatalf("%s: flight1 got (%v,%v)", t.Name(), fr1.val, fr1.err)
+	}
+	pr := waitResult(t, preReplacement)
+	if pr.err != nil || pr.val != "stale" {
+		t.Fatalf("%s: pre-replacement waiter got (%v,%v)", t.Name(), pr.val, pr.err)
+	}
+
+	v, err := c.GetOrCompute(context.Background(), "k", compute)
+	if err != nil || v != "fresh" {
+		t.Fatalf("%s: subsequent read got (%v,%v)", t.Name(), v, err)
+	}
+	if got := computes.Load(); got != 2 {
+		t.Fatalf("%s: stale flight repopulated or recomputed: count=%d", t.Name(), got)
+	}
+}
+
 func TestSingleFlightCacheInvalidateFencesFlight(t *testing.T) {
 	t.Run("fresh flight runs before stale completes", func(t *testing.T) {
-		c := NewSingleFlightCache[string, string](time.Minute, 0)
-		release := make(chan struct{})
-		started := make(chan struct{})
-		var computes atomic.Int32
-		compute := func(context.Context) (string, error) {
-			if computes.Add(1) == 1 {
-				close(started)
-				<-release
-				return "stale", nil
-			}
-			return "fresh", nil
-		}
-		flight1 := make(chan callResult[string], 1)
-		go func() {
-			v, err := c.GetOrCompute(context.Background(), "k", compute)
-			flight1 <- callResult[string]{v, err}
-		}()
-		<-started
-
-		waiterAttached := make(chan struct{})
-		c.onWaiterJoined = func() { close(waiterAttached) }
-		preInvalidation := make(chan callResult[string], 1)
-		go func() {
-			v, err := c.GetOrCompute(context.Background(), "k", compute)
-			preInvalidation <- callResult[string]{v, err}
-		}()
-		<-waiterAttached
-		c.mu.Lock()
-		c.onWaiterJoined = nil
-		c.mu.Unlock()
-
-		c.Invalidate("k")
-		flight2 := make(chan callResult[string], 1)
-		go func() {
-			v, err := c.GetOrCompute(context.Background(), "k", compute)
-			flight2 <- callResult[string]{v, err}
-		}()
-		fr2 := waitResult(t, flight2)
-		if fr2.err != nil || fr2.val != "fresh" {
-			t.Fatalf("flight2 got (%v,%v)", fr2.val, fr2.err)
-		}
-
-		close(release)
-		fr1 := waitResult(t, flight1)
-		if fr1.err != nil || fr1.val != "stale" {
-			t.Fatalf("flight1 got (%v,%v)", fr1.val, fr1.err)
-		}
-		pr := waitResult(t, preInvalidation)
-		if pr.err != nil || pr.val != "stale" {
-			t.Fatalf("pre-invalidation waiter got (%v,%v)", pr.val, pr.err)
-		}
-
-		v, err := c.GetOrCompute(context.Background(), "k", compute)
-		if err != nil || v != "fresh" {
-			t.Fatalf("subsequent read got (%v,%v)", v, err)
-		}
-		if got := computes.Load(); got != 2 {
-			t.Fatalf("stale flight repopulated or recomputed: count=%d", got)
-		}
+		testCacheReplacementFencesFlight(t, func(c *SingleFlightCache[string, string]) { c.Invalidate("k") })
 	})
 
 	t.Run("no fresh flight means cache stays empty", func(t *testing.T) {
@@ -249,63 +254,7 @@ func TestSingleFlightCacheInvalidateFencesFlight(t *testing.T) {
 
 func TestSingleFlightCacheClearFencesFlight(t *testing.T) {
 	t.Run("fresh flight runs before stale completes", func(t *testing.T) {
-		c := NewSingleFlightCache[string, string](time.Minute, 0)
-		release := make(chan struct{})
-		started := make(chan struct{})
-		var computes atomic.Int32
-		compute := func(context.Context) (string, error) {
-			if computes.Add(1) == 1 {
-				close(started)
-				<-release
-				return "stale", nil
-			}
-			return "fresh", nil
-		}
-		flight1 := make(chan callResult[string], 1)
-		go func() {
-			v, err := c.GetOrCompute(context.Background(), "k", compute)
-			flight1 <- callResult[string]{v, err}
-		}()
-		<-started
-		waiterAttached := make(chan struct{})
-		c.onWaiterJoined = func() { close(waiterAttached) }
-		preClear := make(chan callResult[string], 1)
-		go func() {
-			v, err := c.GetOrCompute(context.Background(), "k", compute)
-			preClear <- callResult[string]{v, err}
-		}()
-		<-waiterAttached
-		c.mu.Lock()
-		c.onWaiterJoined = nil
-		c.mu.Unlock()
-		c.Clear()
-
-		fresh := make(chan callResult[string], 1)
-		go func() {
-			v, err := c.GetOrCompute(context.Background(), "k", compute)
-			fresh <- callResult[string]{v, err}
-		}()
-		fr := waitResult(t, fresh)
-		if fr.err != nil || fr.val != "fresh" {
-			t.Fatalf("fresh got (%v,%v)", fr.val, fr.err)
-		}
-
-		close(release)
-		fr1 := waitResult(t, flight1)
-		if fr1.err != nil || fr1.val != "stale" {
-			t.Fatalf("flight1 got (%v,%v)", fr1.val, fr1.err)
-		}
-		pr := waitResult(t, preClear)
-		if pr.err != nil || pr.val != "stale" {
-			t.Fatalf("pre-clear waiter got (%v,%v)", pr.val, pr.err)
-		}
-		v, err := c.GetOrCompute(context.Background(), "k", compute)
-		if err != nil || v != "fresh" {
-			t.Fatalf("subsequent read got (%v,%v)", v, err)
-		}
-		if got := computes.Load(); got != 2 {
-			t.Fatalf("compute count = %d, want 2", got)
-		}
+		testCacheReplacementFencesFlight(t, func(c *SingleFlightCache[string, string]) { c.Clear() })
 	})
 
 	t.Run("no fresh flight means cache stays empty", func(t *testing.T) {
