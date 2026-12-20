@@ -79,46 +79,34 @@ func TestPublication(t *testing.T) {
 		}
 	})
 
-	t.Run("stale jsonc", func(t *testing.T) {
-		paths := testPaths(t)
-		seedRaw, _ := seedPublicationSettings(t, paths, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-		pair, err := CurrentRevisionPair(paths)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pair.Sources["opencode.jsonc"] = strings.Repeat("0", 64)
-		operationID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-		result, err := PublishOpenCodeCandidate(paths, "opencode.json", "{}\n", operationID, pair.Sources, pair.Settings)
-		if err == nil || result != nil {
-			t.Fatalf("expected stale refusal, result=%#v err=%v", result, err)
-		}
-		if code, _ := configedit.CodeOf(err); code != "agent-settings-source-changed" {
-			t.Fatalf("unexpected code: %v", err)
-		}
-		requireNoPublicationWrites(t, paths, seedRaw)
-	})
-
-	t.Run("stale settings", func(t *testing.T) {
-		paths := testPaths(t)
-		seedRaw, _ := seedPublicationSettings(t, paths, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-		pair, err := CurrentRevisionPair(paths)
-		if err != nil {
-			t.Fatal(err)
-		}
-		expectedSettings := strings.Repeat("0", 32)
-		if expectedSettings == pair.Settings {
-			t.Fatal("stale settings must differ from current")
-		}
-		operationID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-		result, err := PublishOpenCodeCandidate(paths, "opencode.json", "{}\n", operationID, pair.Sources, expectedSettings)
-		if err == nil || result != nil {
-			t.Fatalf("expected stale refusal, result=%#v err=%v", result, err)
-		}
-		if code, _ := configedit.CodeOf(err); code != "agent-settings-source-changed" {
-			t.Fatalf("unexpected code: %v", err)
-		}
-		requireNoPublicationWrites(t, paths, seedRaw)
-	})
+	for _, changed := range []string{"jsonc", "settings"} {
+		t.Run("stale "+changed, func(t *testing.T) {
+			paths := testPaths(t)
+			seedRaw, _ := seedPublicationSettings(t, paths, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+			pair, err := CurrentRevisionPair(paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedSettings := pair.Settings
+			if changed == "jsonc" {
+				pair.Sources["opencode.jsonc"] = strings.Repeat("0", 64)
+			} else {
+				expectedSettings = strings.Repeat("0", 32)
+				if expectedSettings == pair.Settings {
+					t.Fatal("stale settings must differ from current")
+				}
+			}
+			operationID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+			result, err := PublishOpenCodeCandidate(paths, "opencode.json", "{}\n", operationID, pair.Sources, expectedSettings)
+			if err == nil || result != nil {
+				t.Fatalf("expected stale refusal, result=%#v err=%v", result, err)
+			}
+			if code, _ := configedit.CodeOf(err); code != "agent-settings-source-changed" {
+				t.Fatalf("unexpected code: %v", err)
+			}
+			requireNoPublicationWrites(t, paths, seedRaw)
+		})
+	}
 
 	for _, changed := range []string{"jsonc", "settings"} {
 		t.Run("final check "+changed, func(t *testing.T) {
