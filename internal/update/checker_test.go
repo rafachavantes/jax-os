@@ -430,7 +430,8 @@ func TestCheckerForceCheckCooldown(t *testing.T) {
 	}
 }
 
-func TestCheckerMaskToggleDuringCooldown(t *testing.T) {
+func newCooldownCheckerFixture(t *testing.T) (*checkerFixture, *Checker, context.Context) {
+	t.Helper()
 	f := newCheckerFixture(t, core.AgentIntegrations{}, "v0.1.0")
 	f.tools = map[string]string{"claude": "/bin/claude"}
 	f.versions = map[string]string{"/bin/claude": "2.1.339"}
@@ -441,6 +442,11 @@ func TestCheckerMaskToggleDuringCooldown(t *testing.T) {
 	if _, err := c.ForceCheck(ctx); err != nil {
 		t.Fatal(err)
 	}
+	return f, c, ctx
+}
+
+func TestCheckerMaskToggleDuringCooldown(t *testing.T) {
+	f, c, ctx := newCooldownCheckerFixture(t)
 	f.setSettings(core.AgentIntegrations{Claude: true})
 	snap, err := c.ForceCheck(ctx)
 	if err != nil {
@@ -455,16 +461,7 @@ func TestCheckerMaskToggleDuringCooldown(t *testing.T) {
 }
 
 func TestCheckerABAObservedDuringCooldown(t *testing.T) {
-	f := newCheckerFixture(t, core.AgentIntegrations{}, "v0.1.0")
-	f.tools = map[string]string{"claude": "/bin/claude"}
-	f.versions = map[string]string{"/bin/claude": "2.1.339"}
-	f.setRoute("/jaxos", jsonRoute(`{"tag_name":"v0.2.0"}`))
-	f.setRoute("/claude", jsonRoute(`{"version":"2.1.337"}`))
-	c := f.checker(nil)
-	ctx := context.Background()
-	if _, err := c.ForceCheck(ctx); err != nil {
-		t.Fatal(err)
-	}
+	f, c, ctx := newCooldownCheckerFixture(t)
 	f.setSettings(core.AgentIntegrations{Claude: true})
 	if _, err := c.GetCached(ctx); err != nil {
 		t.Fatal(err)
