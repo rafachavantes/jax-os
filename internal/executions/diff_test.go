@@ -25,23 +25,26 @@ var (
 	attrSourceProbeErr  error
 )
 
+func gitTestEnv() []string {
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, entry := range os.Environ() {
+		key := entry
+		if idx := strings.IndexByte(entry, '='); idx >= 0 {
+			key = entry[:idx]
+		}
+		if strings.HasPrefix(key, "GIT_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "LC_ALL=C", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+}
+
 func requireAttrSourceGit(t *testing.T) {
 	t.Helper()
 	attrSourceProbeOnce.Do(func() {
 		cmd := exec.Command("git", "--attr-source="+diffEmptyTreeAttrSource, "--version")
-		env := make([]string, 0, len(os.Environ())+4)
-		for _, entry := range os.Environ() {
-			key := entry
-			if idx := strings.IndexByte(entry, '='); idx >= 0 {
-				key = entry[:idx]
-			}
-			if strings.HasPrefix(key, "GIT_") {
-				continue
-			}
-			env = append(env, entry)
-		}
-		env = append(env, "LC_ALL=C", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-		cmd.Env = env
+		cmd.Env = gitTestEnv()
 		err := cmd.Run()
 		if err == nil {
 			attrSourceSupported = true
@@ -66,28 +69,12 @@ func runGitSetup(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	env := make([]string, 0, len(os.Environ())+6)
-	for _, entry := range os.Environ() {
-		key := entry
-		if idx := strings.IndexByte(entry, '='); idx >= 0 {
-			key = entry[:idx]
-		}
-		if strings.HasPrefix(key, "GIT_") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	env = append(env,
-		"LC_ALL=C",
-		"LANG=C",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
+	cmd.Env = append(gitTestEnv(),
 		"GIT_AUTHOR_NAME=Test",
 		"GIT_AUTHOR_EMAIL=test@example.com",
 		"GIT_COMMITTER_NAME=Test",
 		"GIT_COMMITTER_EMAIL=test@example.com",
 	)
-	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
@@ -100,19 +87,7 @@ func runGitSetupStdin(t *testing.T, dir string, stdin []byte, args ...string) st
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewReader(stdin)
-	env := make([]string, 0, len(os.Environ())+4)
-	for _, entry := range os.Environ() {
-		key := entry
-		if idx := strings.IndexByte(entry, '='); idx >= 0 {
-			key = entry[:idx]
-		}
-		if strings.HasPrefix(key, "GIT_") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	env = append(env, "LC_ALL=C", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	cmd.Env = env
+	cmd.Env = gitTestEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v (stdin) in %s failed: %v\n%s", args, dir, err, string(out))
