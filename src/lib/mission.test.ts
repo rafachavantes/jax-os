@@ -86,6 +86,22 @@ function mkHubProject(overrides: Partial<HubProject> = {}): HubProject {
   };
 }
 
+function codexSessionFactory(defaultThreadId: string) {
+  return (overrides: Partial<HubCodexSession> = {}): HubCodexSession => ({
+    threadId: overrides.threadId ?? defaultThreadId,
+    status: overrides.status ?? "idle",
+    activeFlags: overrides.activeFlags ?? [],
+    sourceOk: overrides.sourceOk ?? true,
+    working: overrides.working ?? false,
+    attention: overrides.attention ?? false,
+    pendingAttention: overrides.pendingAttention ?? false,
+    runInFlight: overrides.runInFlight ?? false,
+    capsule: overrides.capsule ?? null,
+    lastEventTs: overrides.lastEventTs ?? null,
+    subagentCount: overrides.subagentCount ?? 0,
+  });
+}
+
 function mkHub(byProject: Record<string, HubProject>, historicalTruncated = false, codexSource: "ok" | "failed" | "truncated" = "ok", tmuxSource: "ok" | "failed" = "ok"): Envelope<HubEnvelopeData> {
   return { ok: true, data: { byProject, historicalTruncated, codexSource, tmuxSource, prefs: {} } };
 }
@@ -1094,19 +1110,7 @@ describe("buildMission — lastRun classification (spec §12.4 rendering table)"
 });
 
 describe("buildMission — native Codex sessions", () => {
-  const mkCodex = (overrides: Partial<HubCodexSession> = {}) => ({
-    threadId: overrides.threadId ?? "0191f0aa-1234-7000-8000-000000000001",
-    status: overrides.status ?? "idle",
-    activeFlags: overrides.activeFlags ?? [],
-    sourceOk: overrides.sourceOk ?? true,
-    working: overrides.working ?? false,
-    attention: overrides.attention ?? false,
-    pendingAttention: overrides.pendingAttention ?? false,
-    runInFlight: overrides.runInFlight ?? false,
-    capsule: overrides.capsule ?? null,
-    lastEventTs: overrides.lastEventTs ?? null,
-    subagentCount: overrides.subagentCount ?? 0,
-  });
+  const mkCodex = codexSessionFactory("0191f0aa-1234-7000-8000-000000000001");
 
   it("a native Codex session renders as a discriminated row with no fabricated pane", () => {
     const scan = scanOf([mkProject({ dir: "p1" })]);
@@ -1199,19 +1203,7 @@ describe("buildMission — native Codex sessions", () => {
 });
 
 describe("buildMission — live corrections: dead panes and unavailable sessions carry no current attention", () => {
-  const mkCodex = (overrides: Partial<HubCodexSession> = {}) => ({
-    threadId: overrides.threadId ?? "0191f0aa-7777-7000-8000-000000000077",
-    status: overrides.status ?? "idle",
-    activeFlags: overrides.activeFlags ?? [],
-    sourceOk: overrides.sourceOk ?? true,
-    working: overrides.working ?? false,
-    attention: overrides.attention ?? false,
-    pendingAttention: overrides.pendingAttention ?? false,
-    runInFlight: overrides.runInFlight ?? false,
-    capsule: overrides.capsule ?? null,
-    lastEventTs: overrides.lastEventTs ?? null,
-    subagentCount: overrides.subagentCount ?? 0,
-  });
+  const mkCodex = codexSessionFactory("0191f0aa-7777-7000-8000-000000000077");
   const needsInputCapsule: Capsule = { status: "needs_input", eventId: 1, minutes: null, declaredAt: new Date(NOW - 1_000).toISOString(), mergeAsk: null, question: null };
   const RESOLVED: Envelope<Record<string, PrResult>> = { ok: true, data: { p1: { ok: true, prs: [], truncated: false } } };
 
