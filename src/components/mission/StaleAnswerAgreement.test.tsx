@@ -7,18 +7,15 @@ vi.mock("use-intl", () => ({
   useLocale: () => "en-US",
 }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
-vi.mock("@tanstack/react-query", () => ({
-  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
+vi.mock("@tanstack/react-query", () => import("./missionQueryMock"));
 
-  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
-  useQuery: () => ({ data: { ok: true, data: { integrations: { github: true } } } }),
-}));
-
-import { composeIndexedReply, type MissionCard, type MissionPane, type MissionPendingQuestion } from "@/lib/mission";
+import type { MissionCard, MissionPendingQuestion } from "@/lib/mission";
 import { ProjectCard } from "./ProjectCard";
 import { InboxStrip } from "./InboxStrip";
-import { Mosaic, MosaicAnswerOptions } from "@/components/sessions/Mosaic";
+import { Mosaic } from "@/components/sessions/Mosaic";
 import { MosaicCellDetail } from "@/components/sessions/MosaicCellDetail";
+import { installTestDom } from "@/spa/testDom";
+import { card as makeCard, pane } from "./missionRenderFixtures";
 
 const stale: MissionPendingQuestion = {
   pane: "%1", eventId: 77, answerable: false,
@@ -29,24 +26,11 @@ const live: MissionPendingQuestion = {
   questions: [{ question: "Live?", multiSelect: false, options: [{ label: "alpha" }, { label: "beta" }] }],
 };
 
-function pane(over: Partial<MissionPane> & { pane: string }): MissionPane {
-  return {
-    tmuxIncarnation: "1:1", session: "s1", tmuxSession: "s1", role: "lead", live: true, state: "needs-you",
-    lastEventTs: null, pendingQuestion: null, capsuleStatus: null, capsuleMinutes: null, capsuleDeclaredAt: null,
-    capsuleMergeAsk: null, capsuleQuestion: null, subagentCount: 0, capsuleEventId: null, ...over,
-  };
-}
-
-const card: MissionCard = {
-  dir: "p", name: "p", stage: "build", branch: "main", builder: "claude-code",
-  gate: null, legacyGateField: false, now: "", residuals: [], updated: "2026-11-10T10:00:00-03:00",
-  headline: "needs-you", hubReady: true, lastEventAgo: null, freshnessCount: null, freshnessWarning: false,
+const card: MissionCard = makeCard({
+  headline: "needs-you",
   sessions: [{ transport: "tmux", session: "s1", panes: [pane({ pane: "%1", pendingQuestion: stale }), pane({ pane: "%2", pendingQuestion: live })] }],
   pendingQuestions: [stale, live],
-  timeline: [], pr: { status: "unknown" },
-  codexSource: "ok", codexUntracked: false,
-  heartbeat: new Array(60).fill(0), lastAction: null, prefs: { pinned: false, hiddenAt: null }, visibility: "visible",
-};
+});
 
 const mission = {
   readiness: { kind: "ready" as const },
@@ -59,11 +43,15 @@ const mission = {
   },
 };
 
-function renderMosaic(): string {
-  return renderToStaticMarkup(createElement(Mosaic, {
+function mosaicElement(onAction: (url: string, body: unknown) => void) {
+  return createElement(Mosaic, {
     readiness: mission.readiness, cards: mission.model.cards, panesTail: null, busy: false,
-    onAction: () => {}, onOpenDetail: () => {}, onOpenMobile: () => {},
-  }));
+    onAction, onOpenDetail: () => {}, onOpenMobile: () => {},
+  });
+}
+
+function renderMosaic(): string {
+  return renderToStaticMarkup(mosaicElement(() => {}));
 }
 
 describe("stale-answer agreement across card, inbox and Mosaic (spec §8.3)", () => {
@@ -96,16 +84,22 @@ describe("stale-answer agreement across card, inbox and Mosaic (spec §8.3)", ()
   });
 
   it("the answerable pane keeps its numbered options and targets event 78, never 77", () => {
-    const mosaicHtml = renderMosaic();
-    expect(mosaicHtml).toContain("1 · alpha");
-    expect(mosaicHtml).toContain("2 · beta");
-    const optionsHtml = renderToStaticMarkup(createElement(MosaicAnswerOptions, {
-      pendingQuestion: live, busy: false, onAction: () => {},
-    }));
-    expect(optionsHtml).toContain("alpha");
-    expect(optionsHtml).not.toContain("stale-opt");
-    const posted = { event_id: live.eventId, reply: composeIndexedReply(live, [[1]]) };
-    expect(posted).toEqual({ event_id: 78, reply: "1: 1" });
+    const onAction = vi.fn();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const dom = installTestDom();
+    try {
+      dom.mount(mosaicElement(onAction));
+      const buttons = dom.findAll((el) => el.tagName === "BUTTON");
+      const labels = buttons.map((el) => el.textContent.trim());
+      expect(labels).toContain("1 · alpha");
+      expect(labels).toContain("2 · beta");
+      expect(dom.container.textContent).not.toContain("stale-opt");
+      dom.click(buttons.find((el) => el.textContent.trim() === "1 · alpha")!);
+      expect(onAction.mock.calls).toEqual([["/api/workflow/answer", { event_id: 78, reply: "1: 1" }]]);
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 
   describe("capsule without a structured question (review F1)", () => {

@@ -11,12 +11,7 @@ vi.mock("react-router", () => ({
     createElement("a", { href: to, ...rest }, children),
 }));
 vi.mock("@/components/RelativeTime", () => ({ RelativeTime: () => null }));
-vi.mock("@tanstack/react-query", () => ({
-  useMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false, error: null }),
-
-  useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: vi.fn(), cancelQueries: vi.fn().mockResolvedValue(undefined), invalidateQueries: vi.fn().mockResolvedValue(undefined), removeQueries: vi.fn() }),
-  useQuery: () => ({ data: { ok: true, data: { integrations: { github: true } } } }),
-}));
+vi.mock("@tanstack/react-query", () => import("./missionQueryMock"));
 const postSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true, data: {} })));
 vi.mock("@/lib/mission", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/mission")>();
@@ -28,35 +23,12 @@ import {
 } from "@/lib/mission";
 import { pendingUiAction, ProjectCard } from "./ProjectCard";
 import { expandAndScroll, InboxStrip, QuestionRowButtons } from "./InboxStrip";
+import { card, pane } from "./missionRenderFixtures";
 
 const t = (key: string) => key;
 
-function card(over: Partial<MissionCard> & { dir: string }): MissionCard {
-  return {
-    name: over.dir, stage: "build", branch: "main", builder: "claude-code",
-    gate: null, legacyGateField: false, now: "", residuals: [], updated: "2026-11-10T10:00:00-03:00",
-    headline: "idle", hubReady: true, lastEventAgo: null, freshnessCount: null, freshnessWarning: false,
-    sessions: [], pendingQuestions: [], timeline: [], pr: { status: "unknown" },
-    codexSource: "ok", codexUntracked: false,
-    heartbeat: new Array(60).fill(0), lastAction: null, prefs: { pinned: false, hiddenAt: null }, visibility: "visible",
-    ...over,
-  };
-}
-
-function pane(over: Partial<MissionPane> & { pane: string }): MissionPane {
-  return {
-    tmuxIncarnation: "1:1", session: "s1", role: "lead", live: true, state: "needs-you",
-    lastEventTs: null, pendingQuestion: null, capsuleStatus: null, capsuleMinutes: null, capsuleDeclaredAt: null,
-    capsuleMergeAsk: null, capsuleQuestion: null, subagentCount: 0, capsuleEventId: null, tmuxSession: "s1", ...over,
-  };
-}
-
 const sessionScope = { kind: "session" as const, sessionId: "A", transport: "tmux" as const, runtime: "claude" as const, name: null, tmuxSessions: ["s1"], panes: ["%1"] };
 
-const multiQuestion = {
-  pane: "%1", eventId: 9,
-  questions: [{ question: "Pick one", multiSelect: false, options: [{ label: "one" }, { label: "two" }] }],
-};
 const twoQuestions = {
   pane: "%1", eventId: 9,
   questions: [
@@ -111,7 +83,7 @@ describe("unanswerable questions (spec §8.1, §8.3)", () => {
   });
 
   it("the expanded card shows the reason instead of the structured form, and keeps the form when answerable", () => {
-    const stale = card({ dir: "p", headline: "needs-you", pendingQuestions: [{ ...multiQuestion, answerable: false }] });
+    const stale = card({ dir: "p", headline: "needs-you", pendingQuestions: [{ ...singleQuestion, answerable: false }] });
     const staleHtml = renderCard(stale, true);
     expect(staleHtml).toContain("actions.questionFromEarlierSession");
     expect(staleHtml).not.toContain(">one<");
