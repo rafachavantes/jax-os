@@ -116,13 +116,7 @@ function worstState(states: MissionState[]): MissionState {
   return states.reduce((worst, s) => (STATE_RANK[s] > STATE_RANK[worst] ? s : worst), "idle" as MissionState);
 }
 
-export function headlineFor(gate: ProjectGate | null, panes: HubPane[], codexSessions: HubCodexSession[], nowMs: number): MissionState {
-  const states = [
-    ...panes.map((p) => paneState(p, nowMs)),
-    // Native "unknown" (source unavailable / not loaded) is a visible warning on the row, never a
-    // headline downgrade that hides a genuinely working pane.
-    ...codexSessions.map((s) => codexSessionState(s, nowMs)).filter((s) => s !== "unknown"),
-  ];
+export function headlineFor(gate: ProjectGate | null, states: MissionState[]): MissionState {
   // A gate waits on the owner only once the tech lead has stopped. After `approve-with-changes` the
   // tech lead is still applying the findings: the branch is merge-eligible, but nobody owes an
   // approval yet, so a working pane keeps the card "working" and the merge button off
@@ -177,10 +171,10 @@ export function paneQuestion(p: HubPane): MissionPendingQuestion | null {
 
 // One MissionPane per HubPane. Null `session`/`role` fall back to the pane id as the DISPLAY label
 // and "adhoc" as the neutral role, rather than dropping the pane for a transient gap.
-function toMissionPane(p: HubPane, nowMs: number): MissionPane {
+export function toMissionPane(p: HubPane, nowMs: number, pendingQuestion: MissionPendingQuestion | null = paneQuestion(p)): MissionPane {
   return {
     pane: p.pane, tmuxIncarnation: p.tmuxIncarnation, session: p.session ?? p.pane, role: p.role ?? "adhoc",
-    state: paneState(p, nowMs), lastEventTs: p.lastEventTs, pendingQuestion: paneQuestion(p),
+    state: paneState(p, nowMs), lastEventTs: p.lastEventTs, pendingQuestion,
     subagentCount: p.subagentCount,
     capsuleEventId: p.capsule?.eventId ?? null,
     capsuleStatus: capsuleStatusOf(p.capsule),
@@ -238,20 +232,41 @@ export function cardAccessPane(card: Pick<MissionCard, "sessions">): MissionPane
 // tmux panes grouped by tmux session name, in pane order. A session-less pane groups by
 // `paneKey` (tuple-safe), never the bare pane id, so two incarnations of the same `%1` never
 // collapse into one synthetic bucket; the display label stays the bare pane id/session name.
-export function groupTmuxPanes(panes: HubPane[], nowMs: number): MissionSession[] {
-  const order: string[] = [];
+export function groupTmuxPanes(panes: MissionPane[]): MissionSession[] {
   const byKey = new Map<string, MissionPane[]>();
   for (const p of panes) {
-    const key = p.session ?? paneKey(p.pane, p.tmuxIncarnation);
-    if (!byKey.has(key)) order.push(key);
-    const list = byKey.get(key) ?? [];
-    list.push(toMissionPane(p, nowMs));
-    byKey.set(key, list);
+    const key = p.tmuxSession ?? paneKey(p.pane, p.tmuxIncarnation);
+    const list = byKey.get(key);
+    if (list) list.push(p);
+    else byKey.set(key, [p]);
   }
-  return order.map((key) => {
-    const groupPanes = byKey.get(key)!;
-    return { transport: "tmux" as const, session: groupPanes[0].session, panes: groupPanes };
-  });
+  return [...byKey.values()].map((groupPanes) => ({
+    transport: "tmux" as const, session: groupPanes[0].session, panes: groupPanes,
+  }));
+}
+
+export type MissionProjectInput = {
+  panes: { source: HubPane; row: MissionPane }[];
+  codexSessions: Extract<MissionSession, { transport: "codex" }>[];
+};
+
+export function projectMissionCard(
+  gate: ProjectGate | null,
+  panes: MissionPane[],
+  codexSessions: Extract<MissionSession, { transport: "codex" }>[],
+): { headline: MissionState; sessions: MissionSession[]; pendingQuestions: MissionPendingQuestion[] } {
+  const pendingQuestions = panes.flatMap((p) => (p.live && p.pendingQuestion ? [p.pendingQuestion] : []));
+  const states = [
+    ...panes.map((p) => p.state),
+    // Native "unknown" (source unavailable / not loaded) is a visible warning on the row, never a
+    // headline downgrade that hides a genuinely working pane.
+    ...codexSessions.flatMap((s) => (s.state === "unknown" ? [] : [s.state])),
+  ];
+  return {
+    headline: headlineFor(gate, states),
+    sessions: [...groupTmuxPanes(panes), ...codexSessions],
+    pendingQuestions,
+  };
 }
 
 export function toMissionCodexSession(s: HubCodexSession, nowMs: number): Extract<MissionSession, { transport: "codex" }> {
