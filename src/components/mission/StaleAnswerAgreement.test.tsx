@@ -50,15 +50,11 @@ function mosaicElement(onAction: (url: string, body: unknown) => void) {
   });
 }
 
-function renderMosaic(): string {
-  return renderToStaticMarkup(mosaicElement(() => {}));
-}
-
 describe("stale-answer agreement across card, inbox and Mosaic (spec §8.3)", () => {
   it("every surface shows the same reason and no controls for event 77", () => {
     const cardHtml = renderToStaticMarkup(createElement(ProjectCard, { card, expanded: false, onToggle: () => {} }));
     const inboxHtml = renderToStaticMarkup(createElement(InboxStrip, { mission, onExpand: () => {} }));
-    const mosaicHtml = renderMosaic();
+    const mosaicHtml = renderToStaticMarkup(mosaicElement(() => {}));
     for (const html of [cardHtml, inboxHtml, mosaicHtml]) {
       expect(html).toContain("actions.questionFromEarlierSession");
       expect(html).not.toContain("stale-opt");
@@ -89,12 +85,11 @@ describe("stale-answer agreement across card, inbox and Mosaic (spec §8.3)", ()
     const dom = installTestDom();
     try {
       dom.mount(mosaicElement(onAction));
-      const buttons = dom.findAll((el) => el.tagName === "BUTTON");
-      const labels = buttons.map((el) => el.textContent.trim());
-      expect(labels).toContain("1 · alpha");
-      expect(labels).toContain("2 · beta");
+      const alpha = dom.findButton("1 · alpha");
+      expect(alpha).not.toBeNull();
+      expect(dom.findButton("2 · beta")).not.toBeNull();
       expect(dom.container.textContent).not.toContain("stale-opt");
-      dom.click(buttons.find((el) => el.textContent.trim() === "1 · alpha")!);
+      dom.click(alpha!);
       expect(onAction.mock.calls).toEqual([["/api/workflow/answer", { event_id: 78, reply: "1: 1" }]]);
     } finally {
       dom.unmount();
