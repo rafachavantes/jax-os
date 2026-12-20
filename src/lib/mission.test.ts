@@ -1410,6 +1410,10 @@ const pane = (p: string, over: Partial<MissionPane> = {}) => ({
   capsuleMergeAsk: null as number | null, capsuleQuestion: null as string | null,
   live: true, tmuxSession: "jax-p1-lead" as string | null, ...over,
 });
+const idlePane = (overrides: Partial<MissionPane> = {}): MissionPane =>
+  pane("%1", { state: "idle", session: "s", tmuxSession: "s", ...overrides });
+const pr = (n: number, updatedAt: string, ciState: CiState = "green") =>
+  ({ number: n, title: `PR ${n}`, url: `https://x/${n}`, isDraft: false, ciState, mergeReady: true, author: "a", reviewDecision: "unknown/not reported" as const, mergeStateStatus: "unknown" as const, updatedAt });
 const codexSession = (threadId: string, over: Partial<Extract<MissionSession, { transport: "codex" }>> = {}) => ({
   transport: "codex" as const, threadId, state: "needs-you" as const, lastEventTs: null, capsuleEventId: null, subagentCount: 0,
   capsuleStatus: null as "needs_input" | "blocked" | null, capsuleMinutes: null as number | null, capsuleDeclaredAt: null as string | null, ...over,
@@ -2168,56 +2172,33 @@ describe("buildMission — capsuleMinutes/capsuleDeclaredAt projected onto Missi
 });
 
 describe("buildMission — MissionCardPr.newest (spec item 12, round 3)", () => {
-  const prResult = (prs: Pr[]) => ({ p1: { ok: true as const, prs, truncated: false } });
-  const pr = (n: number, updatedAt: string, ciState: CiState = "green") =>
-    ({ number: n, title: `PR ${n}`, url: `https://x/${n}`, isDraft: false, ciState, mergeReady: true, author: "a", reviewDecision: "unknown/not reported" as const, mergeStateStatus: "unknown" as const, updatedAt });
-  it("picks the PR with the latest valid updatedAt as newest and carries its merge state", () => {
+  const newestFor = (prs: Pr[]) => {
     const scan = scanOf([mkProject({ dir: "p1" })]);
     const hub = mkHub({ p1: mkHubProject() });
-    const prs: Envelope<Record<string, PrResult>> = { ok: true, data: prResult([
+    const envelope: Envelope<Record<string, PrResult>> = { ok: true, data: { p1: { ok: true, prs, truncated: false } } };
+    const mission = buildMission(scan, hub, envelope, Date.now());
+    const card = mission.model.cards[0].pr;
+    if (card.status !== "ok") throw new Error("expected ok");
+    return card.newest;
+  };
+  it("picks the PR with the latest valid updatedAt as newest and carries its merge state", () => {
+    expect(newestFor([
       { ...pr(1, "2026-09-19T00:00:00.000Z"), mergeStateStatus: "BLOCKED" },
       { ...pr(2, "2026-09-20T00:00:00.000Z"), mergeStateStatus: "CLEAN" },
-    ]) };
-    const mission = buildMission(scan, hub, prs, Date.now());
-    const card = mission.model.cards[0].pr;
-    if (card.status !== "ok") throw new Error("expected ok");
-    expect(card.newest).toMatchObject({ number: 2, ci: "green", mergeStateStatus: "CLEAN" });
+    ])).toMatchObject({ number: 2, ci: "green", mergeStateStatus: "CLEAN" });
   });
   it("ties on updatedAt break toward the higher PR number", () => {
-    const scan = scanOf([mkProject({ dir: "p1" })]);
-    const hub = mkHub({ p1: mkHubProject() });
-    const prs: Envelope<Record<string, PrResult>> = { ok: true, data: prResult([pr(5, "2026-09-20T00:00:00.000Z"), pr(3, "2026-09-20T00:00:00.000Z")]) };
-    const mission = buildMission(scan, hub, prs, Date.now());
-    const card = mission.model.cards[0].pr;
-    if (card.status !== "ok") throw new Error("expected ok");
-    expect(card.newest?.number).toBe(5);
+    expect(newestFor([pr(5, "2026-09-20T00:00:00.000Z"), pr(3, "2026-09-20T00:00:00.000Z")])?.number).toBe(5);
   });
   it("every PR missing/invalid updatedAt falls back to the highest number, never null", () => {
-    const scan = scanOf([mkProject({ dir: "p1" })]);
-    const hub = mkHub({ p1: mkHubProject() });
-    const prs: Envelope<Record<string, PrResult>> = { ok: true, data: prResult([pr(1, "not-a-date"), pr(9, "")]) };
-    const mission = buildMission(scan, hub, prs, Date.now());
-    const card = mission.model.cards[0].pr;
-    if (card.status !== "ok") throw new Error("expected ok");
-    expect(card.newest?.number).toBe(9);
+    expect(newestFor([pr(1, "not-a-date"), pr(9, "")])?.number).toBe(9);
   });
   it("an empty PR list gives newest: null", () => {
-    const scan = scanOf([mkProject({ dir: "p1" })]);
-    const hub = mkHub({ p1: mkHubProject() });
-    const prs: Envelope<Record<string, PrResult>> = { ok: true, data: prResult([]) };
-    const mission = buildMission(scan, hub, prs, Date.now());
-    const card = mission.model.cards[0].pr;
-    if (card.status !== "ok") throw new Error("expected ok");
-    expect(card.newest).toBeNull();
+    expect(newestFor([])).toBeNull();
   });
 });
 
 describe("newestPr (direct, spec item 12 — Global Constraints: every pure helper is exported and directly tested)", () => {
-  // Add `newestPr` to this file's own `./mission` import line at the top (Step 1's anchor list
-  // above only covers the anchors this task edits in mission.ts itself — this is a one-name
-  // addition to the existing `import { ... } from "./mission"` line already at the top of this file).
-  const pr = (n: number, updatedAt: string, ciState: CiState = "green") =>
-    ({ number: n, title: `PR ${n}`, url: `https://x/${n}`, isDraft: false, ciState, mergeReady: true, author: "a", reviewDecision: "unknown/not reported" as const, mergeStateStatus: "unknown" as const, updatedAt });
   it("picks the PR with the latest valid updatedAt", () => {
     expect(newestPr([pr(1, "2026-09-19T00:00:00.000Z"), pr(2, "2026-09-20T00:00:00.000Z")])).toMatchObject({ number: 2, ci: "green" });
   });
@@ -2468,12 +2449,6 @@ describe("buildTicker — PR dedupe by provider identity (plan Task 4)", () => {
 });
 
 describe("M3b exact session access projection (plan Task 1)", () => {
-  const paneModel = (overrides: Partial<MissionPane>): MissionPane => ({
-    pane: "%1", live: true, tmuxIncarnation: "1:1", session: "s", tmuxSession: "s", role: "lead",
-    state: "idle", lastEventTs: null, pendingQuestion: null, capsuleStatus: null, capsuleMinutes: null,
-    capsuleDeclaredAt: null, capsuleMergeAsk: null, capsuleQuestion: null, subagentCount: 0, capsuleEventId: null,
-    ...overrides,
-  });
   const tmuxSession = (panes: MissionPane[]): MissionSession => ({ transport: "tmux", session: "s", panes });
 
   it("passes harnessSession through, preserving undefined (unproven) vs null (unidentified seat)", () => {
@@ -2494,20 +2469,20 @@ describe("M3b exact session access projection (plan Task 1)", () => {
   });
 
   it("chooses a sole live pane or a unique lead, never a first/newest fallback", () => {
-    expect(cardAccessPane({ sessions: [tmuxSession([paneModel({ pane: "%1" })])] })?.pane).toBe("%1");
+    expect(cardAccessPane({ sessions: [tmuxSession([idlePane({ pane: "%1" })])] })?.pane).toBe("%1");
     expect(cardAccessPane({ sessions: [tmuxSession([
-      paneModel({ pane: "%1", role: "adhoc" }),
-      paneModel({ pane: "%2", role: "lead" }),
+      idlePane({ pane: "%1", role: "adhoc" }),
+      idlePane({ pane: "%2", role: "lead" }),
     ]) ] })?.pane).toBe("%2");
     expect(cardAccessPane({ sessions: [tmuxSession([
-      paneModel({ pane: "%1", role: "lead" }),
-      paneModel({ pane: "%2", role: "lead" }),
+      idlePane({ pane: "%1", role: "lead" }),
+      idlePane({ pane: "%2", role: "lead" }),
     ]) ] })).toBeNull();
     expect(cardAccessPane({ sessions: [tmuxSession([
-      paneModel({ pane: "%1", role: "adhoc" }),
-      paneModel({ pane: "%2", role: "adhoc" }),
+      idlePane({ pane: "%1", role: "adhoc" }),
+      idlePane({ pane: "%2", role: "adhoc" }),
     ]) ] })).toBeNull();
-    expect(cardAccessPane({ sessions: [tmuxSession([paneModel({ pane: "%1", live: false })])] })).toBeNull();
+    expect(cardAccessPane({ sessions: [tmuxSession([idlePane({ pane: "%1", live: false })])] })).toBeNull();
     expect(cardAccessPane({ sessions: [{ transport: "codex", threadId: "t", state: "idle", lastEventTs: null, subagentCount: 0, capsuleEventId: null, capsuleStatus: null, capsuleMinutes: null, capsuleDeclaredAt: null }] })).toBeNull();
   });
 });
@@ -2520,12 +2495,6 @@ describe("M3b physical Codex terminal presentation (plan Task 6)", () => {
     transport: "codex" as const, threadId: ID, state: "idle" as const, lastEventTs: null, subagentCount: 0,
     capsuleEventId: null, capsuleStatus: null, capsuleMinutes: null, capsuleDeclaredAt: null,
     terminal: TERMINAL, ...over,
-  });
-  const paneModel = (overrides: Partial<MissionPane>): MissionPane => ({
-    pane: "%1", live: true, tmuxIncarnation: "1:1", session: "s", tmuxSession: "s", role: "lead",
-    state: "idle", lastEventTs: null, pendingQuestion: null, capsuleStatus: null, capsuleMinutes: null,
-    capsuleDeclaredAt: null, capsuleMergeAsk: null, capsuleQuestion: null, subagentCount: 0, capsuleEventId: null,
-    ...overrides,
   });
 
   it("adapts only a proven known terminal and keeps every quick-answer field inert", () => {
@@ -2549,20 +2518,16 @@ describe("M3b physical Codex terminal presentation (plan Task 6)", () => {
 
   it("keeps the old header selection first and only falls back to one sole Codex terminal", () => {
     const tmux = (...panes: MissionPane[]) => ({ transport: "tmux" as const, session: "s", panes });
-    expect(cardAccessPane({ sessions: [tmux(paneModel({ pane: "%1", role: "adhoc" })), codex()] })?.pane).toBe("%1");
+    expect(cardAccessPane({ sessions: [tmux(idlePane({ pane: "%1", role: "adhoc" })), codex()] })?.pane).toBe("%1");
     expect(cardAccessPane({ sessions: [codex()] })?.pane).toBe("%183");
     expect(cardAccessPane({ sessions: [codex(), codex({ threadId: OTHER, terminal: { ...TERMINAL, pane: "%184" } })] })).toBeNull();
-    expect(cardAccessPane({ sessions: [tmux(paneModel({ pane: "%1", role: "adhoc" }), paneModel({ pane: "%2", role: "adhoc" })), codex()] })).toBeNull();
+    expect(cardAccessPane({ sessions: [tmux(idlePane({ pane: "%1", role: "adhoc" }), idlePane({ pane: "%2", role: "adhoc" })), codex()] })).toBeNull();
   });
 });
 
 describe("paneAccessSelector — one shared exact-target selector (M3b)", () => {
-  const paneModel = (overrides: Partial<MissionPane>): MissionPane => ({
-    pane: "%7", live: true, tmuxIncarnation: "1234:1700000000", session: "s", tmuxSession: "s", role: "lead",
-    state: "idle", lastEventTs: null, pendingQuestion: null, capsuleStatus: null, capsuleMinutes: null,
-    capsuleDeclaredAt: null, capsuleMergeAsk: null, capsuleQuestion: null, subagentCount: 0, capsuleEventId: null,
-    ...overrides,
-  });
+  const paneModel = (overrides: Partial<MissionPane>): MissionPane =>
+    idlePane({ pane: "%7", tmuxIncarnation: "1234:1700000000", ...overrides });
   it("binds the project/pane/incarnation/harness tuple from real pane identity", () => {
     expect(paneAccessSelector("jax-os", paneModel({ harnessSession: "sess-a" })))
       .toEqual({ kind: "card", project: "jax-os", harnessSession: "sess-a", pane: "%7", incarnation: "1234:1700000000" });

@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -44,6 +44,7 @@ import {
   actionEventId, bareCapsuleStatus, bucketPrefsPatch, CancelDialog, mergeApprovalDiffHref, pendingUiAction, PendingActionButtons, PrefsMenu, PrSummary, ProjectCard, dispatchValid, handleCancelDialogClose,
 } from "./ProjectCard";
 import { LIMITS } from "@/lib/workflow";
+import { FakeEvent, installTestDom, type FakeElement } from "@/spa/testDom";
 
 beforeEach(() => {
   harness.githubEnabled = true;
@@ -97,6 +98,16 @@ const base: MissionCard = {
   sessions: [], pendingQuestions: [], timeline: [], pr: { status: "unknown" },
   codexSource: "ok", codexUntracked: false,
   heartbeat: new Array(60).fill(0), lastAction: null, prefs: { pinned: false, hiddenAt: null }, visibility: "visible",
+};
+
+const idleExpandedCard = () =>
+  createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } });
+
+const expectDispatchOptions = (html: string) => {
+  expect(html).toContain("actions.dispatchOption.reviewSpec");
+  expect(html).toContain("actions.dispatchOption.reviewPlan");
+  expect(html).toContain("actions.dispatchOption.reviewDiff");
+  expect(html).toContain("actions.dispatchOption.build");
 };
 
 const tmuxApprovePane = (over: Partial<MissionPane> = {}): MissionPane => ({
@@ -683,21 +694,9 @@ describe("action row (Task 9, spec §9)", () => {
 });
 
 describe("dispatch and merge forms (Task 9, spec §7.1/§7.2)", () => {
-  // round-1 F4: the dispatch form's `command` field defaults to `"review"` (`EMPTY_DISPATCH`)
-  // and no test in this file simulates a click to switch it — so a single render can only ever
-  // observe the review branch's own fields, never the build branch's own fields (`dispatchPlan`
-  // etc. are inside the `f.command === "build"` half and simply never mount). Test the two
-  // branches SEPARATELY for what a static render can actually prove: the review branch's own
-  // fields render and the build branch's own fields do not (this is the default state), and the
-  // command SELECTOR itself (its two <option> elements, always both present regardless of which
-  // one is selected) offers both choices.
   it("idle card's dispatch form defaults to reviewSpec: target/focus fields render, build-only fields do not, all 4 options are offered", () => {
-    const card = { ...base, headline: "idle" as const };
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card }));
-    expect(html).toContain("actions.dispatchOption.reviewSpec");
-    expect(html).toContain("actions.dispatchOption.reviewPlan");
-    expect(html).toContain("actions.dispatchOption.reviewDiff");
-    expect(html).toContain("actions.dispatchOption.build");
+    const html = renderToStaticMarkup(idleExpandedCard());
+    expectDispatchOptions(html);
     expect(html).toContain("actions.dispatchTarget");
     expect(html).toContain("actions.dispatchFocus");
     expect(html).not.toContain("actions.dispatchPlan");
@@ -707,12 +706,7 @@ describe("dispatch and merge forms (Task 9, spec §7.1/§7.2)", () => {
   });
 
   it("the dispatch command selector always offers all 4 dispatchOption choices", () => {
-    const card = { ...base, headline: "idle" as const };
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card }));
-    expect(html).toContain("actions.dispatchOption.reviewSpec");
-    expect(html).toContain("actions.dispatchOption.reviewPlan");
-    expect(html).toContain("actions.dispatchOption.reviewDiff");
-    expect(html).toContain("actions.dispatchOption.build");
+    expectDispatchOptions(renderToStaticMarkup(idleExpandedCard()));
   });
 
   // round-2 F2: a spec/plan review target must respect LIMITS.target (512), not just
@@ -727,8 +721,7 @@ describe("dispatch and merge forms (Task 9, spec §7.1/§7.2)", () => {
   });
 
   it("every dispatch form control (idle card) has an explicit <label for=…>", () => {
-    const card = { ...base, headline: "idle" as const };
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card }));
+    const html = renderToStaticMarkup(idleExpandedCard());
     const ids = [...html.matchAll(/<(?:select|input) id="([^"]+)"/g)].map((m) => m[1]);
     expect(ids.length).toBeGreaterThan(0);
     for (const id of ids) expect(html).toContain(`<label for="${id}"`);
@@ -1370,19 +1363,70 @@ describe("ProjectCard — footer runtime avatar + newest PR (spec item 12)", () 
 
 describe("ProjectCard — dispatch form: one row + collapsed extras (spec item 8)", () => {
   it("the command select offers exactly 4 options", () => {
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } }));
-    expect(html).toContain("actions.dispatchOption.reviewSpec");
-    expect(html).toContain("actions.dispatchOption.reviewPlan");
-    expect(html).toContain("actions.dispatchOption.reviewDiff");
-    expect(html).toContain("actions.dispatchOption.build");
+    const html = renderToStaticMarkup(idleExpandedCard());
+    expectDispatchOptions(html);
     expect((html.match(/<option/g) ?? []).length).toBe(4);
   });
   it("the profile select is absent for every review option's default render, present once the option is build", () => {
-    const reviewDefault = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } }));
-    expect(reviewDefault).not.toContain("actions.dispatchProfileDefault");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const dom = installTestDom();
+    try {
+      dom.mount(idleExpandedCard());
+      const row = dom.findByTestId("dispatch-row");
+      if (!row) throw new Error("dispatch row missing");
+      const details = dom.findAll((el) => el.tagName === "DETAILS" && el.parentNode === row.parentNode)[0];
+      if (!details) throw new Error("dispatch details missing");
+      const inScope = (tag: string, scope: FakeElement) => dom.findAll((el) => el.tagName === tag && scope.contains(el));
+      const placeholders = (scope: FakeElement) => inScope("INPUT", scope).map((el) => el.getAttribute("placeholder"));
+      const allText = () => dom.container.textContent;
+      const expectReview = () => {
+        expect(row.textContent).toContain("actions.dispatchTarget");
+        expect(details.textContent).toContain("actions.dispatchFocus");
+        expect(allText()).not.toContain("actions.dispatchProfileDefault");
+        expect(allText()).not.toContain("actions.dispatchProfile");
+        for (const absent of ["actions.dispatchPlan", "actions.dispatchPhase", "actions.dispatchBranch", "actions.dispatchWhitelist", "actions.dispatchVerify", "actions.dispatchBuild"]) {
+          expect(allText()).not.toContain(absent);
+        }
+        expect(inScope("SELECT", row)).toHaveLength(1);
+        expect(placeholders(row)).toEqual(["actions.dispatchTarget"]);
+        expect(placeholders(details)).toEqual(["actions.dispatchFocus"]);
+      };
+      const expectCommand = inScope("SELECT", row)[0];
+      expect(expectCommand.options.map((o) => o.getAttribute("value"))).toEqual(["reviewSpec", "reviewPlan", "reviewDiff", "build"]);
+      expectReview();
+      const choose = (value: string) => {
+        const command = inScope("SELECT", row)[0];
+        act(() => {
+          command.value = value;
+          command.dispatchEvent(new FakeEvent("change", { bubbles: true }));
+        });
+      };
+      choose("build");
+      expect(row.textContent).toContain("actions.dispatchPlan");
+      expect(placeholders(row)).toEqual(["actions.dispatchPlan"]);
+      const rowSelects = inScope("SELECT", row);
+      expect(rowSelects).toHaveLength(2);
+      expect(rowSelects[1].options.map((o) => o.getAttribute("value"))).toEqual(["default", "fallback"]);
+      expect(row.textContent).toContain("actions.dispatchProfileDefault");
+      expect(row.textContent).toContain("actions.dispatchProfileFallback");
+      expect(placeholders(details)).toEqual([
+        "actions.dispatchPhase", "actions.dispatchBranch", "actions.dispatchWhitelist", "actions.dispatchVerify", "actions.dispatchBuild",
+      ]);
+      expect(allText()).not.toContain("actions.dispatchTarget");
+      expect(allText()).not.toContain("actions.dispatchFocus");
+      choose("reviewPlan");
+      expectReview();
+      choose("reviewDiff");
+      expectReview();
+      choose("reviewSpec");
+      expectReview();
+    } finally {
+      dom.unmount();
+      vi.unstubAllGlobals();
+    }
   });
   it("focus/the extra build fields sit inside a collapsed <details> below the row, never inside it", () => {
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } }));
+    const html = renderToStaticMarkup(idleExpandedCard());
     expect(html).toContain("actions.moreOptions");
     const rowStart = html.indexOf('data-testid="dispatch-row"');
     const rowEnd = html.indexOf("</div>", rowStart) + "</div>".length;
@@ -1396,7 +1440,7 @@ describe("ProjectCard — dispatch form: one row + collapsed extras (spec item 8
     expect(html.slice(detailsStart, detailsEnd)).toContain("actions.dispatchFocus");
   });
   it("the primary controls (command select, target input, submit) share one flex row wrapper", () => {
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } }));
+    const html = renderToStaticMarkup(idleExpandedCard());
     const rowMatch = html.match(/<div data-testid="dispatch-row" class="[^"]*"[^>]*>([\s\S]*?)<\/div>/);
     expect(rowMatch).not.toBeNull();
     const row = rowMatch![0];
@@ -1405,20 +1449,20 @@ describe("ProjectCard — dispatch form: one row + collapsed extras (spec item 8
     expect(row).toContain('<button type="button"');
   });
   it("the row wrapper carries a single flex-wrap row class, no per-control stacking", () => {
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } }));
+    const html = renderToStaticMarkup(idleExpandedCard());
     const openTag = html.slice(html.indexOf('<div data-testid="dispatch-row"'), html.indexOf(">", html.indexOf('<div data-testid="dispatch-row"')) + 1);
     expect(openTag).toContain("flex");
     expect(openTag).toContain("flex-wrap");
     expect(openTag).toContain("items-center");
   });
   it("the profile select is inside the row only once the option is build", () => {
-    const reviewDefault = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } }));
+    const reviewDefault = renderToStaticMarkup(idleExpandedCard());
     const rowStart = reviewDefault.indexOf('data-testid="dispatch-row"');
     const rowEnd = reviewDefault.indexOf("</div>", rowStart) + "</div>".length;
     expect(reviewDefault.slice(rowStart, rowEnd)).not.toContain("actions.dispatchProfileDefault");
   });
   it("submit still produces the exact same request body shape dispatchValid already validates (review, default option)", () => {
-    const html = renderToStaticMarkup(createElement(ProjectCard, { expanded: true, onToggle: () => {}, card: { ...base, headline: "idle" as const } }));
+    const html = renderToStaticMarkup(idleExpandedCard());
     expect(html).toContain('<button type="button"');
   });
 });

@@ -168,6 +168,23 @@ func TestBuildBaseResolution(t *testing.T) {
 	worktreeAdd := func(worktree, base string) []string {
 		return []string{"git", "worktree", "add", "-b", branch, worktree, base}
 	}
+	invalidLookups := []struct {
+		suffix string
+		code   int
+		stdout string
+	}{
+		{"malformed success", 0, "not-a-sha\n"},
+		{"failed lookup with valid stdout", 1, testBaseSHA + "\n"},
+	}
+	reservationEnv := func(t *testing.T, suffix string) (*Env, string, string) {
+		t.Helper()
+		e, _, _ := testEnv(t)
+		repo := filepath.Join(e.AllowlistRoot, "reserve-"+suffix)
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return e, repo, filepath.Join(e.AllowlistRoot, "wt-"+suffix)
+	}
 
 	t.Run("policy supplied base skips default lookup", func(t *testing.T) {
 		e, _, _ := testEnv(t)
@@ -205,21 +222,15 @@ func TestBuildBaseResolution(t *testing.T) {
 		}
 	})
 
-	for _, fail := range []struct {
-		name   string
-		lookup RunResult
-	}{
-		{"policy malformed success", RunResult{Code: 0, Stdout: "not-a-sha\n"}},
-		{"policy failed lookup with valid stdout", RunResult{Code: 1, Stdout: testBaseSHA + "\n"}},
-	} {
-		t.Run(fail.name, func(t *testing.T) {
+	for _, fail := range invalidLookups {
+		t.Run("policy "+fail.suffix, func(t *testing.T) {
 			e, _, _ := testEnv(t)
 			repo := filepath.Join(e.AllowlistRoot, "policy-invalid")
 			writeFlowAgents(t, repo, policy)
 			finish := installScriptedRun(t, e, repo, []scriptedCall{
 				{argv: agentsTrackedArgv, res: RunResult{Code: 0}},
 				{argv: originHeadArgv, res: originDevelop},
-				{argv: revParse("develop^{commit}"), res: fail.lookup},
+				{argv: revParse("develop^{commit}"), res: RunResult{Code: fail.code, Stdout: fail.stdout}},
 			})
 			_, _, err := agentsPolicyPreflight(e, repo, "")
 			finish()
@@ -228,12 +239,7 @@ func TestBuildBaseResolution(t *testing.T) {
 	}
 
 	t.Run("reservation supplied base skips default lookup", func(t *testing.T) {
-		e, _, _ := testEnv(t)
-		repo := filepath.Join(e.AllowlistRoot, "reserve-supplied")
-		if err := os.MkdirAll(repo, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		worktree := filepath.Join(e.AllowlistRoot, "wt-supplied")
+		e, repo, worktree := reservationEnv(t, "supplied")
 		finish := installScriptedRun(t, e, repo, []scriptedCall{
 			{argv: worktreeAdd(worktree, testBaseSHA), res: RunResult{Code: 0}},
 		})
@@ -248,12 +254,7 @@ func TestBuildBaseResolution(t *testing.T) {
 	})
 
 	t.Run("reservation empty base resolves default once", func(t *testing.T) {
-		e, _, _ := testEnv(t)
-		repo := filepath.Join(e.AllowlistRoot, "reserve-default")
-		if err := os.MkdirAll(repo, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		worktree := filepath.Join(e.AllowlistRoot, "wt-default")
+		e, repo, worktree := reservationEnv(t, "default")
 		finish := installScriptedRun(t, e, repo, []scriptedCall{
 			{argv: originHeadArgv, res: originDevelop},
 			{argv: revParse("develop^{commit}"), res: RunResult{Code: 0, Stdout: testBaseSHA + "\n"}},
@@ -266,25 +267,14 @@ func TestBuildBaseResolution(t *testing.T) {
 		}
 	})
 
-	for _, fail := range []struct {
-		name   string
-		lookup RunResult
-	}{
-		{"reservation malformed success", RunResult{Code: 0, Stdout: "not-a-sha\n"}},
-		{"reservation failed lookup with valid stdout", RunResult{Code: 1, Stdout: testBaseSHA + "\n"}},
-	} {
-		t.Run(fail.name, func(t *testing.T) {
-			e, _, _ := testEnv(t)
-			repo := filepath.Join(e.AllowlistRoot, "reserve-invalid")
-			if err := os.MkdirAll(repo, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			worktree := filepath.Join(e.AllowlistRoot, "wt-invalid")
+	for _, fail := range invalidLookups {
+		t.Run("reservation "+fail.suffix, func(t *testing.T) {
+			e, repo, worktree := reservationEnv(t, "invalid")
 			finish := installScriptedRun(t, e, repo, []scriptedCall{
 				{argv: originHeadArgv, res: originDevelop},
 				{
 					argv: revParse("develop^{commit}"),
-					res:  fail.lookup,
+					res:  RunResult{Code: fail.code, Stdout: fail.stdout},
 					check: func() {
 						if info, statErr := os.Stat(worktree); statErr != nil || !info.IsDir() {
 							t.Fatalf("worktree directory missing during lookup: %v", statErr)
@@ -305,12 +295,7 @@ func TestBuildBaseResolution(t *testing.T) {
 	}
 
 	t.Run("occupied path keeps sentinel without probes", func(t *testing.T) {
-		e, _, _ := testEnv(t)
-		repo := filepath.Join(e.AllowlistRoot, "reserve-occupied")
-		if err := os.MkdirAll(repo, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		worktree := filepath.Join(e.AllowlistRoot, "wt-occupied")
+		e, repo, worktree := reservationEnv(t, "occupied")
 		if err := os.MkdirAll(worktree, 0o755); err != nil {
 			t.Fatal(err)
 		}
