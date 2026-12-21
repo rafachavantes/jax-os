@@ -16,7 +16,7 @@ import (
 
 // RecoveryError is the audit error stamped when an in-flight answer injection
 // is abandoned after a restart.
-const RecoveryError = "answer injection abandoned after restart"
+const RecoveryError = "answer delivery unconfirmed after restart"
 
 // SeedSources carries the bundled starter plus the installer's legacy files.
 type SeedSources struct {
@@ -186,8 +186,25 @@ func ImportMutationsLog(ctx context.Context, writer *DbWriter, logPath string) e
 	return nil
 }
 
-// AbandonInjectingAnswers transitions in-flight answer claims to abandoned.
-// Implemented for the Wave 2 cutover; Wave 1 startup never calls it.
+// RecoverInterruptedAnswers runs before serve starts readers or workers.
+func (h *DbHandle) RecoverInterruptedAnswers(ctx context.Context) error {
+	var pending bool
+	if err := h.writer.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflow_answer_claims WHERE status='injecting')").Scan(&pending); err != nil || !pending {
+		return err
+	}
+	// Release our own idle WAL connection before requesting exclusive access.
+	h.writer.db.SetMaxIdleConns(0)
+	h.writer.db.SetMaxIdleConns(1)
+	w, err := openWriter(fileDSN(h.path, "mode=rw&_pragma=busy_timeout(0)&_pragma=locking_mode(EXCLUSIVE)"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = w.db.Close() }()
+	_, err = AbandonInjectingAnswers(ctx, w)
+	return err
+}
+
+// AbandonInjectingAnswers preserves the original claim to prevent replay.
 func AbandonInjectingAnswers(ctx context.Context, writer *DbWriter) (int, error) {
 	count := 0
 	err := writer.WriteTx(ctx, func(tx *Tx) error {

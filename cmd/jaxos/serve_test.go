@@ -208,13 +208,29 @@ func TestServeCoexistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := handle.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
-		_, err := tx.ExecContext(context.Background(),
-			`INSERT INTO workflow_answer_claims (source_event_id, kind, tool_use_id, claimed_at, status, mutation_id)
-			 VALUES (1, 'structured', 'tool', '2026-12-03T10:00:00.000Z', 'injecting', 1)`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	question := func(tool string) core.AnswerRequest {
+		t.Helper()
+		row, err := db.InsertWorkflowEvent(t.Context(), handle.Writer(), core.IngressEvent{
+			Project: "demo", Role: "lead", Type: "question", Source: "deterministic",
+			Emitter: "claude-pretool", Pane: new("%1"), TmuxIncarnation: new("1:1"),
+			Payload: map[string]any{"tool_use_id": tool, "questions": []any{map[string]any{
+				"question": "pick", "options": []any{map[string]any{"label": "A"}, map[string]any{"label": "B"}},
+			}}},
+		}, true, true, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return core.AnswerRequest{QuestionEventID: row.ID, Reply: "1: 1"}
+	}
+	first := question("first")
+	if claim, err := db.ClaimStructuredAnswer(t.Context(), handle.Writer(), first, time.Now()); err != nil || !claim.OK {
+		t.Fatalf("first claim = %+v, %v", claim, err)
+	}
+	_, stopPeer, peerErr := startServe(t, home, userHome)
+	stopServe(t, stopPeer, peerErr)
+	second := question("second")
+	if claim, err := db.ClaimStructuredAnswer(t.Context(), handle.Writer(), second, time.Now()); err != nil || claim.Reason != "not-pending" {
+		t.Fatalf("peer disturbed active claim: %+v, %v", claim, err)
 	}
 	if err := handle.Close(); err != nil {
 		t.Fatal(err)
@@ -232,15 +248,11 @@ func TestServeCoexistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = reopened.Close() }()
-	var status string
-	if err := reopened.Writer().WriteTx(context.Background(), func(tx *db.Tx) error {
-		return tx.QueryRowContext(context.Background(),
-			"SELECT status FROM workflow_answer_claims WHERE source_event_id = 1").Scan(&status)
-	}); err != nil {
-		t.Fatal(err)
+	if claim, err := db.ClaimStructuredAnswer(t.Context(), reopened.Writer(), first, time.Now()); err != nil || claim.Reason != "not-pending" {
+		t.Fatalf("interrupted answer replay: %+v, %v", claim, err)
 	}
-	if status != "injecting" {
-		t.Fatalf("claim status = %q", status)
+	if claim, err := db.ClaimStructuredAnswer(t.Context(), reopened.Writer(), second, time.Now()); err != nil || !claim.OK {
+		t.Fatalf("next answer after restart = %+v, %v", claim, err)
 	}
 }
 
