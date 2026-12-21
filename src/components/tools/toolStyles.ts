@@ -39,7 +39,7 @@ export const toolStyles = {
   legend: "text-[11px] text-muted mt-1",
   legendWarning: "text-[11px] text-warning mt-1",
   reviewersModelsBlock: "py-4 border-t border-line flex flex-col gap-4",
-  reviewerModelRow: "reviewerModelRow grid grid-cols-[minmax(0,1fr)_96px] gap-3 items-end [&+.reviewerModelRow]:border-t [&+.reviewerModelRow]:border-line [&+.reviewerModelRow]:pt-4 min-[1101px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_96px]",
+  reviewerModelRow: "reviewerModelRow grid grid-cols-[minmax(0,1fr)_96px] gap-3 items-end [&+.reviewerModelRow]:border-t [&+.reviewerModelRow]:border-line [&+.reviewerModelRow]:pt-4 min-[1101px]:grid-cols-[minmax(180px,0.75fr)_minmax(0,1.6fr)_96px]",
   reviewerModelHeader: "col-span-full min-[1101px]:col-span-1 min-[1101px]:self-center text-[12px] text-ink [&_h4]:text-[12px] [&_h4]:text-ink [&_small]:block [&_small]:text-[11px] [&_small]:text-muted [&_small]:mt-[3px]",
   actionRow: "actionRow flex gap-2 flex-wrap items-center",
   savebar: "savebar flex justify-between items-center gap-4 py-3.5 border-t border-line [@media(max-width:600px)]:flex-wrap [@media(max-width:600px)]:[&>.actionRow]:w-full [@media(max-width:600px)]:[&>.actionRow]:justify-end",

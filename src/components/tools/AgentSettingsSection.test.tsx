@@ -502,7 +502,7 @@ describe("Option A Reviewers card", () => {
       A(true, true, true, true),
     );
     expect(html).toContain("grid-cols-[minmax(0,1fr)_96px]");
-    expect(html).toContain("min-[1101px]:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_96px]");
+    expect(html).toContain("min-[1101px]:grid-cols-[minmax(180px,0.75fr)_minmax(0,1.6fr)_96px]");
     expect(html).toContain("col-span-full min-[1101px]:col-span-1");
   });
 });
