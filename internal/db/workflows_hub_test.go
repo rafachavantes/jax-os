@@ -13,47 +13,7 @@ import (
 	"github.com/rafachavantes/jax-os/internal/core"
 )
 
-func insertRawEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts string, pane, incarnation, harness *string, payload map[string]any) int64 {
-	t.Helper()
-	var id int64
-	err := h.Writer().WriteTx(context.Background(), func(tx *Tx) error {
-		encoded := []byte(nil)
-		if payload != nil {
-			data, err := json.Marshal(payload)
-			if err != nil {
-				return err
-			}
-			encoded = data
-		}
-		var runID *string
-		if raw, ok := payload["run_id"].(string); ok {
-			runID = &raw
-		}
-		role := "lead"
-		if raw, ok := payload["role"].(string); ok {
-			role = raw
-		}
-		delivery := "local"
-		if raw, ok := payload["delivery"].(string); ok {
-			delivery = raw
-		}
-		result, err := tx.ExecContext(context.Background(),
-			`INSERT INTO workflow_events (ts, run_id, project, role, type, source, emitter, payload, delivery, pane, tmux_incarnation, harness_session)
-			 VALUES (?, ?, ?, ?, ?, 'deterministic', ?, ?, ?, ?, ?, ?)`,
-			ts, runID, project, role, eventType, emitter, encoded, delivery, pane, incarnation, harness)
-		if err != nil {
-			return err
-		}
-		id, err = result.LastInsertId()
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
-func insertHubEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts string, pane, incarnation, harness *string, payload map[string]any) int64 {
+func insertEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts string, pane, incarnation, harness *string, payload map[string]any, applyState bool) int64 {
 	t.Helper()
 	var id int64
 	err := h.Writer().WriteTx(context.Background(), func(tx *Tx) error {
@@ -87,6 +47,9 @@ func insertHubEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts s
 		id, err = result.LastInsertId()
 		if err != nil {
 			return err
+		}
+		if !applyState {
+			return nil
 		}
 		return applyWorkflowStateChangeTx(context.Background(), tx, workflowStateChange{
 			EventID: id, EventType: eventType, Project: project, RunID: runID, Payload: payload,
@@ -96,6 +59,16 @@ func insertHubEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts s
 		t.Fatal(err)
 	}
 	return id
+}
+
+func insertRawEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts string, pane, incarnation, harness *string, payload map[string]any) int64 {
+	t.Helper()
+	return insertEvent(t, h, project, eventType, emitter, ts, pane, incarnation, harness, payload, false)
+}
+
+func insertHubEvent(t *testing.T, h *DbHandle, project, eventType, emitter, ts string, pane, incarnation, harness *string, payload map[string]any) int64 {
+	t.Helper()
+	return insertEvent(t, h, project, eventType, emitter, ts, pane, incarnation, harness, payload, true)
 }
 
 func testLive(pane, incarnation string) LiveSnapshot {

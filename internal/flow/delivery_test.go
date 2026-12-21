@@ -436,6 +436,20 @@ func setupPRRepo(t *testing.T, preset string) (string, *Env, string) {
 	return repo, e, sha
 }
 
+func setupMergePRRepo(t *testing.T) (string, *Env, string, string) {
+	t.Helper()
+	repo, e, sha := setupPRRepo(t, "single-branch-pr")
+	project := "proj"
+	e.DBPath = makeLedger(t)
+	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
+		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
+		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
+	})
+	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
+	gitCmd(t, repo, "worktree", "add", worktree, "feat")
+	return repo, e, sha, worktree
+}
+
 func TestPROpenLedgerReconciliationAndNoOp(t *testing.T) {
 	repo, e, sha := setupPRRepo(t, "single-branch-pr")
 	e.DBPath = makeLedger(t)
@@ -530,15 +544,7 @@ func TestPROpenLedgerReconcilesStaleSHAWithoutPush(t *testing.T) {
 }
 
 func TestMergePRWithMissionAndRefusals(t *testing.T) {
-	repo, e, sha := setupPRRepo(t, "single-branch-pr")
-	project := "proj"
-	e.DBPath = makeLedger(t)
-	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
-		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
-		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
-	})
-	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
-	gitCmd(t, repo, "worktree", "add", worktree, "feat")
+	repo, e, sha, _ := setupMergePRRepo(t)
 	mock := &ghMock{
 		view: map[string]any{
 			"number": float64(5), "url": testPRURL, "state": "OPEN",
@@ -588,15 +594,7 @@ func TestMergePRWithMissionAndRefusals(t *testing.T) {
 }
 
 func TestMergePRHeadMovedAndNotCompleted(t *testing.T) {
-	repo, e, sha := setupPRRepo(t, "single-branch-pr")
-	project := "proj"
-	e.DBPath = makeLedger(t)
-	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
-		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
-		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
-	})
-	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
-	gitCmd(t, repo, "worktree", "add", worktree, "feat")
+	repo, e, sha, _ := setupMergePRRepo(t)
 	mock := &ghMock{view: map[string]any{
 		"number": float64(5), "url": "u", "state": "OPEN", "headRefOid": strings.Repeat("8", 40),
 		"headRefName": "feat", "baseRefName": "main", "mergeable": "MERGEABLE",
@@ -631,15 +629,7 @@ func TestMergePRHeadMovedAndNotCompleted(t *testing.T) {
 }
 
 func TestMergePRChecksCommittingChangeRefusedBeforeMerge(t *testing.T) {
-	repo, e, sha := setupPRRepo(t, "single-branch-pr")
-	project := "proj"
-	e.DBPath = makeLedger(t)
-	insertEvent(t, e.DBPath, "ffffffffffff", project, "lead", "pr-opened", map[string]any{
-		"repo": "owner/repo", "branch": "feat", "sha": sha, "base": "main",
-		"pr_number": float64(5), "pr_url": testPRURL, "kind": "feature",
-	})
-	worktree := filepath.Join(e.AllowlistRoot, project+"-feat")
-	gitCmd(t, repo, "worktree", "add", worktree, "feat")
+	repo, e, sha, worktree := setupMergePRRepo(t)
 	mock := &ghMock{
 		view: map[string]any{
 			"number": float64(5), "url": testPRURL, "state": "OPEN",
