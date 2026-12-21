@@ -213,6 +213,24 @@ func timeoutObservation(store map[string]lastGoodEntry, key string, nowMs int64)
 	return WorkerObservation{Status: "unknown", Warning: "observation-timeout"}
 }
 
+func missingWorkerObservation(store map[string]lastGoodEntry, key string, nowMs int64, startTs *string) WorkerObservation {
+	if previous := priorObservation(store, key, nowMs); previous != nil {
+		value := previous.ObservedAt
+		return WorkerObservation{Status: "no-worker-observed", LastGoodAt: &value}
+	}
+	if startTs == nil {
+		return WorkerObservation{Status: "unknown", Warning: "timestamp-unknown"}
+	}
+	started, ok := parseTimestamp(*startTs)
+	if !ok {
+		return WorkerObservation{Status: "unknown", Warning: "timestamp-unknown"}
+	}
+	if started >= nowMs-60_000 {
+		return WorkerObservation{Status: "awaiting-confirmation"}
+	}
+	return WorkerObservation{Status: "no-worker-observed"}
+}
+
 func observeWorkerTarget(target WorkerTarget, panes []PaneInfo, deps WorkerDeps, budget BudgetLike) WorkerObservation {
 	nowMs := deps.Now().UnixMilli()
 	store := deps.Cache
@@ -259,21 +277,7 @@ func observeWorkerTarget(target WorkerTarget, panes []PaneInfo, deps WorkerDeps,
 		}
 	}
 	if len(sessionPanes) == 0 {
-		if previous := priorObservation(store, key, nowMs); previous != nil {
-			value := previous.ObservedAt
-			return WorkerObservation{Status: "no-worker-observed", LastGoodAt: &value}
-		}
-		if target.StartTs == nil {
-			return WorkerObservation{Status: "unknown", Warning: "timestamp-unknown"}
-		}
-		started, ok := parseTimestamp(*target.StartTs)
-		if !ok {
-			return WorkerObservation{Status: "unknown", Warning: "timestamp-unknown"}
-		}
-		if started >= nowMs-60_000 {
-			return WorkerObservation{Status: "awaiting-confirmation"}
-		}
-		return WorkerObservation{Status: "no-worker-observed"}
+		return missingWorkerObservation(store, key, nowMs, target.StartTs)
 	}
 	if len(sessionPanes) > 1 {
 		return WorkerObservation{Status: "unknown", Warning: "observation-ambiguous"}
@@ -305,21 +309,7 @@ func observeWorkerTarget(target WorkerTarget, panes []PaneInfo, deps WorkerDeps,
 		pid := matches[0].Pid
 		return WorkerObservation{Status: "observed", Pid: &pid, ObservedAt: &observedAt}
 	}
-	if previous := priorObservation(store, key, nowMs); previous != nil {
-		value := previous.ObservedAt
-		return WorkerObservation{Status: "no-worker-observed", LastGoodAt: &value}
-	}
-	if target.StartTs == nil {
-		return WorkerObservation{Status: "unknown", Warning: "timestamp-unknown"}
-	}
-	started, ok := parseTimestamp(*target.StartTs)
-	if !ok {
-		return WorkerObservation{Status: "unknown", Warning: "timestamp-unknown"}
-	}
-	if started >= nowMs-60_000 {
-		return WorkerObservation{Status: "awaiting-confirmation"}
-	}
-	return WorkerObservation{Status: "no-worker-observed"}
+	return missingWorkerObservation(store, key, nowMs, target.StartTs)
 }
 
 // InspectWorkers observes the fixed jaxflow worker launcher for at most 12 open
