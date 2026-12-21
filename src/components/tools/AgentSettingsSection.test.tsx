@@ -494,6 +494,17 @@ describe("Option A Reviewers card", () => {
     expect(text).toContain(m.tools.reviewerSameRuntime);
     expect(text).toContain(m.tools.reviewersModelHint);
   });
+
+  it("keeps the Model & effort header full-width below 1101px so the effort select stays in the compact 96px track", () => {
+    const html = render(
+      api({ draft: withRouting({ claude: "codex", codex: "claude", agy: "codex" }) }),
+      "pt-BR",
+      A(true, true, true, true),
+    );
+    expect(html).toContain("grid-cols-[minmax(0,1fr)_96px]");
+    expect(html).toContain("min-[1101px]:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_96px]");
+    expect(html).toContain("col-span-full min-[1101px]:col-span-1");
+  });
 });
 
 describe("ToolsDraftProvider pure state helpers", () => {
