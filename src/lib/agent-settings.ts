@@ -132,9 +132,11 @@ const NATIVE_ENV = new Set([
   "FIREWORKS_API_KEY",
   "PERPLEXITY_API_KEY",
 ]);
+export const CLAUDE_REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const CODEX_REVIEWER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 const REVIEWER_EFFORTS: Record<"claude" | "codex", Set<string>> = {
-  claude: new Set(["low", "medium", "high", "xhigh", "max"]),
-  codex: new Set(["minimal", "low", "medium", "high", "xhigh"]),
+  claude: new Set<string>(CLAUDE_REVIEWER_EFFORTS),
+  codex: new Set<string>(CODEX_REVIEWER_EFFORTS),
 };
 const CONNECTION_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const EFFORT_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -170,12 +172,7 @@ function isObj(value: unknown): value is Record<string, unknown> {
 }
 
 function exactKeys(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!isObj(value)) malformed();
-  const got = Object.keys(value);
-  if (got.length !== keys.length) malformed();
-  for (const key of keys) {
-    if (!Object.prototype.hasOwnProperty.call(value, key)) malformed();
-  }
+  if (!isObj(value) || !keysExactly(value, keys)) malformed();
   return value;
 }
 
@@ -184,10 +181,7 @@ function isControlOrSpace(ch: string): boolean {
 }
 
 function requireModel(value: unknown): asserts value is string {
-  if (typeof value !== "string" || !value || value.startsWith("-")) malformed();
-  if ([...value].some(isControlOrSpace) || new TextEncoder().encode(value).length > 256) {
-    malformed();
-  }
+  if (!validReviewerModel(value)) malformed();
 }
 
 function finiteNum(value: unknown, opts: { positive?: boolean; nonnegative?: boolean }): boolean {
@@ -631,7 +625,7 @@ export function activationSaveEnabled(gate: ActivationGate): boolean {
   return gate.firstActivation ? gate.acknowledged : gate.dirty;
 }
 
-function validReviewerModel(model: string): boolean {
+function validReviewerModel(model: unknown): model is string {
   if (typeof model !== "string" || !model || model.startsWith("-")) return false;
   return ![...model].some(isControlOrSpace) && new TextEncoder().encode(model).length <= 256;
 }
@@ -659,9 +653,6 @@ export function draftIsValid(draft: SettingsDraft, connections: ConnectionChoice
 export const TOOLS_TABS = ["general", "agents", "providers", "rules", "inventory"] as const;
 export type ToolsTab = (typeof TOOLS_TABS)[number];
 export type SettingsWriteKind = "ok" | "activation-pending" | "applied-unrecorded" | "unconfirmed" | "refused";
-
-export const CLAUDE_REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-export const CODEX_REVIEWER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 
 // the Providers tab configures OpenCode, so it exists only while OpenCode is on.
 export function visibleToolsTabs(agents: { opencode: boolean }): readonly ToolsTab[] {
@@ -729,9 +720,6 @@ export function settingsWriteKind(res: unknown): SettingsWriteKind {
   return "unconfirmed";
 }
 
-const EDITOR_REVISION_RE = /^[0-9a-f]{32}$/;
-const EDITOR_SOURCE_RE = /^[0-9a-f]{64}$/;
-
 function keysExactly(value: Record<string, unknown>, keys: readonly string[]): boolean {
   const got = Object.keys(value);
   return got.length === keys.length && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
@@ -744,14 +732,14 @@ export function parseEditorRevision(value: unknown): EditorRevision | null {
   const obj = value as Record<string, unknown>;
   if (!keysExactly(obj, ["settings", "sources"])) return null;
   const settings = obj.settings;
-  if (typeof settings !== "string" || (settings !== "absent" && !EDITOR_REVISION_RE.test(settings))) return null;
+  if (typeof settings !== "string" || (settings !== "absent" && !REVISION_RE.test(settings))) return null;
   const sources = obj.sources;
   if (!sources || typeof sources !== "object" || Array.isArray(sources)) return null;
   const row = sources as Record<string, unknown>;
-  if (!keysExactly(row, ["opencode.json", "opencode.jsonc"])) return null;
+  if (!keysExactly(row, SOURCE_FILES)) return null;
   const a = row["opencode.json"];
   const b = row["opencode.jsonc"];
   if (typeof a !== "string" || typeof b !== "string") return null;
-  if ((a !== "absent" && !EDITOR_SOURCE_RE.test(a)) || (b !== "absent" && !EDITOR_SOURCE_RE.test(b))) return null;
+  if ((a !== "absent" && !SHA256_RE.test(a)) || (b !== "absent" && !SHA256_RE.test(b))) return null;
   return { settings, sources: { "opencode.json": a, "opencode.jsonc": b } };
 }
