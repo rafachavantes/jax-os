@@ -90,6 +90,11 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      - name: Source growth advisory
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/source-growth.mjs "$BASE_SHA" || echo "::warning::Source growth comparison unavailable"
+
       - name: Enable pnpm
         run: corepack enable
 
