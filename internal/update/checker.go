@@ -223,12 +223,7 @@ func (c *Checker) Get(ctx context.Context) (*UpdateSnapshot, error) {
 		f = c.startFlightLocked(mask)
 	}
 	c.mu.Unlock()
-	select {
-	case <-f.done:
-		return f.snapshot, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return c.wait(ctx, f)
 }
 
 // GetCached is the cache-only read used by `?cached=1` and `jaxflow doctor`:
