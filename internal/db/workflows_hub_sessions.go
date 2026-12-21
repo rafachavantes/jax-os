@@ -507,11 +507,10 @@ func loadHubSessionEvidence(
 
 	if needPanes {
 		keys := make(map[string]struct{})
-		for key, row := range evidence.statePane {
+		for _, row := range evidence.statePane {
 			if row.LastEventID.Valid && row.Pane.Valid && row.TmuxIncarnation.Valid {
 				keys[core.PaneKey(row.Pane.String, row.TmuxIncarnation.String)] = struct{}{}
 			}
-			_ = key
 		}
 		for _, row := range telemetry {
 			if !row.PaneKey.Valid || row.PaneKey.String == "" {
