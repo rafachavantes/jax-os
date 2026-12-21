@@ -192,9 +192,10 @@ func (s *Server) handleAgentSettingsGet(w http.ResponseWriter, r *http.Request) 
 	}
 	draft := agentsettings.BootstrapDraft()
 	if snapshot.Settings != nil {
-		draft = agentsettings.SettingsDraft{
-			Reviewers: snapshot.Settings.Reviewers,
-			Builders:  snapshot.Settings.Builders,
+		draft.Reviewers = snapshot.Settings.Reviewers
+		draft.ReviewerRouting = snapshot.Settings.ReviewerRouting
+		if snapshot.Settings.Builders != nil {
+			draft.Builders = *snapshot.Settings.Builders
 		}
 	}
 	writeOK(w, map[string]any{
@@ -221,13 +222,13 @@ func (s *Server) handleAgentSettingsPost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
-		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["builders"])
+		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["reviewer_routing"], body["builders"], true)
 		if !valid || !draftOK {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
 		data, err := agentsettings.PreviewWithOptions(s.settingsPaths(), agentsettings.Intent{
-			Kind: "save-settings", Reviewers: &draft.Reviewers, Builders: &draft.Builders,
+			Kind: "save-settings", Reviewers: &draft.Reviewers, ReviewerRouting: &draft.ReviewerRouting, Builders: &draft.Builders,
 		}, *expected, s.mutationOptions(r.Context()))
 		if err != nil {
 			writeErr(w, http.StatusOK, refusalCode(err))
@@ -240,14 +241,14 @@ func (s *Server) handleAgentSettingsPost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
-		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["builders"])
+		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["reviewer_routing"], body["builders"], true)
 		operationID, operationOK := operationIDFrom(body)
 		if !valid || !draftOK || !operationOK {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
 		s.mutateSettings(w, r, "agent-settings-save", "save", operationID, agentsettings.Intent{
-			Kind: "save-settings", Reviewers: &draft.Reviewers, Builders: &draft.Builders,
+			Kind: "save-settings", Reviewers: &draft.Reviewers, ReviewerRouting: &draft.ReviewerRouting, Builders: &draft.Builders,
 		}, *expected)
 	case "reconcile":
 		if !keysOk(body, []string{"action", "expected"}, "operation_id") {
@@ -266,7 +267,8 @@ func (s *Server) handleAgentSettingsPost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		s.mutateSettings(w, r, "agent-settings-reconcile", "reconcile", operationID, agentsettings.Intent{
-			Kind: "save-settings", Reviewers: &settings.Reviewers, Builders: &settings.Builders,
+			Kind: "save-settings", Reviewers: &settings.Reviewers, ReviewerRouting: &settings.ReviewerRouting,
+			Builders: settings.Builders, PreserveV1: settings.SchemaVersion == 1,
 		}, *expected)
 	default:
 		writeErr(w, http.StatusOK, "invalid payload")

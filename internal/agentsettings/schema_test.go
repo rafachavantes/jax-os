@@ -1,9 +1,17 @@
 package agentsettings
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/rafachavantes/jax-os/internal/configedit"
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 func TestDecodeAgentSettingsStrict(t *testing.T) {
@@ -12,7 +20,7 @@ func TestDecodeAgentSettingsStrict(t *testing.T) {
 		t.Fatalf("valid settings refused: %v", err)
 	}
 	cases := []string{
-		strings.Replace(valid, `"schema_version":1`, `"schema_version":2`, 1),
+		strings.Replace(valid, `"schema_version":1`, `"schema_version":3`, 1),
 		strings.Replace(valid, `"revision":"0123456789abcdef0123456789abcdef"`, `"revision":"nope"`, 1),
 		strings.Replace(valid, `"effort":"xhigh"`, `"effort":"bogus"`, 1),
 		strings.Replace(valid, `"routing":null`, `"routing":{"sort":"price","allow_fallbacks":true,"only":["a"],"ignore":["a"]}`, 1),
@@ -21,6 +29,146 @@ func TestDecodeAgentSettingsStrict(t *testing.T) {
 	for _, raw := range cases {
 		if _, err := DecodeAgentSettings([]byte(raw)); err == nil {
 			t.Fatalf("expected refusal for %s", raw)
+		}
+	}
+}
+
+func TestDecodeAgentSettingsValidationCorpus(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "workflow", "fixtures", "agent-settings-validation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corpus struct {
+		Cases []struct {
+			Name        string  `json:"name"`
+			Expect      *string `json:"expect"`
+			Kind        string  `json:"kind"`
+			Path        string  `json:"path"`
+			Text        string  `json:"text"`
+			Hex         string  `json:"hex"`
+			Byte        byte    `json:"byte"`
+			Count       int     `json:"count"`
+			SuffixHex   string  `json:"suffix_hex"`
+			SuffixCount int     `json:"suffix_count"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range corpus.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			var input []byte
+			switch c.Kind {
+			case "file":
+				data, err := os.ReadFile(filepath.Join("..", "..", "workflow", "fixtures", c.Path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				input = data
+			case "utf8":
+				input = []byte(c.Text)
+			case "hex":
+				data, err := hex.DecodeString(c.Hex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				input = data
+			case "fill":
+				input = bytes.Repeat([]byte{c.Byte}, c.Count)
+			case "repeat":
+				unit, err := hex.DecodeString(c.Hex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				suffix, err := hex.DecodeString(c.SuffixHex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				input = append(bytes.Repeat(unit, c.Count), bytes.Repeat(suffix, c.SuffixCount)...)
+			default:
+				t.Fatalf("unknown corpus kind %q", c.Kind)
+			}
+			settings, err := DecodeAgentSettings(input)
+			if c.Expect == nil {
+				if err != nil {
+					t.Fatalf("expected valid decode, got %v", err)
+				}
+				if settings.SchemaVersion == 1 {
+					if settings.Reviewers.Agy != (ReviewerSpec{Model: "gemini-4-neon", Effort: "high"}) {
+						t.Fatalf("v1 agy not normalized: %#v", settings.Reviewers.Agy)
+					}
+					wantRouting := ReviewerRouting{Claude: "codex", Codex: "claude", Agy: "codex"}
+					if settings.ReviewerRouting != wantRouting {
+						t.Fatalf("v1 routing not normalized: %#v", settings.ReviewerRouting)
+					}
+					if settings.Builders == nil {
+						t.Fatal("v1 builders must be non-nil")
+					}
+				}
+				if c.Name == "valid-v2-null-builders" && settings.Builders != nil {
+					t.Fatalf("expected null builders, got %#v", settings.Builders)
+				}
+				if c.Name == "valid-v2-file" && settings.Builders == nil {
+					t.Fatal("expected builders from v2 fixture")
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected refusal %q, got success", *c.Expect)
+			}
+			code, _ := configedit.CodeOf(err)
+			if code != *c.Expect {
+				t.Fatalf("code = %q, want %q (%v)", code, *c.Expect, err)
+			}
+		})
+	}
+}
+
+func TestBootstrapDraftMatchesModelDefaultsFixture(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "workflow", "fixtures", "model-defaults-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Reviewers       Reviewers       `json:"reviewers"`
+		ReviewerRouting ReviewerRouting `json:"reviewer_routing"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	draft := BootstrapDraft()
+	if !reflect.DeepEqual(draft.Reviewers, fixture.Reviewers) {
+		t.Fatalf("reviewers mismatch: got %#v want %#v", draft.Reviewers, fixture.Reviewers)
+	}
+	if !reflect.DeepEqual(draft.ReviewerRouting, fixture.ReviewerRouting) {
+		t.Fatalf("routing mismatch: got %#v want %#v", draft.ReviewerRouting, fixture.ReviewerRouting)
+	}
+	for name, profile := range map[string]BuilderProfile{"default": draft.Builders.Default, "fallback": draft.Builders.Fallback} {
+		if profile.Connection != "" || profile.Model != "" || profile.Effort != nil ||
+			profile.Credential.Kind != "native" || profile.Routing != nil {
+			t.Fatalf("bootstrap builder %s not empty: %#v", name, profile)
+		}
+	}
+}
+
+func TestDefaultReviewerRoutingMatrix(t *testing.T) {
+	cases := []struct {
+		claude, codex, agy bool
+		want               ReviewerRouting
+	}{
+		{false, false, false, ReviewerRouting{Claude: "codex", Codex: "claude", Agy: "codex"}},
+		{true, false, false, ReviewerRouting{Claude: "claude", Codex: "claude", Agy: "claude"}},
+		{false, true, false, ReviewerRouting{Claude: "codex", Codex: "codex", Agy: "codex"}},
+		{true, true, false, ReviewerRouting{Claude: "codex", Codex: "claude", Agy: "codex"}},
+		{false, false, true, ReviewerRouting{Claude: "agy", Codex: "agy", Agy: "agy"}},
+		{true, false, true, ReviewerRouting{Claude: "agy", Codex: "claude", Agy: "claude"}},
+		{false, true, true, ReviewerRouting{Claude: "codex", Codex: "agy", Agy: "codex"}},
+		{true, true, true, ReviewerRouting{Claude: "codex", Codex: "claude", Agy: "codex"}},
+	}
+	for _, c := range cases {
+		got := DefaultReviewerRouting(core.AgentIntegrations{Claude: c.claude, Codex: c.codex, Agy: c.agy})
+		if got != c.want {
+			t.Fatalf("agents(claude=%v codex=%v agy=%v): got %#v want %#v", c.claude, c.codex, c.agy, got, c.want)
 		}
 	}
 }

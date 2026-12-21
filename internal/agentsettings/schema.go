@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rafachavantes/jax-os/internal/configedit"
+	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 const (
@@ -67,6 +68,15 @@ var nativeEnv = map[string]bool{
 var reviewerEfforts = map[string]map[string]bool{
 	"claude": {"low": true, "medium": true, "high": true, "xhigh": true, "max": true},
 	"codex":  {"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true},
+	"agy":    {"low": true, "medium": true, "high": true, "xhigh": true},
+}
+
+var validReviewerRuntimes = map[string]bool{"claude": true, "codex": true, "agy": true}
+
+var reviewerPreference = map[string][]string{
+	"claude": {"codex", "agy", "claude"},
+	"codex":  {"claude", "agy", "codex"},
+	"agy":    {"codex", "claude", "agy"},
 }
 
 var percentileKeys = map[string]bool{"p50": true, "p75": true, "p90": true, "p99": true}
@@ -123,10 +133,18 @@ type ReviewerSpec struct {
 	Effort string `json:"effort"`
 }
 
-// Reviewers carries both runtime reviewer rows.
+// Reviewers carries the three runtime reviewer rows.
 type Reviewers struct {
 	Claude ReviewerSpec `json:"claude"`
 	Codex  ReviewerSpec `json:"codex"`
+	Agy    ReviewerSpec `json:"agy"`
+}
+
+// ReviewerRouting maps each tech lead to its configured cold reviewer runtime.
+type ReviewerRouting struct {
+	Claude string `json:"claude"`
+	Codex  string `json:"codex"`
+	Agy    string `json:"agy"`
 }
 
 // BuilderProfile is one builder alias profile.
@@ -155,14 +173,16 @@ type AgentSettings struct {
 	SchemaVersion   int             `json:"schema_version"`
 	Revision        string          `json:"revision"`
 	Reviewers       Reviewers       `json:"reviewers"`
-	Builders        Builders        `json:"builders"`
+	ReviewerRouting ReviewerRouting `json:"reviewer_routing"`
+	Builders        *Builders       `json:"builders"`
 	SourceRevisions SourceRevisions `json:"source_revisions"`
 }
 
 // SettingsDraft is the editable portion.
 type SettingsDraft struct {
-	Reviewers Reviewers `json:"reviewers"`
-	Builders  Builders  `json:"builders"`
+	Reviewers       Reviewers       `json:"reviewers"`
+	ReviewerRouting ReviewerRouting `json:"reviewer_routing"`
+	Builders        Builders        `json:"builders"`
 }
 
 // EditorRevision is the optimistic concurrency token.
@@ -212,12 +232,31 @@ func BootstrapDraft() SettingsDraft {
 		Reviewers: Reviewers{
 			Claude: ReviewerSpec{Model: "sonnet", Effort: "xhigh"},
 			Codex:  ReviewerSpec{Model: "gpt-5.6-luna", Effort: "xhigh"},
+			Agy:    ReviewerSpec{Model: "gemini-4-neon", Effort: "high"},
 		},
+		ReviewerRouting: ReviewerRouting{Claude: "codex", Codex: "claude", Agy: "codex"},
 		Builders: Builders{
 			Default:  BuilderProfile{Credential: CredentialRef{Kind: "native"}},
 			Fallback: BuilderProfile{Credential: CredentialRef{Kind: "native"}},
 		},
 	}
+}
+
+// DefaultReviewerRouting picks the first enabled runtime in each lead's
+// cross-model preference order, falling back to the first preference when none
+// is enabled.
+func DefaultReviewerRouting(agents core.AgentIntegrations) ReviewerRouting {
+	enabled := map[string]bool{"claude": agents.Claude, "codex": agents.Codex, "agy": agents.Agy}
+	pick := func(lead string) string {
+		order := reviewerPreference[lead]
+		for _, runtime := range order {
+			if enabled[runtime] {
+				return runtime
+			}
+		}
+		return order[0]
+	}
+	return ReviewerRouting{Claude: pick("claude"), Codex: pick("codex"), Agy: pick("agy")}
 }
 
 func malformed() error { return configedit.Refuse("agent-settings-malformed") }
@@ -477,49 +516,138 @@ func validateReviewer(value any, runtime string) bool {
 	return ok && reviewerEfforts[runtime][effort]
 }
 
+func hasUnpairedSurrogate(raw []byte) bool {
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !inString {
+			if c == '"' {
+				inString = true
+			}
+			continue
+		}
+		if c == '"' {
+			inString = false
+			continue
+		}
+		if c != '\\' {
+			continue
+		}
+		if i+1 >= len(raw) {
+			return false
+		}
+		if raw[i+1] != 'u' {
+			i++
+			continue
+		}
+		if i+6 > len(raw) {
+			return false
+		}
+		code, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		if err != nil {
+			i++
+			continue
+		}
+		if code >= 0xD800 && code <= 0xDBFF {
+			if i+12 <= len(raw) && raw[i+6] == '\\' && raw[i+7] == 'u' {
+				low, err := strconv.ParseUint(string(raw[i+8:i+12]), 16, 16)
+				if err == nil && low >= 0xDC00 && low <= 0xDFFF {
+					i += 11
+					continue
+				}
+			}
+			return true
+		}
+		if code >= 0xDC00 && code <= 0xDFFF {
+			return true
+		}
+		i += 5
+	}
+	return false
+}
+
 // DecodeAgentSettings strictly decodes and validates agent-settings.json.
 func DecodeAgentSettings(raw []byte) (*AgentSettings, error) {
 	if len(raw) > SettingsCap {
 		return nil, configedit.Refuse("agent-settings-too-large")
 	}
-	if !utf8.Valid(raw) {
+	if !utf8.Valid(raw) || hasUnpairedSurrogate(raw) {
 		return nil, malformed()
 	}
 	parsed, err := configedit.ParseJSONObject(string(raw), false)
 	if err != nil {
 		return nil, malformed()
 	}
-	if !exactKeys(parsed, "schema_version", "revision", "reviewers", "builders", "source_revisions") {
-		return nil, malformed()
-	}
 	version, ok := parsed["schema_version"].(int64)
-	if !ok || version != 1 {
-		// Accept an integral float in case a decoder produced one.
-		if f, ok := finiteNumber(parsed["schema_version"], false, false); !ok || f != 1 || f != math.Trunc(f) {
-			return nil, malformed()
-		}
+	if !ok || (version != 1 && version != 2) {
+		return nil, malformed()
 	}
 	revision, ok := parsed["revision"].(string)
 	if !ok || !revisionRE.MatchString(revision) {
 		return nil, malformed()
 	}
-	reviewers, ok := isObject(parsed["reviewers"])
-	if !ok || !exactKeys(reviewers, "claude", "codex") ||
-		!validateReviewer(reviewers["claude"], "claude") || !validateReviewer(reviewers["codex"], "codex") {
-		return nil, malformed()
-	}
-	builders, ok := isObject(parsed["builders"])
-	if !ok || !exactKeys(builders, "default", "fallback") ||
-		!validateProfile(builders["default"]) || !validateProfile(builders["fallback"]) {
-		return nil, malformed()
-	}
-	sources, ok := isObject(parsed["source_revisions"])
+	sources, ok := parsed["source_revisions"].(map[string]any)
 	if !ok || !exactKeys(sources, "opencode.json", "opencode.jsonc") {
 		return nil, malformed()
 	}
 	for _, token := range sources {
 		text, ok := token.(string)
 		if !ok || (text != "absent" && !sha256RE.MatchString(text)) {
+			return nil, malformed()
+		}
+	}
+	reviewers, ok := parsed["reviewers"].(map[string]any)
+	if !ok {
+		return nil, malformed()
+	}
+	if version == 1 {
+		if !exactKeys(parsed, "schema_version", "revision", "reviewers", "builders", "source_revisions") {
+			return nil, malformed()
+		}
+		if !exactKeys(reviewers, "claude", "codex") ||
+			!validateReviewer(reviewers["claude"], "claude") || !validateReviewer(reviewers["codex"], "codex") {
+			return nil, malformed()
+		}
+		builders, ok := parsed["builders"].(map[string]any)
+		if !ok || !exactKeys(builders, "default", "fallback") ||
+			!validateProfile(builders["default"]) || !validateProfile(builders["fallback"]) {
+			return nil, malformed()
+		}
+		encoded, err := json.Marshal(parsed)
+		if err != nil {
+			return nil, malformed()
+		}
+		var settings AgentSettings
+		if err := json.Unmarshal(encoded, &settings); err != nil {
+			return nil, malformed()
+		}
+		settings.SchemaVersion = 1
+		settings.Reviewers.Agy = ReviewerSpec{Model: "gemini-4-neon", Effort: "high"}
+		settings.ReviewerRouting = ReviewerRouting{Claude: "codex", Codex: "claude", Agy: "codex"}
+		return &settings, nil
+	}
+	if !exactKeys(parsed, "schema_version", "revision", "reviewers", "reviewer_routing", "builders", "source_revisions") {
+		return nil, malformed()
+	}
+	if !exactKeys(reviewers, "claude", "codex", "agy") ||
+		!validateReviewer(reviewers["claude"], "claude") || !validateReviewer(reviewers["codex"], "codex") ||
+		!validateReviewer(reviewers["agy"], "agy") {
+		return nil, malformed()
+	}
+	routing, ok := parsed["reviewer_routing"].(map[string]any)
+	if !ok || !exactKeys(routing, "claude", "codex", "agy") {
+		return nil, malformed()
+	}
+	for _, lead := range []string{"claude", "codex", "agy"} {
+		runtime, ok := routing[lead].(string)
+		if !ok || !validReviewerRuntimes[runtime] {
+			return nil, malformed()
+		}
+	}
+	if parsed["builders"] != nil {
+		builders, ok := parsed["builders"].(map[string]any)
+		if !ok || !exactKeys(builders, "default", "fallback") ||
+			!validateProfile(builders["default"]) || !validateProfile(builders["fallback"]) {
 			return nil, malformed()
 		}
 	}
@@ -867,13 +995,18 @@ func MarshalSettingsEnvelope(settings *AgentSettings) ([]byte, error) {
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
-// ParseReviewersDraft validates a draft body by building a fake settings doc.
-func ParseReviewersDraft(reviewers, builders any) (*SettingsDraft, bool) {
+// ParseReviewersDraft validates a draft body against the v2 schema.
+func ParseReviewersDraft(reviewers, routing, builders any, includeBuilders bool) (*SettingsDraft, bool) {
+	var builderValue any
+	if includeBuilders {
+		builderValue = builders
+	}
 	fake := map[string]any{
-		"schema_version": int64(1),
-		"revision":       strings.Repeat("0", 32),
-		"reviewers":      reviewers,
-		"builders":       builders,
+		"schema_version":   int64(2),
+		"revision":         strings.Repeat("0", 32),
+		"reviewers":        reviewers,
+		"reviewer_routing": routing,
+		"builders":         builderValue,
 		"source_revisions": map[string]any{
 			"opencode.json": "absent", "opencode.jsonc": "absent",
 		},
@@ -886,7 +1019,14 @@ func ParseReviewersDraft(reviewers, builders any) (*SettingsDraft, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return &SettingsDraft{Reviewers: settings.Reviewers, Builders: settings.Builders}, true
+	draft := &SettingsDraft{Reviewers: settings.Reviewers, ReviewerRouting: settings.ReviewerRouting}
+	if includeBuilders {
+		if settings.Builders == nil {
+			return nil, false
+		}
+		draft.Builders = *settings.Builders
+	}
+	return draft, true
 }
 
 // NumericInt converts a validated integral JSON number to int64.

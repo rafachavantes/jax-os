@@ -12,13 +12,15 @@ import (
 
 // Intent is one validated mutation request.
 type Intent struct {
-	Kind       string
-	Reviewers  *Reviewers
-	Builders   *Builders
-	Connection *ConnectionDraft
-	Model      map[string]any
-	ModelID    string
-	Credential *CredentialRef
+	Kind            string
+	Reviewers       *Reviewers
+	ReviewerRouting *ReviewerRouting
+	Builders        *Builders
+	PreserveV1      bool
+	Connection      *ConnectionDraft
+	Model           map[string]any
+	ModelID         string
+	Credential      *CredentialRef
 }
 
 // ApplyResult is the publisher's response body.
@@ -187,14 +189,15 @@ func extraOverride(paths Paths) bool {
 func validateIntent(intent Intent) error {
 	switch intent.Kind {
 	case "save-settings":
-		if intent.Reviewers == nil || intent.Builders == nil {
+		if intent.Reviewers == nil || intent.ReviewerRouting == nil {
 			return malformed()
 		}
 		fake := map[string]any{
-			"schema_version": int64(1),
-			"revision":       strings.Repeat("0", 32),
-			"reviewers":      intent.Reviewers,
-			"builders":       intent.Builders,
+			"schema_version":   int64(2),
+			"revision":         strings.Repeat("0", 32),
+			"reviewers":        intent.Reviewers,
+			"reviewer_routing": intent.ReviewerRouting,
+			"builders":         intent.Builders,
 			"source_revisions": map[string]any{
 				"opencode.json": "absent", "opencode.jsonc": "absent",
 			},
@@ -256,6 +259,23 @@ func Preview(paths Paths, intent Intent, expected EditorRevision) (map[string]an
 func PreviewWithOptions(paths Paths, intent Intent, expected EditorRevision, options MutationOptions) (map[string]any, error) {
 	if err := validateIntent(intent); err != nil {
 		return nil, err
+	}
+	if intent.Kind == "save-settings" && intent.Builders == nil {
+		settings, err := ReadSettings(paths.Settings)
+		if err != nil {
+			return nil, err
+		}
+		currentSettingsRev := "absent"
+		if settings != nil {
+			currentSettingsRev = settings.Revision
+		}
+		if currentSettingsRev != expected.Settings {
+			return nil, configedit.Refuse("agent-settings-source-changed")
+		}
+		return map[string]any{
+			"affected": []string{},
+			"aliases":  map[string]any{"before": []aliasBinding{}, "after": []aliasBinding{}},
+		}, nil
 	}
 	settings, current, err := currentState(paths)
 	if err != nil {

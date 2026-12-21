@@ -87,7 +87,8 @@ func TestRejectedSaveLeavesFilesUntouched(t *testing.T) {
 	writeNative(t, paths.OpenCodeJSON, src)
 	revision := revisionOf(t, paths)
 	reviewers, builders := validDraft()
-	intent := Intent{Kind: "save-settings", Reviewers: &reviewers, Builders: &builders}
+	routing := validRouting()
+	intent := Intent{Kind: "save-settings", Reviewers: &reviewers, ReviewerRouting: &routing, Builders: &builders}
 	if _, err := Apply(paths, intent, revision, "99999999-9999-4999-8999-999999999999"); err == nil {
 		t.Fatal("expected profile validation refusal")
 	}
@@ -295,7 +296,7 @@ func TestSaveModelInheritsCatalogAndPrefersNativeOverride(t *testing.T) {
 	reviewers, builders := validDraft()
 	builders.Default = BuilderProfile{Connection: "xai", Model: "grok-3", Effort: &effort, Credential: CredentialRef{Kind: "native"}}
 	builders.Fallback = BuilderProfile{Connection: "xai", Model: "grok-3", Effort: &effort, Credential: CredentialRef{Kind: "native"}}
-	if _, err := ApplyWithOptions(paths, Intent{Kind: "save-settings", Reviewers: &reviewers, Builders: &builders}, revision, "22222222-2222-4222-8222-222222222222", opts); err != nil {
+	if _, err := ApplyWithOptions(paths, Intent{Kind: "save-settings", Reviewers: &reviewers, ReviewerRouting: &ReviewerRouting{Claude: "codex", Codex: "claude", Agy: "codex"}, Builders: &builders}, revision, "22222222-2222-4222-8222-222222222222", opts); err != nil {
 		t.Fatalf("save-settings with native override: %v", err)
 	}
 	set, err = LoadSources(paths)

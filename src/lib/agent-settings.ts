@@ -1,4 +1,4 @@
-import modelDefaults from "../../workflow/fixtures/model-defaults-v1.json";
+import modelDefaults from "../../workflow/fixtures/model-defaults-v2.json";
 
 export const SETTINGS_CAP = 128 * 1024;
 export const CONNECTION_ADAPTERS = ["xai", "openrouter", "openai-compatible"] as const;
@@ -77,6 +77,8 @@ export type RoutingDraft = {
   quantizations?: string[] | null;
 };
 export type ReviewerSpec = { model: string; effort: string };
+export type ReviewerRuntime = "claude" | "codex" | "agy";
+export type ReviewerRouting = { claude: ReviewerRuntime; codex: ReviewerRuntime; agy: ReviewerRuntime };
 export type BuilderProfile = {
   connection: string;
   model: string;
@@ -85,18 +87,21 @@ export type BuilderProfile = {
   routing: Routing | null;
 };
 export type AgentSettings = {
-  schema_version: 1;
+  schema_version: 1 | 2;
   revision: string;
-  reviewers: { claude: ReviewerSpec; codex: ReviewerSpec };
-  builders: { default: BuilderProfile; fallback: BuilderProfile };
+  reviewers: { claude: ReviewerSpec; codex: ReviewerSpec; agy: ReviewerSpec };
+  reviewer_routing: ReviewerRouting;
+  builders: { default: BuilderProfile; fallback: BuilderProfile } | null;
   source_revisions: SourceRevisions;
 };
 export type SettingsDraft = {
   reviewers: AgentSettings["reviewers"];
-  builders: AgentSettings["builders"];
+  reviewer_routing: ReviewerRouting;
+  builders: { default: BuilderProfile; fallback: BuilderProfile };
 };
 
-const ROOT_KEYS = ["schema_version", "revision", "reviewers", "builders", "source_revisions"] as const;
+const ROOT_KEYS_V1 = ["schema_version", "revision", "reviewers", "builders", "source_revisions"] as const;
+const ROOT_KEYS_V2 = ["schema_version", "revision", "reviewers", "reviewer_routing", "builders", "source_revisions"] as const;
 const REVIEWER_FIELD_KEYS = ["model", "effort"] as const;
 const PROFILE_KEYS = ["connection", "model", "effort", "credential", "routing"] as const;
 const SOURCE_FILES = ["opencode.json", "opencode.jsonc"] as const;
@@ -134,9 +139,12 @@ const NATIVE_ENV = new Set([
 ]);
 export const CLAUDE_REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const CODEX_REVIEWER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
-const REVIEWER_EFFORTS: Record<"claude" | "codex", Set<string>> = {
+export const AGY_REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export const REVIEWER_RUNTIMES: readonly ReviewerRuntime[] = ["claude", "codex", "agy"];
+const REVIEWER_EFFORTS: Record<ReviewerRuntime, Set<string>> = {
   claude: new Set<string>(CLAUDE_REVIEWER_EFFORTS),
   codex: new Set<string>(CODEX_REVIEWER_EFFORTS),
+  agy: new Set<string>(AGY_REVIEWER_EFFORTS),
 };
 const CONNECTION_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const EFFORT_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -147,10 +155,34 @@ const JAX_ENV_RE = /^JAX_PROVIDER_[A-Z0-9_]+_API_KEY$/;
 const NUM = Symbol("jsonNum");
 type JsonNum = { [NUM]: true; int: boolean; v: number };
 
+const REVIEWER_PREFERENCE: Record<ReviewerRuntime, readonly ReviewerRuntime[]> = {
+  claude: ["codex", "agy", "claude"],
+  codex: ["claude", "agy", "codex"],
+  agy: ["codex", "claude", "agy"],
+};
+
+export function defaultReviewerRouting(agents: {
+  claude: boolean;
+  codex: boolean;
+  agy: boolean;
+}): ReviewerRouting {
+  const pick = (lead: ReviewerRuntime): ReviewerRuntime =>
+    REVIEWER_PREFERENCE[lead].find((runtime) => agents[runtime]) ?? REVIEWER_PREFERENCE[lead][0];
+  return { claude: pick("claude"), codex: pick("codex"), agy: pick("agy") };
+}
+
+export const DefaultReviewerRouting = defaultReviewerRouting;
+
 export const BOOTSTRAP_DRAFT: SettingsDraft = {
   reviewers: {
     claude: { ...modelDefaults.reviewers.claude },
     codex: { ...modelDefaults.reviewers.codex },
+    agy: { ...modelDefaults.reviewers.agy },
+  },
+  reviewer_routing: {
+    claude: modelDefaults.reviewer_routing.claude as ReviewerRuntime,
+    codex: modelDefaults.reviewer_routing.codex as ReviewerRuntime,
+    agy: modelDefaults.reviewer_routing.agy as ReviewerRuntime,
   },
   // No factory builder model: the user picks one in /settings before the first `jaxflow build`.
   builders: {
@@ -276,10 +308,25 @@ function profile(value: unknown): void {
   routing(obj.routing);
 }
 
-function reviewer(value: unknown, runtime: "claude" | "codex"): void {
+function reviewer(value: unknown, runtime: ReviewerRuntime): void {
   const obj = exactKeys(value, REVIEWER_FIELD_KEYS);
   requireModel(obj.model);
   if (typeof obj.effort !== "string" || !REVIEWER_EFFORTS[runtime].has(obj.effort)) malformed();
+}
+
+function reviewerRouting(value: unknown): void {
+  const obj = exactKeys(value, ["claude", "codex", "agy"]);
+  for (const lead of ["claude", "codex", "agy"] as const) {
+    const target = obj[lead];
+    if (typeof target !== "string" || !REVIEWER_RUNTIMES.includes(target as ReviewerRuntime)) malformed();
+  }
+}
+
+function sourceRevisions(value: unknown): void {
+  const sources = exactKeys(value, SOURCE_FILES);
+  for (const token of Object.values(sources)) {
+    if (token !== "absent" && (typeof token !== "string" || !SHA256_RE.test(token))) malformed();
+  }
 }
 
 function parseStrictJson(text: string): unknown {
@@ -469,22 +516,56 @@ export function decodeAgentSettings(raw: Uint8Array): AgentSettings {
   } catch {
     malformed();
   }
-  const root = exactKeys(parsed, ROOT_KEYS);
-  if (!isNum(root.schema_version) || !root.schema_version.int || root.schema_version.v !== 1) {
-    malformed();
+  const parsedObj = isObj(parsed) ? parsed : malformed();
+  const version = parsedObj.schema_version;
+  if (!isNum(version) || !version.int || (version.v !== 1 && version.v !== 2)) malformed();
+  if (version.v === 1) {
+    const root = exactKeys(parsedObj, ROOT_KEYS_V1);
+    if (typeof root.revision !== "string" || !REVISION_RE.test(root.revision)) malformed();
+    const reviewers = exactKeys(root.reviewers, ["claude", "codex"]);
+    reviewer(reviewers.claude, "claude");
+    reviewer(reviewers.codex, "codex");
+    const builders = exactKeys(root.builders, ["default", "fallback"]);
+    profile(builders.default);
+    profile(builders.fallback);
+    sourceRevisions(root.source_revisions);
+    const base = unwrap(parsedObj) as {
+      revision: string;
+      reviewers: { claude: ReviewerSpec; codex: ReviewerSpec };
+      builders: { default: BuilderProfile; fallback: BuilderProfile };
+      source_revisions: SourceRevisions;
+    };
+    return {
+      schema_version: 1,
+      revision: base.revision,
+      reviewers: {
+        claude: base.reviewers.claude,
+        codex: base.reviewers.codex,
+        agy: { model: modelDefaults.reviewers.agy.model, effort: modelDefaults.reviewers.agy.effort },
+      },
+      reviewer_routing: {
+        claude: modelDefaults.reviewer_routing.claude as ReviewerRuntime,
+        codex: modelDefaults.reviewer_routing.codex as ReviewerRuntime,
+        agy: modelDefaults.reviewer_routing.agy as ReviewerRuntime,
+      },
+      builders: base.builders,
+      source_revisions: base.source_revisions,
+    };
   }
+  const root = exactKeys(parsedObj, ROOT_KEYS_V2);
   if (typeof root.revision !== "string" || !REVISION_RE.test(root.revision)) malformed();
-  const reviewers = exactKeys(root.reviewers, ["claude", "codex"]);
+  const reviewers = exactKeys(root.reviewers, ["claude", "codex", "agy"]);
   reviewer(reviewers.claude, "claude");
   reviewer(reviewers.codex, "codex");
-  const builders = exactKeys(root.builders, ["default", "fallback"]);
-  profile(builders.default);
-  profile(builders.fallback);
-  const sources = exactKeys(root.source_revisions, SOURCE_FILES);
-  for (const token of Object.values(sources)) {
-    if (token !== "absent" && (typeof token !== "string" || !SHA256_RE.test(token))) malformed();
+  reviewer(reviewers.agy, "agy");
+  reviewerRouting(root.reviewer_routing);
+  if (root.builders !== null) {
+    const builders = exactKeys(root.builders, ["default", "fallback"]);
+    profile(builders.default);
+    profile(builders.fallback);
   }
-  return unwrap(parsed) as AgentSettings;
+  sourceRevisions(root.source_revisions);
+  return unwrap(parsedObj) as AgentSettings;
 }
 
 export function referencedProfiles(
@@ -493,6 +574,7 @@ export function referencedProfiles(
   modelId?: string,
 ): ProfileName[] {
   const names: ProfileName[] = [];
+  if (!settings.builders) return names;
   for (const name of ["default", "fallback"] as const) {
     const row = settings.builders[name];
     if (row.connection !== connectionId) continue;
@@ -599,12 +681,20 @@ export function validateModelInput(value: unknown): value is ModelInput {
   return true;
 }
 
-export function previewFingerprint(draft: SettingsDraft, revision: EditorRevision | null): string | null {
+export function previewFingerprint(
+  draft: SettingsDraft,
+  revision: EditorRevision | null,
+  includeBuilders = true,
+): string | null {
   if (!revision) return null;
-  const { reviewers, builders } = draft;
+  const { reviewers, reviewer_routing, builders } = draft;
   const { settings, sources } = revision;
   try {
-    return JSON.stringify({ reviewers, builders, settings, sources });
+    return JSON.stringify(
+      includeBuilders
+        ? { reviewers, reviewer_routing, builders, settings, sources }
+        : { reviewers, reviewer_routing, settings },
+    );
   } catch {
     return null;
   }
@@ -630,12 +720,23 @@ function validReviewerModel(model: unknown): model is string {
   return ![...model].some(isControlOrSpace) && new TextEncoder().encode(model).length <= 256;
 }
 
+export function isValidReviewerSpec(runtime: ReviewerRuntime, spec: ReviewerSpec): boolean {
+  if (!spec || typeof spec !== "object") return false;
+  return validReviewerModel(spec.model) && REVIEWER_EFFORTS[runtime].has(spec.effort);
+}
+
 // `builders` false = the builder section is hidden (OpenCode off): its profiles are saved unchanged and not validated.
 export function draftIsValid(draft: SettingsDraft, connections: ConnectionChoice[], builders = true): boolean {
-  for (const runtime of ["claude", "codex"] as const) {
-    const spec = draft.reviewers[runtime];
-    if (!validReviewerModel(spec.model)) return false;
-    if (!REVIEWER_EFFORTS[runtime].has(spec.effort)) return false;
+  const reviewers = draft.reviewers;
+  if (!reviewers) return false;
+  for (const runtime of REVIEWER_RUNTIMES) {
+    if (!isValidReviewerSpec(runtime, reviewers[runtime])) return false;
+  }
+  const routing = draft.reviewer_routing;
+  if (!routing) return false;
+  for (const lead of REVIEWER_RUNTIMES) {
+    const target = routing[lead];
+    if (typeof target !== "string" || !REVIEWER_RUNTIMES.includes(target as ReviewerRuntime)) return false;
   }
   if (!builders) return true;
   const selectable = selectableConnections(connections);
@@ -673,12 +774,37 @@ export function nextToolsTab(current: ToolsTab, key: string, tabs: readonly Tool
   return current;
 }
 
-export function saveIsStale(expected: EditorRevision, server: EditorRevision): boolean {
+export function saveIsStale(
+  expected: EditorRevision,
+  server: EditorRevision,
+  includeSources = true,
+): boolean {
+  if (expected.settings !== server.settings) return true;
+  if (!includeSources) return false;
   return (
-    expected.settings !== server.settings
-    || expected.sources["opencode.json"] !== server.sources["opencode.json"]
+    expected.sources["opencode.json"] !== server.sources["opencode.json"]
     || expected.sources["opencode.jsonc"] !== server.sources["opencode.jsonc"]
   );
+}
+
+export function buildAgentSettingsSavePayload(
+  expected: EditorRevision,
+  draft: SettingsDraft,
+  opencodeEnabled: boolean,
+): {
+  action: "save";
+  expected: EditorRevision;
+  reviewers: SettingsDraft["reviewers"];
+  reviewer_routing: ReviewerRouting;
+  builders?: SettingsDraft["builders"];
+} {
+  const base = {
+    action: "save" as const,
+    expected,
+    reviewers: draft.reviewers,
+    reviewer_routing: draft.reviewer_routing,
+  };
+  return opencodeEnabled ? { ...base, builders: draft.builders } : base;
 }
 
 export function isSelectableConnection(c: ConnectionChoice): boolean {

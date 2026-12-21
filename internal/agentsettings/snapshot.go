@@ -240,7 +240,7 @@ func connectionHealth(native map[string]any, auth string, status string, entry *
 
 func usedBy(settings *AgentSettings, connection, model string, matchModel bool) []ProfileName {
 	out := []ProfileName{}
-	if settings == nil {
+	if settings == nil || settings.Builders == nil {
 		return out
 	}
 	for _, name := range []ProfileName{ProfileDefault, ProfileFallback} {

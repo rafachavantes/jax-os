@@ -132,6 +132,9 @@ func SelectBuilderProfile(e *Env, fallback bool, builder, model, effort string) 
 	if saved == nil {
 		return BuilderSelection{}, Refuse("agent-settings-uninitialized", "hint: no builder model is configured; pick one in /settings (Agents) and save, then retry")
 	}
+	if saved.Builders == nil {
+		return BuilderSelection{}, Refuse("agent-settings-uninitialized", "hint: no builder model is configured; pick one in /settings (Agents) and save, then retry")
+	}
 	if (builder != "" && builder != "opencode-builder") || model != "" || effort != "" {
 		return BuilderSelection{}, Refuse("agent-settings-override")
 	}

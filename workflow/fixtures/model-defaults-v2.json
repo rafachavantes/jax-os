@@ -1,0 +1,21 @@
+{
+  "reviewers": {
+    "claude": {
+      "model": "sonnet",
+      "effort": "xhigh"
+    },
+    "codex": {
+      "model": "gpt-5.6-luna",
+      "effort": "xhigh"
+    },
+    "agy": {
+      "model": "gemini-4-neon",
+      "effort": "high"
+    }
+  },
+  "reviewer_routing": {
+    "claude": "codex",
+    "codex": "claude",
+    "agy": "codex"
+  }
+}

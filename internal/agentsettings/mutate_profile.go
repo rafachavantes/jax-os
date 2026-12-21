@@ -64,6 +64,9 @@ func requireRouting(saved, observed map[string]any, required bool) error {
 }
 
 func resolveProfile(settings *AgentSettings, name ProfileName, effective map[string]any, fallbackNPM func(string) string) error {
+	if settings.Builders == nil {
+		return nil
+	}
 	profile := settings.Builders.Default
 	if name == ProfileFallback {
 		profile = settings.Builders.Fallback

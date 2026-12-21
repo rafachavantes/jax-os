@@ -37,10 +37,82 @@
       "text": "{\"schema_version\":true,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"}},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
     },
     {
-      "name": "schema-version-2",
+      "name": "schema-version-3",
       "expect": "agent-settings-malformed",
       "kind": "utf8",
-      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"}},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+      "text": "{\"schema_version\":3,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"}},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "valid-v2-file",
+      "expect": null,
+      "kind": "file",
+      "path": "agent-settings-v2.json"
+    },
+    {
+      "name": "valid-v2-null-builders",
+      "expect": null,
+      "kind": "utf8",
+      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"high\"}},\"reviewer_routing\":{\"claude\":\"codex\",\"codex\":\"claude\",\"agy\":\"codex\"},\"builders\":null,\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "valid-v2-same-runtime-routing",
+      "expect": null,
+      "kind": "utf8",
+      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"high\"}},\"reviewer_routing\":{\"claude\":\"claude\",\"codex\":\"codex\",\"agy\":\"agy\"},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "schema-version-2-float",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":2.0,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"high\"}},\"reviewer_routing\":{\"claude\":\"codex\",\"codex\":\"claude\",\"agy\":\"codex\"},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v1-with-routing-rejected",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":1,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"}},\"reviewer_routing\":{\"claude\":\"codex\",\"codex\":\"claude\",\"agy\":\"codex\"},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v1-with-agy-reviewer-rejected",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":1,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"high\"}},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v1-null-builders-rejected",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":1,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"}},\"builders\":null,\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v2-missing-routing",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"high\"}},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v2-extra-routing-key",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"high\"}},\"reviewer_routing\":{\"claude\":\"codex\",\"codex\":\"claude\",\"agy\":\"codex\",\"gemini\":\"claude\"},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v2-invalid-routing-value",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"high\"}},\"reviewer_routing\":{\"claude\":\"gemini\",\"codex\":\"claude\",\"agy\":\"codex\"},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v2-missing-agy-reviewer",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"}},\"reviewer_routing\":{\"claude\":\"codex\",\"codex\":\"claude\",\"agy\":\"codex\"},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
+    },
+    {
+      "name": "v2-invalid-agy-effort",
+      "expect": "agent-settings-malformed",
+      "kind": "utf8",
+      "text": "{\"schema_version\":2,\"revision\":\"11111111111111111111111111111111\",\"reviewers\":{\"claude\":{\"model\":\"sonnet\",\"effort\":\"xhigh\"},\"codex\":{\"model\":\"gpt-5.6-luna\",\"effort\":\"xhigh\"},\"agy\":{\"model\":\"gemini-4-neon\",\"effort\":\"max\"}},\"reviewer_routing\":{\"claude\":\"codex\",\"codex\":\"claude\",\"agy\":\"codex\"},\"builders\":{\"default\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"env\",\"env\":\"JAX_PROVIDER_FIXTURE_API_KEY\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":true}},\"fallback\":{\"connection\":\"fixture\",\"model\":\"wire-real-model\",\"effort\":\"high\",\"credential\":{\"kind\":\"native\"},\"routing\":{\"sort\":\"price\",\"allow_fallbacks\":false}}},\"source_revisions\":{\"opencode.json\":\"absent\",\"opencode.jsonc\":\"absent\"}}"
     },
     {
       "name": "too-large",

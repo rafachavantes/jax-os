@@ -99,7 +99,7 @@ func resolveManagedLaunch(e *Env, manifest map[string]any, worktree, manifestPat
 		code, _ := configedit.CodeOf(err)
 		return nil, nil, Refuse(code)
 	}
-	if settings == nil {
+	if settings == nil || settings.Builders == nil {
 		return nil, nil, Refuse("agent-settings-uninitialized")
 	}
 	if err := requireSourceRevisions(e, settings); err != nil {
