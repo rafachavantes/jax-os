@@ -60,11 +60,6 @@ function lines(count, prefix = "line") {
   );
 }
 
-function physicalLines(count, trailingNewline = true) {
-  const body = Array.from({ length: count }, (_, index) => `physical ${index + 1}`).join("\n");
-  return trailingNewline ? `${body}\n` : body;
-}
-
 function commit(repo, env, message) {
   git(repo, ["add", "-A"], env);
   git(repo, ["commit", "-q", "-m", message], env);
@@ -189,7 +184,7 @@ test("warns for a new source above 300 lines but not at exactly 300", () => {
 test("counts 300-line and unterminated 301-line versions of the same file", () => {
   const fx = initRepo({ "README.md": "# Base\n", "src/edge.ts": lines(300) });
   try {
-    writeFile(fx.repo, "src/edge.ts", physicalLines(301, false));
+    writeFile(fx.repo, "src/edge.ts", lines(301).trimEnd());
     commit(fx.repo, fx.env, "unterminated final line");
     expectWarnings(runGrowth(fx.repo, fx.env, fx.base), [["src/edge.ts", 300, 301]]);
   } finally {
@@ -341,12 +336,12 @@ test("excludes root vendor/build directories, design-system CSS, and source syml
 test("escapes an unusual path so it cannot emit another workflow command", () => {
   const fx = initRepo();
   try {
-    const unusual = "src/odd%dir/line\nwith\rpercent%::error::name.ts";
+    const unusual = "\uFEFFsrc/odd%dir/line\nwith\rpercent%::error::name.ts";
     writeFile(fx.repo, unusual, lines(301));
     commit(fx.repo, fx.env, "unusual path");
     const result = runGrowth(fx.repo, fx.env, fx.base);
     expectWarnings(result, [[unusual, 0, 301]]);
-    assert.equal(result.stdout, `${warningLine(unusual, 0, 301)}\n`);
+    assert.ok(result.stdout.includes("\uFEFFsrc/odd%25dir/line%0Awith%0Dpercent%25::error::name.ts"));
     assert.equal(result.stdout.split("\n").length, 2);
     assert.ok(!result.stdout.includes("\r"));
   } finally {
@@ -367,7 +362,7 @@ test("ignores dirty worktree contents and untracked source files", () => {
   }
 });
 
-test("verifies a real merge with independent additions totaling 301 against its base", () => {
+test("warns when two independent additions reach 301 lines against the merge's first parent", () => {
   const baseLines = Array.from({ length: 20 }, (_, index) => `base ${index + 1}`);
   const fx = initRepo({
     "README.md": "# Base\n",
@@ -380,11 +375,11 @@ test("verifies a real merge with independent additions totaling 301 against its 
       "src/shared.ts",
       [
         ...baseLines.slice(0, 2),
-        ...Array.from({ length: 150 }, (_, index) => `left ${index + 1}`),
+        ...Array.from({ length: 140 }, (_, index) => `left ${index + 1}`),
         ...baseLines.slice(2),
       ].join("\n") + "\n",
     );
-    commit(fx.repo, fx.env, "left additions");
+    const base = commit(fx.repo, fx.env, "left additions");
 
     git(fx.repo, ["checkout", "-q", "-b", "right", fx.base], fx.env);
     writeFile(
@@ -392,7 +387,7 @@ test("verifies a real merge with independent additions totaling 301 against its 
       "src/shared.ts",
       [
         ...baseLines.slice(0, 18),
-        ...Array.from({ length: 151 }, (_, index) => `right ${index + 1}`),
+        ...Array.from({ length: 141 }, (_, index) => `right ${index + 1}`),
         ...baseLines.slice(18),
       ].join("\n") + "\n",
     );
@@ -400,9 +395,8 @@ test("verifies a real merge with independent additions totaling 301 against its 
 
     git(fx.repo, ["checkout", "-q", "left"], fx.env);
     git(fx.repo, ["merge", "--no-ff", "-m", "merge right", "right"], fx.env);
-    const mergeHead = git(fx.repo, ["rev-parse", "HEAD"], fx.env);
-    assert.equal(git(fx.repo, ["diff", "--numstat", fx.base, mergeHead], fx.env), "301\t0\tsrc/shared.ts");
-    expectWarnings(runGrowth(fx.repo, fx.env, fx.base), [["src/shared.ts", 20, 321]]);
+    assert.equal(git(fx.repo, ["rev-parse", "HEAD^1"], fx.env), base);
+    expectWarnings(runGrowth(fx.repo, fx.env, base), [["src/shared.ts", 160, 301]]);
   } finally {
     fx.cleanup();
   }

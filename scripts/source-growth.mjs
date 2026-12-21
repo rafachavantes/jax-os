@@ -30,7 +30,7 @@ const SOURCE_SUFFIXES = [
   ".sql",
 ];
 
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class UnavailableComparison extends Error {}
 
@@ -128,17 +128,8 @@ function buildPlans(entries) {
     if (entry.statusType === "D") continue;
     if (!isSourcePath(entry.path, entry.newMode)) continue;
     if (entry.newOid === ZERO_OID) unavailable();
-    let beforeOid = null;
-    const usesPreviousSource = entry.statusType === "R" || entry.statusType === "C";
-    if (usesPreviousSource) {
-      if (isSourcePath(entry.oldPath, entry.oldMode) && entry.oldOid !== ZERO_OID) {
-        beforeOid = entry.oldOid;
-      }
-    } else if (entry.statusType !== "A") {
-      if (isSourcePath(entry.path, entry.oldMode) && entry.oldOid !== ZERO_OID) {
-        beforeOid = entry.oldOid;
-      }
-    }
+    const beforeOid = isSourcePath(entry.oldPath, entry.oldMode) && entry.oldOid !== ZERO_OID
+      ? entry.oldOid : null;
     const plan = { path: entry.path, beforeOid, afterOid: entry.newOid };
     plans.push(plan);
     neededOids.add(plan.afterOid);
