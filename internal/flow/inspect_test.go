@@ -266,6 +266,37 @@ func TestRunResultCancelledInterruptedAndReport(t *testing.T) {
 	}
 }
 
+func TestRunResultReviewerSameRuntimePrintsNoFallbackLine(t *testing.T) {
+	e, out, _ := testEnv(t)
+	e.DBPath = makeLedger(t)
+	repo := filepath.Join(e.AllowlistRoot, "repo")
+	runID := "aaaaaaaaaaaa"
+	insertEvent(t, e.DBPath, runID, "p", "reviewer", "run-started", map[string]any{
+		"kind": "spec", "repo": repo, "session": "s", "caller": "claude", "runtime": "claude",
+	})
+	reportDir := filepath.Join(repo, ".local", "reports")
+	if err := os.MkdirAll(reportDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(reportDir, runID+".md")
+	if err := os.WriteFile(reportPath, []byte("# report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	insertEvent(t, e.DBPath, runID, "p", "reviewer", "run-finished", map[string]any{
+		"contract_status": "ok", "verdict": "approve", "report_path": reportPath,
+	})
+	got, err := RunResultCmd(e, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "reviewer_runtime:") || strings.Contains(out.String(), "(fallback") {
+		t.Fatalf("fallback line printed: %q", out.String())
+	}
+	if !strings.Contains(got, "# report") {
+		t.Fatalf("report = %q", got)
+	}
+}
+
 func TestRunCancelWorkerWinsSpoolWinsSynthetic(t *testing.T) {
 	e, _, _ := testEnv(t)
 	e.DBPath = makeLedger(t)
@@ -411,7 +442,7 @@ func TestRunWaitPrioritiesAndRefusals(t *testing.T) {
 	session := "00000000-0000-4000-8000-000000000001"
 	runID := "aaaaaaaaaaaa"
 	insertEvent(t, e.DBPath, runID, "p", "builder", "run-started", map[string]any{
-		"kind": "build", "repo": repo, "caller_session": session, "fallback": "codex off",
+		"kind": "build", "repo": repo, "caller_session": session,
 	})
 	callbacks := filepath.Join(e.JaxosHome, "callbacks")
 	sessionDir := filepath.Join(callbacks, session)
@@ -432,8 +463,8 @@ func TestRunWaitPrioritiesAndRefusals(t *testing.T) {
 
 	insertEvent(t, e.DBPath, runID, "p", "builder", "run-finished", map[string]any{"contract_status": "ok", "result": "success", "report_path": "/r.md"})
 	got, err = RunWait(e, runID, 50*time.Millisecond)
-	if err != nil || !strings.Contains(got, "finished — success") || !strings.Contains(got, " — /r.md") || !strings.Contains(got, "(fallback: codex off)") {
-		t.Fatalf("db fallback = %q %v", got, err)
+	if err != nil || !strings.Contains(got, "finished — success") || !strings.Contains(got, " — /r.md") || strings.Contains(got, "(fallback") {
+		t.Fatalf("db finished = %q %v", got, err)
 	}
 
 	// No DB row: spool fallback with ledger pending.

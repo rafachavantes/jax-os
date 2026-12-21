@@ -16,6 +16,8 @@ const (
 	defaultReviewerClaudeEffort = "xhigh"
 	defaultReviewerCodexModel   = "gpt-5.6-luna"
 	defaultReviewerCodexEffort  = "xhigh"
+	defaultReviewerAgyModel     = "gemini-4-neon"
+	defaultReviewerAgyEffort    = "high"
 )
 
 var projectRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -28,11 +30,12 @@ var builderRuntimes = map[string]bool{
 	"opencode-builder": true, "opencode-grok": true, "opencode-deepseek": true,
 }
 
-var reviewerRuntimes = map[string]bool{"codex": true, "claude": true}
+var reviewerRuntimes = map[string]bool{"codex": true, "claude": true, "agy": true}
 
 var reviewerEfforts = map[string]map[string]bool{
 	"claude": {"low": true, "medium": true, "high": true, "xhigh": true, "max": true},
 	"codex":  {"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true},
+	"agy":    {"low": true, "medium": true, "high": true, "xhigh": true},
 }
 
 // PreflightArgs carries the identity fields the shared preflight validates.

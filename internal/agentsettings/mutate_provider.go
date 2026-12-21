@@ -140,7 +140,7 @@ func (p *projectState) projectProvider(intent Intent, settings *AgentSettings, a
 			}
 		}
 		mid := intent.Model["id"].(string)
-		if settings != nil {
+		if settings != nil && settings.Builders != nil {
 			for _, name := range []string{"default", "fallback"} {
 				row := settings.Builders.Default
 				if name == "fallback" {

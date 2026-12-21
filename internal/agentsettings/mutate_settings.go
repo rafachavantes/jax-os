@@ -1,6 +1,8 @@
 package agentsettings
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/configedit"
@@ -114,13 +116,48 @@ func candidateSources(texts map[string]*string) SourceRevisions {
 	return sources
 }
 
-func settingsDocument(reviewers Reviewers, builders Builders, operationID string, texts map[string]*string) ([]byte, string, error) {
+func settingsDocument(reviewers Reviewers, routing ReviewerRouting, builders *Builders, operationID string, sources SourceRevisions) ([]byte, string, error) {
 	revision := strings.ReplaceAll(operationID, "-", "")
-	doc := AgentSettings{SchemaVersion: 1, Revision: revision, Reviewers: reviewers, Builders: builders, SourceRevisions: candidateSources(texts)}
+	doc := AgentSettings{SchemaVersion: 2, Revision: revision, Reviewers: reviewers, ReviewerRouting: routing, Builders: builders, SourceRevisions: sources}
 	encoded, err := MarshalSettingsEnvelope(&doc)
 	if err != nil {
 		return nil, "", malformed()
 	}
+	encoded = append(encoded, '\n')
+	if _, err := DecodeAgentSettings(encoded); err != nil {
+		return nil, "", malformed()
+	}
+	return encoded, revision, nil
+}
+
+type agentSettingsV1 struct {
+	SchemaVersion int    `json:"schema_version"`
+	Revision      string `json:"revision"`
+	Reviewers     struct {
+		Claude ReviewerSpec `json:"claude"`
+		Codex  ReviewerSpec `json:"codex"`
+	} `json:"reviewers"`
+	Builders        Builders        `json:"builders"`
+	SourceRevisions SourceRevisions `json:"source_revisions"`
+}
+
+func settingsDocumentV1(reviewers Reviewers, builders Builders, operationID string, sources SourceRevisions) ([]byte, string, error) {
+	revision := strings.ReplaceAll(operationID, "-", "")
+	doc := agentSettingsV1{
+		SchemaVersion:   1,
+		Revision:        revision,
+		Builders:        builders,
+		SourceRevisions: sources,
+	}
+	doc.Reviewers.Claude = reviewers.Claude
+	doc.Reviewers.Codex = reviewers.Codex
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		return nil, "", malformed()
+	}
+	encoded := bytes.TrimRight(buf.Bytes(), "\n")
 	encoded = append(encoded, '\n')
 	if _, err := DecodeAgentSettings(encoded); err != nil {
 		return nil, "", malformed()

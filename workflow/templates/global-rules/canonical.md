@@ -35,9 +35,13 @@ downgrade a HIGH that does not meet that bar, writing the reason in the triage.
 - A finding returning for the 3rd time = change the design, not another round.
 
 Builders and reviewers use the saved settings in `/settings` → Agents (runtime,
-model, effort). Reviewers use the opposite runtime from whoever wrote the document
-under review. If the opposite runtime is not installed, the review runs on the same
-runtime in a fresh session with no prior context (still cold).
+model, effort). Each tech lead routes to a configured enabled reviewer agent
+(`claude`, `codex`, or `agy`); cross-model routing is the default, and an intentional
+same-runtime assignment still runs in a fresh cold session. A single run can override
+the saved routing with `jaxflow review --reviewer <claude|codex|agy>`. If jaxflow
+refuses `reviewer-agent-disabled`, ask the owner which enabled agent to use for this
+run and re-dispatch with `--reviewer <chosen>`, repeating on each review until the
+owner updates `/settings` → Agents; there is no silent fallback.
 
 ## Merge approval (global rule)
 

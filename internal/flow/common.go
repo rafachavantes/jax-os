@@ -341,7 +341,7 @@ func SessionName(project, role, runID string) string {
 
 // FormatCallbackLine is the ONE [JAXFLOW] line formatter shared by wait and the
 // worker's callback.
-func FormatCallbackLine(kind, runID, outcome string, stage, diagnostic, contractStatus, reportPath *string, ledgerPending bool, fallback string) string {
+func FormatCallbackLine(kind, runID, outcome string, stage, diagnostic, contractStatus, reportPath *string, ledgerPending bool) string {
 	line := fmt.Sprintf("[JAXFLOW] %s %s finished — %s", kind, runID, outcome)
 	if stage != nil {
 		diagnosticText := ""
@@ -360,9 +360,6 @@ func FormatCallbackLine(kind, runID, outcome string, stage, diagnostic, contract
 	}
 	if ledgerPending {
 		line += " · ledger pending"
-	}
-	if fallback != "" {
-		line += " (fallback: " + fallback + ")"
 	}
 	return line
 }

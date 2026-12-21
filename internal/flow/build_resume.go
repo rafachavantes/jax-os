@@ -150,7 +150,7 @@ func resumeProfile(e *Env, args BuildArgs, prior map[string]any) (string, string
 	if readErr != nil {
 		return "", "", "", Refuse("agent-settings-permissions")
 	}
-	if saved == nil {
+	if saved == nil || saved.Builders == nil {
 		return "", "", "", Refuse("agent-settings-uninitialized")
 	}
 	profileName := resumeProfileName(args, prior)

@@ -50,19 +50,7 @@ func runtimeArgv(runtime, role, repo, promptPath, lastMessagePath, model, effort
 		}, nil
 	}
 	if runtime == "claude" && role == "reviewer" {
-		seen := []string{}
-		for _, entry := range append([]string{repo}, extraReadDirs...) {
-			duplicate := false
-			for _, existing := range seen {
-				if existing == entry {
-					duplicate = true
-					break
-				}
-			}
-			if !duplicate {
-				seen = append(seen, entry)
-			}
-		}
+		seen := dedupeRoots(repo, extraReadDirs)
 		tools := []string{"--tools", "Read,Glob,Grep"}
 		if len(diffRange) == 2 {
 			base, head := diffRange[0], diffRange[1]

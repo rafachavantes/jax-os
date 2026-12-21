@@ -178,6 +178,9 @@ func resolveManagedProfile(settings *agentsettings.AgentSettings, profileName st
 	if profileName != "default" && profileName != "fallback" || effective == nil {
 		return nil, configedit.Refuse("agent-profile-conflict")
 	}
+	if settings.Builders == nil {
+		return nil, configedit.Refuse("agent-settings-uninitialized")
+	}
 	profile := settings.Builders.Default
 	if profileName == "fallback" {
 		profile = settings.Builders.Fallback

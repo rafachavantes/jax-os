@@ -41,7 +41,6 @@ func RunWait(e *Env, runID string, timeout time.Duration) (string, error) {
 		kind = started.Role
 	}
 	repo := strValue(payload, "repo")
-	fallback := strValue(payload, "fallback")
 	deadline := time.Now().Add(timeout)
 	for {
 		if lineFile, ok := callbackLineFile(e, callerSession, runID); ok {
@@ -58,11 +57,11 @@ func RunWait(e *Env, runID string, timeout time.Duration) (string, error) {
 			finished, err := l2.LoadFinished(runID)
 			_ = l2.Close()
 			if err == nil && finished != nil {
-				return finishedLine(kind, runID, started.Role, finished, false, fallback), nil
+				return finishedLine(kind, runID, started.Role, finished, false), nil
 			}
 		}
 		if spooled, ok := spooledFinishedPayload(repo, runID, e.AllowlistRoot); ok {
-			return finishedLine(kind, runID, started.Role, spooled, true, fallback), nil
+			return finishedLine(kind, runID, started.Role, spooled, true), nil
 		}
 		if !time.Now().Before(deadline) {
 			return "[JAXFLOW] " + kind + " " + runID + " wait expired — run may still be going — use jaxflow status/result " + runID, nil
@@ -182,7 +181,7 @@ func spooledFinishedPayload(repo, runID, allowlistRoot string) (map[string]any, 
 	return payload, true
 }
 
-func finishedLine(kind, runID, role string, payload map[string]any, ledgerPending bool, fallback string) string {
+func finishedLine(kind, runID, role string, payload map[string]any, ledgerPending bool) string {
 	status := strValue(payload, "contract_status")
 	outcome := ""
 	if status == "cancelled" {
@@ -215,5 +214,5 @@ func finishedLine(kind, runID, role string, payload map[string]any, ledgerPendin
 		s := dash(v)
 		reportPath = &s
 	}
-	return FormatCallbackLine(kind, runID, outcome, stage, diagnostic, contractStatus, reportPath, ledgerPending, fallback)
+	return FormatCallbackLine(kind, runID, outcome, stage, diagnostic, contractStatus, reportPath, ledgerPending)
 }

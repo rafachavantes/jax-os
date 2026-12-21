@@ -60,6 +60,7 @@ function render(connections: ConnectionChoice[], busy = false) {
     revision: REV,
     connections,
     settingsPresent: true,
+    buildersPresent: true,
     busy,
     resetEpoch: 0,
     setBusy: vi.fn(),

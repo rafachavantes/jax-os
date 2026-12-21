@@ -180,30 +180,78 @@ func (h *dispatchHarness) run(argv []string, cwd string) RunResult {
 	return defaultRun(argv, cwd)
 }
 
-func (h *dispatchHarness) writeAgentSettings() {
-	settings := map[string]any{
-		"schema_version": 1,
-		"revision":       strings.Repeat("a", 32),
-		"reviewers": map[string]any{
-			"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
-			"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
+func dispatchBuildersDocument() map[string]any {
+	return map[string]any{
+		"default": map[string]any{
+			"connection": "xai", "model": "grok-4", "effort": nil,
+			"credential": map[string]any{"kind": "native"}, "routing": nil,
 		},
-		"builders": map[string]any{
-			"default": map[string]any{
-				"connection": "xai", "model": "grok-4", "effort": nil,
-				"credential": map[string]any{"kind": "native"}, "routing": nil,
-			},
-			"fallback": map[string]any{
-				"connection": "xai", "model": "grok-4", "effort": nil,
-				"credential": map[string]any{"kind": "native"}, "routing": nil,
-			},
+		"fallback": map[string]any{
+			"connection": "xai", "model": "grok-4", "effort": nil,
+			"credential": map[string]any{"kind": "native"}, "routing": nil,
 		},
-		"source_revisions": map[string]any{"opencode.json": "absent", "opencode.jsonc": "absent"},
 	}
-	raw, _ := json.Marshal(settings)
+}
+
+func v1ReviewersDocument() map[string]any {
+	return map[string]any{
+		"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
+		"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
+	}
+}
+
+func v2ReviewersDocument() map[string]any {
+	return map[string]any{
+		"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
+		"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
+		"agy":    map[string]any{"model": "gemini-4-neon", "effort": "high"},
+	}
+}
+
+func (h *dispatchHarness) writeAgentSettingsDocument(doc map[string]any) {
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	path := filepath.Join(h.jaxosHome, "agent-settings.json")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		h.t.Fatal(err)
+	}
+}
+
+func (h *dispatchHarness) writeAgentSettingsV1(reviewers map[string]any) {
+	h.writeAgentSettingsDocument(map[string]any{
+		"schema_version":   1,
+		"revision":         strings.Repeat("a", 32),
+		"reviewers":        reviewers,
+		"builders":         dispatchBuildersDocument(),
+		"source_revisions": map[string]any{"opencode.json": "absent", "opencode.jsonc": "absent"},
+	})
+}
+
+func (h *dispatchHarness) writeAgentSettingsV2(reviewers, routing map[string]any, builders any) {
+	h.writeAgentSettingsDocument(map[string]any{
+		"schema_version":   2,
+		"revision":         strings.Repeat("b", 32),
+		"reviewers":        reviewers,
+		"reviewer_routing": routing,
+		"builders":         builders,
+		"source_revisions": map[string]any{"opencode.json": "absent", "opencode.jsonc": "absent"},
+	})
+}
+
+func (h *dispatchHarness) writeAgentSettings() {
+	h.writeAgentSettingsV1(v1ReviewersDocument())
+}
+
+func (h *dispatchHarness) setAgents(claude, codex, opencode, agy bool) {
+	h.e.ReadSettings = func() (core.GeneralSettings, error) {
+		return core.GeneralSettings{
+			ReposRoot: h.root,
+			Integrations: core.Integrations{Agents: core.AgentIntegrations{
+				Claude: claude, Codex: codex, Opencode: opencode, Agy: agy,
+			}},
+		}, nil
 	}
 }
 
@@ -255,63 +303,273 @@ func (h *dispatchHarness) lastPost(eventType string) map[string]any {
 	return nil
 }
 
-func TestDispatchReviewDocDispatchAndFallback(t *testing.T) {
-	h := newDispatchHarness(t)
-	h.runIDs = []string{"aaaaaaaaaaaa"}
-	specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
-	runID, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
-	if err != nil {
-		t.Fatalf("dispatch: %v", err)
-	}
-	if runID != "aaaaaaaaaaaa" {
-		t.Fatalf("run id = %s", runID)
-	}
-	if len(h.tmuxCalls) == 0 {
-		t.Fatal("tmux new-session not called")
-	}
-	command := h.tmuxCalls[len(h.tmuxCalls)-1][len(h.tmuxCalls[len(h.tmuxCalls)-1])-1]
-	if !strings.Contains(command, "env -u ANTIGRAVITY_CSRF_TOKEN -u ANTIGRAVITY_LS_ADDRESS JAXFLOW_ONESHOT=1 JAXOS_HOME="+shellQuote(h.jaxosHome)) || !strings.Contains(command, "--run-worker") ||
-		!strings.Contains(command, shellQuote(h.exe)+" flow --run-worker ") {
-		t.Fatalf("dispatch command = %q", command)
-	}
-	manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strValue(manifest, "kind") != "spec" || strValue(manifest, "runtime") != "codex" ||
-		strValue(manifest, "target") != specPath {
-		t.Fatalf("manifest = %+v", manifest)
-	}
-	marker, err := os.ReadFile(filepath.Join(h.repo, ".local", "reports", runID+".tests.txt"))
-	if err != nil || string(marker) != DocReviewTestMarker {
-		t.Fatalf("marker = %q, %v", marker, err)
-	}
-	started := h.lastPost("run-started")
-	if started == nil || strValue(started, "project") != "control" {
-		t.Fatalf("started = %+v", started)
-	}
+func TestDispatchReviewDocRoutingAndDisabledRefusal(t *testing.T) {
+	t.Run("uninitialized install uses default routing without fallback labels", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		if err := os.Remove(filepath.Join(h.jaxosHome, "agent-settings.json")); err != nil {
+			t.Fatal(err)
+		}
+		h.runIDs = []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		h.setAgents(true, false, true, true)
+		runID, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+		if err != nil {
+			t.Fatalf("dispatch: %v", err)
+		}
+		if runID != "aaaaaaaaaaaa" {
+			t.Fatalf("run id = %s", runID)
+		}
+		if len(h.tmuxCalls) == 0 {
+			t.Fatal("tmux new-session not called")
+		}
+		command := h.tmuxCalls[len(h.tmuxCalls)-1][len(h.tmuxCalls[len(h.tmuxCalls)-1])-1]
+		if !strings.Contains(command, "env -u ANTIGRAVITY_CSRF_TOKEN -u ANTIGRAVITY_LS_ADDRESS JAXFLOW_ONESHOT=1 JAXOS_HOME="+shellQuote(h.jaxosHome)) || !strings.Contains(command, "--run-worker") ||
+			!strings.Contains(command, shellQuote(h.exe)+" flow --run-worker ") {
+			t.Fatalf("dispatch command = %q", command)
+		}
+		manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strValue(manifest, "kind") != "spec" || strValue(manifest, "runtime") != "agy" ||
+			strValue(manifest, "target") != specPath || strValue(manifest, "model") != "gemini-4-neon" ||
+			strValue(manifest, "effort") != "high" {
+			t.Fatalf("manifest = %+v", manifest)
+		}
+		if _, hasFallback := manifest["fallback"]; hasFallback {
+			t.Fatalf("manifest must not carry fallback: %+v", manifest)
+		}
+		marker, err := os.ReadFile(filepath.Join(h.repo, ".local", "reports", runID+".tests.txt"))
+		if err != nil || string(marker) != DocReviewTestMarker {
+			t.Fatalf("marker = %q, %v", marker, err)
+		}
+		started := h.lastPost("run-started")
+		if started == nil || strValue(started, "project") != "control" {
+			t.Fatalf("started = %+v", started)
+		}
+		if strings.Contains(h.out.String(), "(fallback") {
+			t.Fatalf("stdout = %q", h.out.String())
+		}
 
-	// Opposite runtime off: the caller's own runtime is used with a fallback notice.
-	h.e.ReadSettings = func() (core.GeneralSettings, error) {
-		return core.GeneralSettings{
-			ReposRoot: h.root,
-			Integrations: core.Integrations{Agents: core.AgentIntegrations{
-				Claude: true, Codex: false, Opencode: true,
-			}},
-		}, nil
-	}
-	h.runIDs = []string{"bbbbbbbbbbbb"}
-	runID, err = DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p2"})
-	if err != nil {
-		t.Fatalf("fallback dispatch: %v", err)
-	}
-	manifest, _ = readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
-	if strValue(manifest, "runtime") != "claude" || strValue(manifest, "fallback") != "codex off" {
-		t.Fatalf("fallback manifest = %+v", manifest)
-	}
-	if !strings.Contains(h.out.String(), "reviewer_runtime: claude (fallback: codex off)") {
-		t.Fatalf("stdout = %q", h.out.String())
-	}
+		h.setAgents(true, false, true, false)
+		runID, err = DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p2"})
+		if err != nil {
+			t.Fatalf("claude-only dispatch: %v", err)
+		}
+		manifest, err = readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strValue(manifest, "runtime") != "claude" {
+			t.Fatalf("manifest = %+v", manifest)
+		}
+		if _, hasFallback := manifest["fallback"]; hasFallback {
+			t.Fatalf("manifest must not carry fallback: %+v", manifest)
+		}
+		if strings.Contains(h.out.String(), "(fallback") {
+			t.Fatalf("stdout = %q", h.out.String())
+		}
+	})
+
+	t.Run("v2 configured routing supports same runtime and agy", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.writeAgentSettingsV2(v2ReviewersDocument(), map[string]any{
+			"claude": "claude", "codex": "agy", "agy": "codex",
+		}, nil)
+		h.runIDs = []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		h.setAgents(true, true, true, true)
+		runID, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+		if err != nil {
+			t.Fatalf("same runtime dispatch: %v", err)
+		}
+		manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strValue(manifest, "runtime") != "claude" || strValue(manifest, "caller") != "claude" {
+			t.Fatalf("manifest = %+v", manifest)
+		}
+		if _, hasFallback := manifest["fallback"]; hasFallback {
+			t.Fatalf("manifest must not carry fallback: %+v", manifest)
+		}
+		if strings.Contains(h.out.String(), "(fallback") {
+			t.Fatalf("stdout = %q", h.out.String())
+		}
+		h.e.LookupEnv = func(key string) string {
+			switch key {
+			case "CODEX_THREAD_ID":
+				return "22222222-2222-4222-8222-222222222222"
+			case "CLAUDE_CODE_SESSION_ID":
+				return "11111111-1111-4111-8111-111111111111"
+			case "CLAUDECODE":
+				return "1"
+			}
+			return ""
+		}
+		runID, err = DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p2", From: "codex"})
+		if err != nil {
+			t.Fatalf("codex dispatch: %v", err)
+		}
+		manifest, err = readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strValue(manifest, "runtime") != "agy" || strValue(manifest, "model") != "gemini-4-neon" ||
+			strValue(manifest, "effort") != "high" {
+			t.Fatalf("manifest = %+v", manifest)
+		}
+	})
+
+	t.Run("configured reviewer disabled refuses with hint", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.writeAgentSettingsV2(v2ReviewersDocument(), map[string]any{
+			"claude": "codex", "codex": "claude", "agy": "codex",
+		}, nil)
+		h.setAgents(true, false, true, true)
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		_, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "reviewer-agent-disabled" {
+			t.Fatalf("err = %v", err)
+		}
+		for _, want := range []string{"codex", "claude", "claude, agy"} {
+			if !strings.Contains(refusal.Hint, want) {
+				t.Fatalf("hint %q missing %q", refusal.Hint, want)
+			}
+		}
+	})
+
+	t.Run("reviewer override", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.writeAgentSettingsV2(v2ReviewersDocument(), map[string]any{
+			"claude": "claude", "codex": "claude", "agy": "codex",
+		}, nil)
+		h.runIDs = []string{"aaaaaaaaaaaa"}
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		h.setAgents(true, false, true, true)
+		runID, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1", Reviewer: "agy"})
+		if err != nil {
+			t.Fatalf("override agy: %v", err)
+		}
+		manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strValue(manifest, "runtime") != "agy" {
+			t.Fatalf("manifest = %+v", manifest)
+		}
+		_, err = DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p2", Reviewer: "codex"})
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "reviewer-agent-disabled" || !strings.Contains(refusal.Hint, "claude, agy") || !strings.Contains(refusal.Hint, "codex") {
+			t.Fatalf("disabled override: %v", err)
+		}
+		_, err = DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p3", Reviewer: "bogus"})
+		refusal, ok = asRefusal(err)
+		if !ok || refusal.Code != "reviewer-invalid" {
+			t.Fatalf("invalid override: %v", err)
+		}
+	})
+
+	t.Run("all reviewers disabled refuses no-reviewer-agent", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.setAgents(false, false, true, false)
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		_, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "no-reviewer-agent" {
+			t.Fatalf("err = %v", err)
+		}
+		for _, want := range []string{"Claude", "Codex", "Antigravity"} {
+			if !strings.Contains(refusal.Hint, want) {
+				t.Fatalf("hint %q missing %q", refusal.Hint, want)
+			}
+		}
+	})
+
+	t.Run("malformed agent settings fails closed", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.setAgents(true, true, true, true)
+		path := filepath.Join(h.jaxosHome, "agent-settings.json")
+		if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		_, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "agent-settings-malformed" {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("null builders refuses SelectBuilderProfile", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.writeAgentSettingsV2(v2ReviewersDocument(), map[string]any{
+			"claude": "codex", "codex": "claude", "agy": "codex",
+		}, nil)
+		h.setAgents(true, true, true, true)
+		_, err := SelectBuilderProfile(h.e, false, "", "", "")
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "agent-settings-uninitialized" {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("cli --reviewer agy parses and dispatches", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.runIDs = []string{"eeeeeeeeeeee"}
+		h.setAgents(true, true, true, true)
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		code := runReviewCLI(h.e, []string{"--spec", specPath, "--reviewer", "agy"})
+		if code != OK {
+			t.Fatalf("exit = %d out=%q err=%q", code, h.out.String(), h.errb.String())
+		}
+		manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", "eeeeeeeeeeee", "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strValue(manifest, "runtime") != "agy" {
+			t.Fatalf("manifest = %+v", manifest)
+		}
+	})
+
+	t.Run("v1 upgrade preserved while v2 disabled refuses", func(t *testing.T) {
+		h := newDispatchHarness(t)
+		h.writeAgentSettingsV1(map[string]any{
+			"claude": map[string]any{"model": "claude-opus-custom", "effort": "max"},
+			"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
+		})
+		h.runIDs = []string{"aaaaaaaaaaaa"}
+		h.setAgents(true, false, true, false)
+		specPath := h.writeFile("spec.md", "## Goal\n\nDo the thing.\n", 0o600)
+		runID, err := DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p1"})
+		if err != nil {
+			t.Fatalf("v1 dispatch: %v", err)
+		}
+		manifest, err := readManifestNoFollow(filepath.Join(h.repo, ".local", "runs", runID, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strValue(manifest, "runtime") != "claude" || strValue(manifest, "model") != "claude-opus-custom" ||
+			strValue(manifest, "effort") != "max" {
+			t.Fatalf("manifest = %+v", manifest)
+		}
+		if _, hasFallback := manifest["fallback"]; hasFallback {
+			t.Fatalf("manifest must not carry fallback: %+v", manifest)
+		}
+		if strings.Contains(h.out.String(), "(fallback") {
+			t.Fatalf("stdout = %q", h.out.String())
+		}
+
+		h.writeAgentSettingsV2(v2ReviewersDocument(), map[string]any{
+			"claude": "codex", "codex": "claude", "agy": "codex",
+		}, nil)
+		_, err = DispatchReview(h.e, ReviewArgs{Spec: specPath, Phase: "p2"})
+		refusal, ok := asRefusal(err)
+		if !ok || refusal.Code != "reviewer-agent-disabled" {
+			t.Fatalf("v2 disabled: %v", err)
+		}
+	})
 }
 
 func TestDispatchBuildReservesWorktreeAndCopiesAgents(t *testing.T) {

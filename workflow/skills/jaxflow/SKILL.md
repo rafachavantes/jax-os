@@ -6,7 +6,7 @@ description: Use when the tech lead needs to dispatch a cold review (spec, plan 
 # jaxflow
 
 One command dispatches every review, build and merge, and reads the outcome back. Never
-call a reviewer or builder runtime (`codex`, `claude`, `opencode`) directly — always go
+call a reviewer or builder runtime (`codex`, `claude`, `agy`, `opencode`) directly — always go
 through `jaxflow`.
 
 ## Applies to every dispatch
@@ -82,14 +82,23 @@ caller identity and writes `.local/reports/` plus the project's `.jax-os/status.
 jaxflow review --spec <path>   # or --plan <path> — exactly one of --spec/--plan/--diff
 ```
 
-Runs immediately in the background (a new tmux session) and prints a `run_id`. The reviewer
-runtime is fixed cross-runtime: Claude callers use Codex, Codex callers use Claude, and
-Antigravity callers use Codex (falling back to Claude when Codex is switched off).
-If that opposite agent is switched off in `/settings` -> General, the review runs on the other reviewer runtime (a fresh sealed session, so still cold) and says so: dispatch prints `reviewer_runtime: <runtime> (fallback: <agent> off)`, `jaxflow result <id>` prints it first (before any diagnostics, tally or report), and the finish callback ends with `(fallback: <agent> off)`. A malformed or unreadable `settings.json` refuses `review` and `build` (`settings-malformed` / `settings-unreadable`).
-Model and effort default to the saved reviewer settings from `/settings` Agents; `--model` and
-`--effort` remain per-call overrides. Other optional flags are `--focus "<text>"` (extra
-reviewer instructions), `--phase <token>` (defaults to the target file's stem),
-`--no-callback` (suppress the `[JAXFLOW] ...` line), and `--from claude|codex|agy`.
+Runs immediately in the background (a new tmux session) and prints a `run_id`. Each
+tech lead routes to an enabled reviewer agent configured in `/settings` -> Agents
+(`claude`, `codex`, or `agy`); cross-model routing is the default, and an intentional
+same-runtime assignment still runs in a fresh cold session (never labeled a fallback).
+On an uninitialized or v1 install, jaxflow uses its default cross-model preference order
+for the enabled agents. `jaxflow review --reviewer <claude|codex|agy>` overrides the
+configured routing for one run. A disabled configured or requested reviewer refuses
+`reviewer-agent-disabled` with the enabled reviewers listed (re-run with
+`--reviewer <enabled>`); an unknown `--reviewer` value refuses `reviewer-invalid`. There
+is no silent fallback, and dispatch, `jaxflow result`, and callbacks never print
+`(fallback: ...)` labels. A malformed or unreadable `settings.json` refuses `review` and
+`build` (`settings-malformed` / `settings-unreadable`).
+Model and effort default to the saved reviewer settings from `/settings` Agents; `--model`,
+`--effort`, and `--reviewer <claude|codex|agy>` remain per-call overrides. Other optional
+flags are `--focus "<text>"` (extra reviewer instructions), `--phase <token>` (defaults to
+the target file's stem), `--no-callback` (suppress the `[JAXFLOW] ...` line), and
+`--from claude|codex|agy`.
 
 Every reviewer handoff also carries one `threat-model:` line, injected automatically from
 the project's own `AGENTS.md` `## Threat model` section (`mode: internal-single-user` or
@@ -98,6 +107,7 @@ the project's own `AGENTS.md` `## Threat model` section (`mode: internal-single-
 ```
 jaxflow review --spec <path> --from claude   # dispatching as the Claude Code tech lead
 jaxflow review --plan <path> --from codex    # dispatching as the Codex tech lead
+jaxflow review --spec <path> --reviewer agy  # one-run reviewer override
 ```
 
 Spec and plan reviews pass the canonical document path, not the document contents,
@@ -111,6 +121,16 @@ Never a sibling-repo grant. This does not change the Codex reviewer's or builder
 Directory grants do not permit reviewing unnamed inputs; the reviewer contract still
 defines the evidence scope.
 
+Antigravity (`agy`) reviewers run read-only: the prompt arrives on stdin (never `-p`),
+argv is `--input-format text --output-format text --sandbox --disable-slash-commands
+--no-server --model <model> [--effort <effort>] --settings <scratch>/agy-settings.json`
+with one `--add-dir <root>` per deduplicated root, and `<scratch>/agy-settings.json`
+denies writes/commands/URLs/MCP (except the two allowed `git diff` commands for diff
+reviews) plus sensitive-root reads. The reviewer runs with an ephemeral `HOME`
+(`jaxflow-agy-home-*`, `0700`, removed after child exit) that only symlinks
+`antigravity-oauth-token` when present, with `ANTIGRAVITY_*`/`JETSKI_*` stripped;
+stdout is the report and stderr goes to `child.log`.
+
 Refusals specific to `review --spec|--plan`:
 
 - `dirty-tracked-tree` — **the caller's OWN repo** has a staged or modified tracked file.
@@ -119,7 +139,9 @@ Refusals specific to `review --spec|--plan`:
 - `secret-detected: <path>` — the target resolved to a `.env*`/key/credential-shaped path;
   jaxflow refuses to read it, ever.
 - `path-outside-allowlist` — the target is outside `~/repos`.
-- `no-reviewer-agent` — neither Claude Code nor Codex is switched on (OpenCode alone cannot review).
+- `no-reviewer-agent` — none of Claude Code, Codex, or Antigravity is switched on (OpenCode alone cannot review).
+- `reviewer-invalid` — `--reviewer` is not `claude`, `codex`, or `agy`.
+- `reviewer-agent-disabled` — the configured or requested reviewer is off in `/settings` -> General; the hint lists the enabled reviewers.
 
 On finish (unless `--no-callback`) the caller receives, with `<kind>` = `spec` or
 `plan` (and `diff` for `review --diff`), via `codex queue` for Codex, the native
@@ -129,7 +151,7 @@ UUID is preserved, and `jaxflow wait <run_id>` for a new conversation or explici
 fallback) for Antigravity. The outcome of a review is the
 report's own `verdict` —
 `approve` / `approve-with-changes` / `reject` — not a build's `result`.
-A fallback review appends ` (fallback: <agent> off)` as the last segment.
+Dispatch, result, and callback lines never append a `(fallback: ...)` suffix.
 
 ```
 [JAXFLOW] <kind> <run_id> finished — <verdict> — <summary> — <report_path>
@@ -618,8 +640,8 @@ gone for good, so re-running `result` will not bring it back (`git worktree remo
 the worktree's gitignored `.local/` with it). `cancel` refuses `already-finished` on a run that has already terminated.
 
 Every run also writes `<control repo>/.local/runs/<run_id>/child.log`: the child
-runtime's own interleaved stdout+stderr (OpenCode, Codex) or stderr alone (Claude —
-its stdout is the report itself), redacted once on close, capped at 40 MiB head + 10
+runtime's own interleaved stdout+stderr (OpenCode, Codex) or stderr alone (Claude and
+Antigravity — their stdout is the report itself), redacted once on close, capped at 40 MiB head + 10
 MiB tail with a `[jaxflow: N bytes omitted]` marker in between for anything longer.
 When a `run-finished` row's `contract_status` is `missing` or `invalid`, `status`
 folds a classified `reason` — `provider-limit`, `crash`, `no-report`, or `unknown` —

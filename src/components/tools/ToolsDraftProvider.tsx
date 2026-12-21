@@ -23,11 +23,24 @@ export type CredentialDialogRequest = {
   expected?: EditorRevision;
 };
 
-type ApplyPayload = {
+export type ApplyPayload = {
   draft?: SettingsDraft;
   revision?: EditorRevision;
   connections?: ConnectionChoice[];
   settingsPresent?: boolean;
+  buildersPresent?: boolean;
+  includeSources?: boolean;
+};
+
+export type ToolsDraftState = {
+  draft: SettingsDraft;
+  baseline: SettingsDraft;
+  revision: EditorRevision | null;
+  connections: ConnectionChoice[];
+  settingsPresent: boolean;
+  buildersPresent: boolean;
+  conflict: boolean;
+  resetEpoch: number;
 };
 
 export type ToolsDraftApi = {
@@ -38,13 +51,14 @@ export type ToolsDraftApi = {
   revision: EditorRevision | null;
   connections: ConnectionChoice[];
   settingsPresent: boolean;
+  buildersPresent: boolean;
   busy: boolean;
   resetEpoch: number;
   setBusy: (busy: boolean) => void;
   setDraft: (draft: SettingsDraft) => void;
   discard: () => void;
   applyServer: (payload: ApplyPayload) => void;
-  markSaved: (draft: SettingsDraft, revision: EditorRevision) => void;
+  markSaved: (draft: SettingsDraft, revision: EditorRevision, buildersPresent?: boolean, savedBuilders?: boolean) => void;
   credential: CredentialDialogRequest | null;
   openCredential: (req: CredentialDialogRequest) => void;
   closeCredential: () => void;
@@ -61,6 +75,7 @@ const FALLBACK: ToolsDraftApi = {
   revision: null,
   connections: [],
   settingsPresent: false,
+  buildersPresent: false,
   busy: false,
   resetEpoch: 0,
   setBusy: noop,
@@ -110,16 +125,64 @@ export function classifyWrite(res: unknown): { kind: SettingsWriteKind; error?: 
   return { kind, error, revision };
 }
 
+export function applyToolsServerState(state: ToolsDraftState, payload: ApplyPayload): ToolsDraftState {
+  const dirty = isSettingsDraftDirty(state.baseline, state.draft);
+  let next: ToolsDraftState = { ...state };
+  if (payload.connections) next.connections = payload.connections;
+  if (payload.settingsPresent !== undefined) next.settingsPresent = payload.settingsPresent;
+  if (payload.buildersPresent !== undefined) next.buildersPresent = payload.buildersPresent;
+  if (payload.revision) {
+    if (dirty && state.revision && saveIsStale(state.revision, payload.revision, payload.includeSources ?? true)) {
+      return { ...next, conflict: true };
+    }
+    next.revision = payload.revision;
+    next.conflict = false;
+  }
+  if (payload.draft && !dirty) {
+    if (isSettingsDraftDirty(state.baseline, payload.draft)) next.resetEpoch = state.resetEpoch + 1;
+    next.draft = payload.draft;
+    next.baseline = payload.draft;
+    next.conflict = false;
+  }
+  return next;
+}
+
+export function markToolsSavedState(
+  state: ToolsDraftState,
+  next: SettingsDraft,
+  rev: EditorRevision,
+  nextBuildersPresent?: boolean,
+  savedBuilders = true,
+): ToolsDraftState {
+  const baseline: SettingsDraft = savedBuilders
+    ? next
+    : { ...state.baseline, reviewers: next.reviewers, reviewer_routing: next.reviewer_routing };
+  return {
+    ...state,
+    draft: next,
+    baseline,
+    revision: rev,
+    settingsPresent: true,
+    buildersPresent: nextBuildersPresent !== undefined ? nextBuildersPresent : state.buildersPresent,
+    conflict: false,
+    resetEpoch: state.resetEpoch + 1,
+  };
+}
+
 export function ToolsDraftProvider({ children }: { children: ReactNode }) {
-  const [draft, setDraft] = useState(BOOTSTRAP_DRAFT);
-  const [baseline, setBaseline] = useState(BOOTSTRAP_DRAFT);
-  const [revision, setRevision] = useState<EditorRevision | null>(null);
-  const [connections, setConnections] = useState<ConnectionChoice[]>([]);
-  const [settingsPresent, setSettingsPresent] = useState(false);
+  const [state, setState] = useState<ToolsDraftState>(() => ({
+    draft: BOOTSTRAP_DRAFT,
+    baseline: BOOTSTRAP_DRAFT,
+    revision: null,
+    connections: [],
+    settingsPresent: false,
+    buildersPresent: false,
+    conflict: false,
+    resetEpoch: 0,
+  }));
   const [busy, setBusy] = useState(false);
-  const [resetEpoch, setResetEpoch] = useState(0);
-  const [conflict, setConflict] = useState(false);
   const [credential, setCredential] = useState<CredentialDialogRequest | null>(null);
+  const { draft, baseline, revision, connections, settingsPresent, buildersPresent, resetEpoch, conflict } = state;
   const dirty = isSettingsDraftDirty(baseline, draft);
 
   useEffect(() => {
@@ -140,42 +203,20 @@ export function ToolsDraftProvider({ children }: { children: ReactNode }) {
     revision,
     connections,
     settingsPresent,
+    buildersPresent,
     busy,
     resetEpoch,
     setBusy,
-    setDraft,
-    discard: () => {
-      setDraft(baseline);
-      setConflict(false);
-      setResetEpoch((n) => n + 1);
-    },
-    applyServer: (payload) => {
-      if (payload.connections) setConnections(payload.connections);
-      if (payload.settingsPresent !== undefined) setSettingsPresent(payload.settingsPresent);
-      if (payload.revision) {
-        if (dirty && revision && saveIsStale(revision, payload.revision)) {
-          setConflict(true);
-          return;
-        }
-        setRevision(payload.revision);
-      }
-      if (payload.draft && !dirty) {
-        // A genuinely different clean baseline invalidates local editor state;
-        // an unchanged poll must not.
-        if (isSettingsDraftDirty(baseline, payload.draft)) setResetEpoch((n) => n + 1);
-        setDraft(payload.draft);
-        setBaseline(payload.draft);
-        setConflict(false);
-      }
-    },
-    markSaved: (next, rev) => {
-      setDraft(next);
-      setBaseline(next);
-      setRevision(rev);
-      setSettingsPresent(true);
-      setConflict(false);
-      setResetEpoch((n) => n + 1);
-    },
+    setDraft: (next) => setState((current) => ({ ...current, draft: next })),
+    discard: () => setState((current) => ({
+      ...current,
+      draft: current.baseline,
+      conflict: false,
+      resetEpoch: current.resetEpoch + 1,
+    })),
+    applyServer: (payload) => setState((current) => applyToolsServerState(current, payload)),
+    markSaved: (next, rev, nextBuildersPresent, savedBuilders) =>
+      setState((current) => markToolsSavedState(current, next, rev, nextBuildersPresent, savedBuilders)),
     credential,
     openCredential: setCredential,
     closeCredential: () => setCredential(null),

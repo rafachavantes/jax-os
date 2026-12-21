@@ -244,19 +244,4 @@ func firstN(s string, n int) string {
 	return s[:n]
 }
 
-func reviewerFallback(caller, runtime string) string {
-	opposite := map[string]string{"claude": "codex", "codex": "claude", "agy": "codex", "jaxos": "codex"}[caller]
-	if opposite == "" || runtime == opposite {
-		return ""
-	}
-	return opposite + " off"
-}
-
-func reviewerRuntimeLine(runtime, fallback string) string {
-	if fallback == "" {
-		return ""
-	}
-	return "reviewer_runtime: " + runtime + " (fallback: " + fallback + ")"
-}
-
 // RunResultCmd prints diagnostics/flags and returns the report path plus body.

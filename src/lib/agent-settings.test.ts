@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import sample from "../../workflow/fixtures/agent-settings-v1.json";
 import corpus from "../../workflow/fixtures/agent-settings-validation.json";
-import modelDefaults from "../../workflow/fixtures/model-defaults-v1.json";
+import modelDefaults from "../../workflow/fixtures/model-defaults-v2.json";
 import {
+  AGY_REVIEWER_EFFORTS,
   BOOTSTRAP_DRAFT,
   CLAUDE_REVIEWER_EFFORTS,
   CODEX_REVIEWER_EFFORTS,
@@ -13,7 +14,9 @@ import {
   compactRouting,
   configuredModels,
   applyPendingOperations,
+  buildAgentSettingsSavePayload,
   decodeAgentSettings,
+  defaultReviewerRouting,
   draftIsValid,
   isSettingsDraftDirty,
   nextToolsTab,
@@ -129,6 +132,8 @@ describe("BOOTSTRAP_DRAFT model/effort leaves match the shared fixture (spec: On
   it("reviewers", () => {
     expect(BOOTSTRAP_DRAFT.reviewers.claude).toMatchObject(modelDefaults.reviewers.claude);
     expect(BOOTSTRAP_DRAFT.reviewers.codex).toMatchObject(modelDefaults.reviewers.codex);
+    expect(BOOTSTRAP_DRAFT.reviewers.agy).toMatchObject(modelDefaults.reviewers.agy);
+    expect(BOOTSTRAP_DRAFT.reviewer_routing).toEqual(modelDefaults.reviewer_routing);
   });
 });
 
@@ -142,6 +147,8 @@ describe("QUANTIZATIONS", () => {
 
 describe("reference and draft derivations", () => {
   const settings = decodeAgentSettings(new Uint8Array(readFileSync(join(fixtures, "agent-settings-v1.json"))));
+  const decodedBuilders = settings.builders;
+  if (!decodedBuilders) throw new Error("expected decoded builders");
 
   it("blocks removal of a connection or model still referenced by either profile", () => {
     expect(referencedProfiles(settings, "fixture")).toEqual(["default", "fallback"]);
@@ -150,9 +157,10 @@ describe("reference and draft derivations", () => {
   });
 
   it("treats identical drafts as clean and a field change as dirty", () => {
-    const draft = {
+    const draft: SettingsDraft = {
       reviewers: settings.reviewers,
-      builders: settings.builders,
+      reviewer_routing: settings.reviewer_routing,
+      builders: decodedBuilders,
     };
     expect(isSettingsDraftDirty(draft, draft)).toBe(false);
     expect(
@@ -504,5 +512,86 @@ describe("draft validity", () => {
     const badEffort = validDraft();
     badEffort.reviewers.codex.effort = "max";
     expect(draftIsValid(badEffort, rows())).toBe(false);
+  });
+});
+
+
+describe("reviewer routing, agy, and schema v2 helpers", () => {
+  it("defaultReviewerRouting covers all eight enabled combinations", () => {
+    const cases: Array<[{ claude: boolean; codex: boolean; agy: boolean }, ReturnType<typeof defaultReviewerRouting>]> = [
+      [{ claude: false, codex: false, agy: false }, { claude: "codex", codex: "claude", agy: "codex" }],
+      [{ claude: true, codex: false, agy: false }, { claude: "claude", codex: "claude", agy: "claude" }],
+      [{ claude: false, codex: true, agy: false }, { claude: "codex", codex: "codex", agy: "codex" }],
+      [{ claude: true, codex: true, agy: false }, { claude: "codex", codex: "claude", agy: "codex" }],
+      [{ claude: false, codex: false, agy: true }, { claude: "agy", codex: "agy", agy: "agy" }],
+      [{ claude: true, codex: false, agy: true }, { claude: "agy", codex: "claude", agy: "claude" }],
+      [{ claude: false, codex: true, agy: true }, { claude: "codex", codex: "agy", agy: "codex" }],
+      [{ claude: true, codex: true, agy: true }, { claude: "codex", codex: "claude", agy: "codex" }],
+    ];
+    for (const [agents, expected] of cases) {
+      expect(defaultReviewerRouting(agents)).toEqual(expected);
+    }
+  });
+
+  it("v1 decode normalizes agy reviewer and routing while retaining schema_version 1", () => {
+    const decoded = decodeAgentSettings(new Uint8Array(readFileSync(join(fixtures, "agent-settings-v1.json"))));
+    expect(decoded.schema_version).toBe(1);
+    expect(decoded.reviewers.agy).toEqual({ model: "gemini-4-neon", effort: "high" });
+    expect(decoded.reviewer_routing).toEqual({ claude: "codex", codex: "claude", agy: "codex" });
+  });
+
+  it("v2 decode accepts null builders and referencedProfiles returns empty", () => {
+    const v2 = decodeAgentSettings(new Uint8Array(readFileSync(join(fixtures, "agent-settings-v2.json"))));
+    expect(v2.schema_version).toBe(2);
+    expect(v2.builders).not.toBeNull();
+    const nullBuilders = { ...v2, builders: null };
+    expect(referencedProfiles(nullBuilders, "fixture")).toEqual([]);
+  });
+
+  it("previewFingerprint ignoring builders and sources when asked", () => {
+    const draft = JSON.parse(JSON.stringify(BOOTSTRAP_DRAFT)) as SettingsDraft;
+    const fingerprint = previewFingerprint(draft, REV, false);
+    const changedBuilders = { ...draft, builders: { ...draft.builders, default: { ...draft.builders.default, model: "x" } } };
+    expect(previewFingerprint(changedBuilders, REV, false)).toBe(fingerprint);
+    expect(previewFingerprint(draft, { ...REV, sources: { ...REV.sources, "opencode.json": "f".repeat(64) } }, false)).toBe(fingerprint);
+    expect(previewFingerprint(draft, { ...REV, settings: "d".repeat(32) }, false)).not.toBe(fingerprint);
+    expect(previewFingerprint({ ...draft, reviewer_routing: { ...draft.reviewer_routing, claude: "agy" } }, REV, false)).not.toBe(fingerprint);
+  });
+
+  it("saveIsStale ignoring sources when asked", () => {
+    expect(saveIsStale(REV, { ...REV, sources: { ...REV.sources, "opencode.json": "f".repeat(64) } }, false)).toBe(false);
+    expect(saveIsStale(REV, { ...REV, settings: "d".repeat(32) }, false)).toBe(true);
+  });
+
+  it("draftIsValid validates reviewers.agy and reviewer_routing", () => {
+    const draft = JSON.parse(JSON.stringify(BOOTSTRAP_DRAFT)) as SettingsDraft;
+    expect(draftIsValid(draft, [], false)).toBe(true);
+    expect(AGY_REVIEWER_EFFORTS).toEqual(["low", "medium", "high", "xhigh"]);
+    const badAgyModel = { ...draft, reviewers: { ...draft.reviewers, agy: { model: "", effort: "high" } } };
+    expect(draftIsValid(badAgyModel, [], false)).toBe(false);
+    const badAgyEffort = { ...draft, reviewers: { ...draft.reviewers, agy: { model: "gemini-4-neon", effort: "max" } } };
+    expect(draftIsValid(badAgyEffort, [], false)).toBe(false);
+    const badRouting = { ...draft, reviewer_routing: { ...draft.reviewer_routing, claude: "gemini" as never } };
+    expect(draftIsValid(badRouting, [], false)).toBe(false);
+  });
+
+  it("buildAgentSettingsSavePayload omits builders when OpenCode is off and includes them when on", () => {
+    const draft = JSON.parse(JSON.stringify(BOOTSTRAP_DRAFT)) as SettingsDraft;
+    const off = buildAgentSettingsSavePayload(REV, draft, false);
+    expect(off).toEqual({
+      action: "save",
+      expected: REV,
+      reviewers: draft.reviewers,
+      reviewer_routing: draft.reviewer_routing,
+    });
+    expect("builders" in off).toBe(false);
+    const on = buildAgentSettingsSavePayload(REV, draft, true);
+    expect(on).toEqual({
+      action: "save",
+      expected: REV,
+      reviewers: draft.reviewers,
+      reviewer_routing: draft.reviewer_routing,
+      builders: draft.builders,
+    });
   });
 });

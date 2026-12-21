@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CALLERS, CAPSULE_RULES, DEFAULT_FORWARD_TYPES, EMITTERS, EVENT_MATRIX, EVENT_TYPES, FORWARDABLE_EVENT_TYPES, GITHUB_PR_URL_RE, LIMITS, MISSION_MILESTONE_NUMERIC_RE, RUN_ID_RE, SOURCE_BY_EMITTER,
+  CALLERS, CAPSULE_RULES, DEFAULT_FORWARD_TYPES, EMITTERS, EVENT_MATRIX, EVENT_TYPES, FORWARDABLE_EVENT_TYPES, GITHUB_PR_URL_RE, LIMITS, MISSION_MILESTONE_NUMERIC_RE, RUN_ID_RE, RUNTIMES, SOURCE_BY_EMITTER,
   isAgyEmitter, validMissionText, validOptionalFocus, validPhaseToken, validRefName, validSingleLineCommand,
 } from "./workflow";
 
@@ -15,6 +15,7 @@ describe("Phase 2 shared vocabulary", () => {
 
   it("CALLERS gains jaxos; RUN_ID_RE is a 12-hex jaxflow run id", () => {
     expect(CALLERS).toEqual(["claude", "codex", "agy", "jaxos"]);
+    expect(RUNTIMES).toContain("agy");
     expect(RUN_ID_RE.test("a1b2c3d4e5f6")).toBe(true);
     expect(RUN_ID_RE.test("A1B2C3D4E5F6")).toBe(false);
     expect(RUN_ID_RE.test("a1b2c3d4e5f")).toBe(false);

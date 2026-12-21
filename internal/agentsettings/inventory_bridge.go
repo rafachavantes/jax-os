@@ -116,7 +116,16 @@ func PublishOpenCodeCandidateUnderLock(paths Paths, targetName, newText, operati
 	if settings.Revision != expectedSettings {
 		return nil, configedit.Refuse("agent-settings-source-changed")
 	}
-	settingsRaw, revision, err := settingsDocument(settings.Reviewers, settings.Builders, operationID, texts)
+	var settingsRaw []byte
+	var revision string
+	if settings.SchemaVersion == 1 {
+		if settings.Builders == nil {
+			return nil, malformed()
+		}
+		settingsRaw, revision, err = settingsDocumentV1(settings.Reviewers, *settings.Builders, operationID, candidateSources(texts))
+	} else {
+		settingsRaw, revision, err = settingsDocument(settings.Reviewers, settings.ReviewerRouting, settings.Builders, operationID, candidateSources(texts))
+	}
 	if err != nil {
 		return nil, err
 	}

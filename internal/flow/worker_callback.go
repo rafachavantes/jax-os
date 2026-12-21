@@ -9,8 +9,8 @@ import (
 	"github.com/rafachavantes/jax-os/internal/workflow"
 )
 
-func formatCallbackLine(kind, runID, outcome string, stage, diagnostic, contractStatus, reportPath *string, ledgerPending bool, fallback string) string {
-	return FormatCallbackLine(kind, runID, outcome, stage, diagnostic, contractStatus, reportPath, ledgerPending, fallback)
+func formatCallbackLine(kind, runID, outcome string, stage, diagnostic, contractStatus, reportPath *string, ledgerPending bool) string {
+	return FormatCallbackLine(kind, runID, outcome, stage, diagnostic, contractStatus, reportPath, ledgerPending)
 }
 
 func sendCallback(e *Env, manifest map[string]any, kind, outcome string, reportPath, stage, diagnostic *string, contractStatus string, ledgerPending bool) {
@@ -18,7 +18,7 @@ func sendCallback(e *Env, manifest map[string]any, kind, outcome string, reportP
 		return
 	}
 	runID := strValue(manifest, "run_id")
-	line := formatCallbackLine(kind, runID, outcome, stage, diagnostic, &contractStatus, reportPath, ledgerPending, strValue(manifest, "fallback"))
+	line := formatCallbackLine(kind, runID, outcome, stage, diagnostic, &contractStatus, reportPath, ledgerPending)
 	if strValue(manifest, "caller") == "codex" {
 		session := strValue(manifest, "caller_session")
 		if !core.UUIDRe.MatchString(session) {

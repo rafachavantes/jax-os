@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -53,6 +54,64 @@ func providerFixture() string {
 `
 }
 
+func writeGeneralSettings(t *testing.T, env *testEnv, claude, codex, opencode, agy bool) {
+	t.Helper()
+	payload := map[string]any{
+		"ownerName": "",
+		"locale":    "en-US",
+		"reposRoot": filepath.Join(env.userHome, "repos"),
+		"vaultPath": nil,
+		"monitoredUnits": map[string]any{
+			"user":   []string{},
+			"system": []string{},
+		},
+		"integrations": map[string]any{
+			"linear":     false,
+			"ttyd":       false,
+			"webhook":    false,
+			"classifier": false,
+			"github":     false,
+			"vault":      false,
+			"agents": map[string]any{
+				"claude": claude, "codex": codex, "opencode": opencode, "agy": agy,
+			},
+		},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJaxosFile(t, env, "settings.json", string(encoded), 0o600)
+}
+
+func reviewerDraftPayload() map[string]any {
+	return map[string]any{
+		"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
+		"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
+		"agy":    map[string]any{"model": "gemini-4-neon", "effort": "high"},
+	}
+}
+
+func reviewerRoutingPayload() map[string]any {
+	return map[string]any{"claude": "codex", "codex": "claude", "agy": "codex"}
+}
+
+func buildersDraftPayload() map[string]any {
+	return map[string]any{
+		"default":  map[string]any{"connection": "conn", "model": "m", "effort": nil, "credential": map[string]any{"kind": "native"}, "routing": nil},
+		"fallback": map[string]any{"connection": "conn", "model": "m", "effort": nil, "credential": map[string]any{"kind": "native"}, "routing": nil},
+	}
+}
+
+func postAgentSettings(t *testing.T, env *testEnv, payload map[string]any) map[string]any {
+	t.Helper()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return postSettings(t, env, string(encoded))
+}
+
 func settingsPostBody(t *testing.T, env *testEnv, action string) string {
 	t.Helper()
 	rec := env.do(t, "GET", "/api/agent-settings", "", nil)
@@ -60,14 +119,9 @@ func settingsPostBody(t *testing.T, env *testEnv, action string) string {
 	expected := data["editor_revision"]
 	payload := map[string]any{
 		"action": action, "expected": expected,
-		"reviewers": map[string]any{
-			"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
-			"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
-		},
-		"builders": map[string]any{
-			"default":  map[string]any{"connection": "conn", "model": "m", "effort": nil, "credential": map[string]any{"kind": "native"}, "routing": nil},
-			"fallback": map[string]any{"connection": "conn", "model": "m", "effort": nil, "credential": map[string]any{"kind": "native"}, "routing": nil},
-		},
+		"reviewers":        reviewerDraftPayload(),
+		"reviewer_routing": reviewerRoutingPayload(),
+		"builders":         buildersDraftPayload(),
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -84,6 +138,7 @@ func postSettings(t *testing.T, env *testEnv, body string) map[string]any {
 
 func TestAgentSettingsBootstrapAndSave(t *testing.T) {
 	env := newTestEnv(t, nil)
+	writeGeneralSettings(t, env, true, true, true, true)
 	writeOpencode(t, env, providerFixture())
 	data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
 	if data["settings"] != nil {
@@ -110,7 +165,7 @@ func TestAgentSettingsBootstrapAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(settings), `"schema_version":1`) {
+	if !strings.Contains(string(settings), `"schema_version":2`) {
 		t.Fatalf("settings: %s", settings)
 	}
 	rows, err := db.QueryMutations(context.Background(), env.handle.Reader(), db.MutationQuery{Kind: "agent-settings-save", Limit: 10})
@@ -270,6 +325,7 @@ func TestAgentSettingsSelectCatalogOnlyModelGetPreviewSave(t *testing.T) {
 			}
 		}
 	})
+	writeGeneralSettings(t, env, true, true, true, true)
 	writeOpencode(t, env, `{"provider":{"xai":{"npm":"@ai-sdk/xai"}}}`)
 
 	data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
@@ -293,12 +349,10 @@ func TestAgentSettingsSelectCatalogOnlyModelGetPreviewSave(t *testing.T) {
 
 	buildBody := func(action string) string {
 		payload := map[string]any{
-			"action":   action,
-			"expected": data["editor_revision"],
-			"reviewers": map[string]any{
-				"claude": map[string]any{"model": "sonnet", "effort": "xhigh"},
-				"codex":  map[string]any{"model": "gpt-5.6-luna", "effort": "xhigh"},
-			},
+			"action":           action,
+			"expected":         data["editor_revision"],
+			"reviewers":        reviewerDraftPayload(),
+			"reviewer_routing": reviewerRoutingPayload(),
 			"builders": map[string]any{
 				"default":  map[string]any{"connection": "xai", "model": "grok-3", "effort": "high", "credential": map[string]any{"kind": "native"}, "routing": nil},
 				"fallback": map[string]any{"connection": "xai", "model": "grok-3", "effort": "low", "credential": map[string]any{"kind": "native"}, "routing": nil},
@@ -333,5 +387,249 @@ func TestAgentSettingsSelectCatalogOnlyModelGetPreviewSave(t *testing.T) {
 	}
 	if !strings.Contains(string(settingsRaw), `"model":"grok-3"`) {
 		t.Fatalf("settings not saved with grok-3: %s", settingsRaw)
+	}
+}
+
+func TestAgentSettingsOpenCodeOffMalformedNativeFileAllowsGetPreviewSave(t *testing.T) {
+	env := newTestEnv(t, nil)
+	writeGeneralSettings(t, env, true, true, false, true)
+	writeOpencode(t, env, "{broken")
+	data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+	if data["settings"] != nil {
+		t.Fatalf("expected no settings: %v", data["settings"])
+	}
+	if connections := data["connections"].([]any); len(connections) != 0 {
+		t.Fatalf("connections: %#v", connections)
+	}
+	draft := data["draft"].(map[string]any)
+	wantRouting := map[string]any{"claude": "codex", "codex": "claude", "agy": "codex"}
+	if !reflect.DeepEqual(draft["reviewer_routing"], wantRouting) {
+		t.Fatalf("draft routing: %#v", draft["reviewer_routing"])
+	}
+	payload := map[string]any{
+		"action":           "preview",
+		"expected":         data["editor_revision"],
+		"reviewers":        reviewerDraftPayload(),
+		"reviewer_routing": reviewerRoutingPayload(),
+	}
+	preview := postAgentSettings(t, env, payload)
+	if preview["ok"] != true {
+		t.Fatalf("preview: %#v", preview)
+	}
+	previewData := preview["data"].(map[string]any)
+	if affected := previewData["affected"].([]any); len(affected) != 0 {
+		t.Fatalf("affected: %#v", affected)
+	}
+	payload["action"] = "save"
+	saved := postAgentSettings(t, env, payload)
+	if saved["ok"] != true {
+		t.Fatalf("save: %#v", saved)
+	}
+	settingsRaw, err := os.ReadFile(filepath.Join(env.jaxosHome, "agent-settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(settingsRaw), `"schema_version":2`) || !strings.Contains(string(settingsRaw), `"builders":null`) {
+		t.Fatalf("settings: %s", settingsRaw)
+	}
+	if !strings.Contains(string(settingsRaw), `"opencode.json":"absent"`) {
+		t.Fatalf("source revisions: %s", settingsRaw)
+	}
+	nativeRaw, err := os.ReadFile(filepath.Join(env.userHome, ".config", "opencode", "opencode.json"))
+	if err != nil || string(nativeRaw) != "{broken" {
+		t.Fatalf("native changed: err=%v raw=%q", err, nativeRaw)
+	}
+}
+
+func TestAgentSettingsOpenCodeOffPreservesExistingBuildersAndSources(t *testing.T) {
+	env := newTestEnv(t, nil)
+	writeGeneralSettings(t, env, true, true, true, true)
+	writeOpencode(t, env, providerFixture())
+	if saved := postSettings(t, env, settingsPostBody(t, env, "save")); saved["ok"] != true {
+		t.Fatalf("initial save: %#v", saved)
+	}
+	settingsPath := filepath.Join(env.jaxosHome, "agent-settings.json")
+	firstRaw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first map[string]any
+	if err := json.Unmarshal(firstRaw, &first); err != nil {
+		t.Fatal(err)
+	}
+	writeGeneralSettings(t, env, true, true, false, true)
+	writeOpencode(t, env, "{broken")
+	data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+	payload := map[string]any{
+		"action":           "save",
+		"expected":         data["editor_revision"],
+		"reviewers":        reviewerDraftPayload(),
+		"reviewer_routing": map[string]any{"claude": "agy", "codex": "claude", "agy": "codex"},
+	}
+	saved := postAgentSettings(t, env, payload)
+	if saved["ok"] != true {
+		t.Fatalf("reviewers-only save: %#v", saved)
+	}
+	secondRaw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var second map[string]any
+	if err := json.Unmarshal(secondRaw, &second); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(second["builders"], first["builders"]) {
+		t.Fatalf("builders changed: got %#v want %#v", second["builders"], first["builders"])
+	}
+	if !reflect.DeepEqual(second["source_revisions"], first["source_revisions"]) {
+		t.Fatalf("source revisions changed: got %#v want %#v", second["source_revisions"], first["source_revisions"])
+	}
+	if !reflect.DeepEqual(second["reviewer_routing"], payload["reviewer_routing"]) {
+		t.Fatalf("routing not updated: %#v", second["reviewer_routing"])
+	}
+	nativeRaw, err := os.ReadFile(filepath.Join(env.userHome, ".config", "opencode", "opencode.json"))
+	if err != nil || string(nativeRaw) != "{broken" {
+		t.Fatalf("native changed: err=%v raw=%q", err, nativeRaw)
+	}
+}
+
+func TestAgentSettingsRequestShapeMismatchRefused(t *testing.T) {
+	t.Run("builders present while opencode off", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		writeGeneralSettings(t, env, true, true, false, true)
+		data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+		for _, action := range []string{"preview", "save"} {
+			body := postAgentSettings(t, env, map[string]any{
+				"action":           action,
+				"expected":         data["editor_revision"],
+				"reviewers":        reviewerDraftPayload(),
+				"reviewer_routing": reviewerRoutingPayload(),
+				"builders":         buildersDraftPayload(),
+			})
+			if body["ok"] != false || body["code"] != "agent-settings-source-changed" || body["error"] != "agent-settings-source-changed" {
+				t.Fatalf("%s: %#v", action, body)
+			}
+		}
+	})
+	t.Run("builders missing or null while opencode on", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		writeGeneralSettings(t, env, true, true, true, true)
+		writeOpencode(t, env, providerFixture())
+		data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+		for _, action := range []string{"preview", "save"} {
+			missing := postAgentSettings(t, env, map[string]any{
+				"action":           action,
+				"expected":         data["editor_revision"],
+				"reviewers":        reviewerDraftPayload(),
+				"reviewer_routing": reviewerRoutingPayload(),
+			})
+			if missing["ok"] != false || missing["code"] != "agent-settings-source-changed" || missing["error"] != "agent-settings-source-changed" {
+				t.Fatalf("%s missing: %#v", action, missing)
+			}
+			nullBuilders := postAgentSettings(t, env, map[string]any{
+				"action":           action,
+				"expected":         data["editor_revision"],
+				"reviewers":        reviewerDraftPayload(),
+				"reviewer_routing": reviewerRoutingPayload(),
+				"builders":         nil,
+			})
+			if nullBuilders["ok"] != false || nullBuilders["code"] != "agent-settings-source-changed" || nullBuilders["error"] != "agent-settings-source-changed" {
+				t.Fatalf("%s null: %#v", action, nullBuilders)
+			}
+		}
+	})
+}
+
+func TestAgentSettingsReconcileGuards(t *testing.T) {
+	t.Run("opencode off is refused", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		writeGeneralSettings(t, env, true, true, false, true)
+		data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+		body := postAgentSettings(t, env, map[string]any{"action": "reconcile", "expected": data["editor_revision"]})
+		if body["ok"] != false || body["error"] != "agent-disabled: opencode" {
+			t.Fatalf("reconcile: %#v", body)
+		}
+	})
+	t.Run("null builders is uninitialized", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		writeGeneralSettings(t, env, true, true, false, true)
+		data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+		saved := postAgentSettings(t, env, map[string]any{
+			"action":           "save",
+			"expected":         data["editor_revision"],
+			"reviewers":        reviewerDraftPayload(),
+			"reviewer_routing": reviewerRoutingPayload(),
+		})
+		if saved["ok"] != true {
+			t.Fatalf("save: %#v", saved)
+		}
+		writeGeneralSettings(t, env, true, true, true, true)
+		writeOpencode(t, env, providerFixture())
+		data = dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+		body := postAgentSettings(t, env, map[string]any{"action": "reconcile", "expected": data["editor_revision"]})
+		if body["ok"] != false || body["error"] != "agent-settings-uninitialized" {
+			t.Fatalf("reconcile: %#v", body)
+		}
+	})
+	t.Run("v1 settings preserved on reconcile", func(t *testing.T) {
+		env := newTestEnv(t, nil)
+		writeGeneralSettings(t, env, true, true, true, true)
+		writeOpencode(t, env, providerFixture())
+		v1 := `{"schema_version":1,"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reviewers":{"claude":{"model":"sonnet","effort":"xhigh"},"codex":{"model":"gpt-5.6-luna","effort":"xhigh"}},"builders":{"default":{"connection":"conn","model":"m","effort":null,"credential":{"kind":"native"},"routing":null},"fallback":{"connection":"conn","model":"m","effort":null,"credential":{"kind":"native"},"routing":null}},"source_revisions":{"opencode.json":"absent","opencode.jsonc":"absent"}}`
+		writeJaxosFile(t, env, "agent-settings.json", v1, 0o600)
+		data := dataOf(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+		body := postAgentSettings(t, env, map[string]any{"action": "reconcile", "expected": data["editor_revision"]})
+		if body["ok"] != true {
+			t.Fatalf("reconcile: %#v", body)
+		}
+		raw, err := os.ReadFile(filepath.Join(env.jaxosHome, "agent-settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed["schema_version"] != float64(1) {
+			t.Fatalf("schema_version not preserved: %s", raw)
+		}
+		if _, hasRouting := parsed["reviewer_routing"]; hasRouting {
+			t.Fatalf("v1 must not gain reviewer_routing: %s", raw)
+		}
+		reviewers := parsed["reviewers"].(map[string]any)
+		if _, hasAgy := reviewers["agy"]; hasAgy {
+			t.Fatalf("v1 must not gain reviewers.agy: %s", raw)
+		}
+	})
+}
+
+func TestAgentSettingsMalformedGeneralSettingsRefused(t *testing.T) {
+	env := newTestEnv(t, func(opts *Options) {
+		opts.ModelLister = func(context.Context, string) map[string]map[string]any {
+			t.Fatal("model lister must not be called")
+			return nil
+		}
+	})
+	writeJaxosFile(t, env, "settings.json", "{broken", 0o600)
+	if err := os.MkdirAll(filepath.Join(env.userHome, ".config", "opencode", "opencode.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	getBody := decodeBody(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+	if getBody["ok"] != false || getBody["error"] != "settings-malformed" {
+		t.Fatalf("GET: %#v", getBody)
+	}
+	postBody := decodeBody(t, env.do(t, "POST", "/api/agent-settings", `{"action":"preview"}`, map[string]string{"Content-Type": "application/json"}))
+	if postBody["ok"] != false || postBody["error"] != "settings-malformed" {
+		t.Fatalf("POST: %#v", postBody)
+	}
+}
+
+func TestAgentSettingsOpenCodeOffMalformedAgentSettingsRefused(t *testing.T) {
+	env := newTestEnv(t, nil)
+	writeGeneralSettings(t, env, true, true, false, true)
+	writeJaxosFile(t, env, "agent-settings.json", "{broken", 0o600)
+	body := decodeBody(t, env.do(t, "GET", "/api/agent-settings", "", nil))
+	if body["ok"] != false || body["error"] != "agent-settings-malformed" {
+		t.Fatalf("GET: %#v", body)
 	}
 }

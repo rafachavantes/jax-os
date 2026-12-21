@@ -14,7 +14,7 @@ import (
 func seedPublicationSettings(t *testing.T, paths Paths, operationID string) ([]byte, string) {
 	t.Helper()
 	reviewers, builders := validDraft()
-	raw, revision, err := settingsDocument(reviewers, builders, operationID, nil)
+	raw, revision, err := settingsDocument(reviewers, validRouting(), &builders, operationID, candidateSources(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

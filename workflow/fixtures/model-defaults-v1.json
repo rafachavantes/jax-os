@@ -1,6 +1,0 @@
-{
-  "reviewers": {
-    "claude": { "model": "sonnet", "effort": "xhigh" },
-    "codex": { "model": "gpt-5.6-luna", "effort": "xhigh" }
-  }
-}

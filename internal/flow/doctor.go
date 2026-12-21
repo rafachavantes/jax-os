@@ -161,8 +161,8 @@ func RunDoctor(e *Env, opts *DoctorOptions) ([]string, int) {
 			settings.Integrations.Agents.Opencode || settings.Integrations.Agents.Agy
 		add("agents:any", anyOn, true, "jaxflow will not run: it needs at least one agent configured (turn one on in /settings -> General)")
 		if anyOn {
-			add("agents:reviewer", settings.Integrations.Agents.Claude || settings.Integrations.Agents.Codex, true,
-				"jaxflow review will not run: it needs Claude Code or Codex, builds still work (turn one on in /settings -> General)")
+			add("agents:reviewer", settings.Integrations.Agents.Claude || settings.Integrations.Agents.Codex || settings.Integrations.Agents.Agy, true,
+				"jaxflow review will not run: it needs Claude Code, Codex, or Antigravity, builds still work (turn one on in /settings -> General)")
 		}
 	}
 	settingsHint := "settings.json unreadable"

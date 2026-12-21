@@ -599,3 +599,25 @@ func containsLine(values []string, needle string) bool {
 	}
 	return false
 }
+
+func TestRunDoctorAgentsReviewerAcceptsAgyOnly(t *testing.T) {
+	e, opts := doctorFixture(t)
+	opts.Settings.Integrations.Agents = core.AgentIntegrations{Claude: false, Codex: false, Opencode: false, Agy: true}
+	lines, _ := RunDoctor(e, opts)
+	if !strings.Contains(strings.Join(lines, "\n"), "agents:reviewer ok") {
+		t.Fatalf("expected agents:reviewer ok:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestRunDoctorAgentsReviewerFailsWhenOnlyOpenCodeOn(t *testing.T) {
+	e, opts := doctorFixture(t)
+	opts.Settings.Integrations.Agents = core.AgentIntegrations{Claude: false, Codex: false, Opencode: true, Agy: false}
+	lines, _ := RunDoctor(e, opts)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "agents:reviewer missing") {
+		t.Fatalf("expected agents:reviewer missing:\n%s", joined)
+	}
+	if !strings.Contains(joined, "Claude Code, Codex, or Antigravity") {
+		t.Fatalf("hint missing agents:\n%s", joined)
+	}
+}

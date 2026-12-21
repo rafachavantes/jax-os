@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -80,6 +81,21 @@ func refusalCode(err error) string {
 		return code
 	}
 	return "unavailable"
+}
+
+func generalSettingsErrorCode(err error) string {
+	switch {
+	case errors.Is(err, core.ErrSettingsMalformed):
+		return "settings-malformed"
+	case errors.Is(err, core.ErrSettingsUnreadable):
+		return "settings-unreadable"
+	default:
+		return "unavailable"
+	}
+}
+
+func writeAgentSettingsRefusal(w http.ResponseWriter, code string) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": code, "error": code})
 }
 
 // readSettingsJSON enforces the exact application/json content type and cap.
@@ -181,6 +197,45 @@ func (s *Server) mutateSettings(
 }
 
 func (s *Server) handleAgentSettingsGet(w http.ResponseWriter, r *http.Request) {
+	general, gErr := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
+	if gErr != nil {
+		writeErr(w, http.StatusOK, generalSettingsErrorCode(gErr))
+		return
+	}
+	if !general.Integrations.Agents.Opencode {
+		settings, err := agentsettings.ReadSettings(s.settingsPaths().Settings)
+		if err != nil {
+			writeErr(w, http.StatusOK, refusalCode(err))
+			return
+		}
+		editorRevision := agentsettings.EditorRevision{
+			Settings: "absent",
+			Sources:  agentsettings.SourceRevisions{OpenCodeJSON: "absent", OpenCodeJSONC: "absent"},
+		}
+		draft := agentsettings.BootstrapDraft()
+		draft.ReviewerRouting = agentsettings.DefaultReviewerRouting(general.Integrations.Agents)
+		var settingsValue any
+		if settings != nil {
+			settingsValue = settings
+			editorRevision.Settings = settings.Revision
+			editorRevision.Sources = settings.SourceRevisions
+			draft.Reviewers = settings.Reviewers
+			draft.ReviewerRouting = settings.ReviewerRouting
+			if settings.SchemaVersion == 1 {
+				draft.ReviewerRouting = agentsettings.DefaultReviewerRouting(general.Integrations.Agents)
+			}
+			if settings.Builders != nil {
+				draft.Builders = *settings.Builders
+			}
+		}
+		writeOK(w, map[string]any{
+			"editor_revision": editorRevision,
+			"settings":        settingsValue,
+			"draft":           draft,
+			"connections":     []agentsettings.ConnectionChoice{},
+		})
+		return
+	}
 	snapshot, err := s.agentSettingsSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusOK, refusalCode(err))
@@ -191,10 +246,14 @@ func (s *Server) handleAgentSettingsGet(w http.ResponseWriter, r *http.Request) 
 		settings = snapshot.Settings
 	}
 	draft := agentsettings.BootstrapDraft()
+	draft.ReviewerRouting = agentsettings.DefaultReviewerRouting(general.Integrations.Agents)
 	if snapshot.Settings != nil {
-		draft = agentsettings.SettingsDraft{
-			Reviewers: snapshot.Settings.Reviewers,
-			Builders:  snapshot.Settings.Builders,
+		draft.Reviewers = snapshot.Settings.Reviewers
+		if snapshot.Settings.SchemaVersion >= 2 {
+			draft.ReviewerRouting = snapshot.Settings.ReviewerRouting
+		}
+		if snapshot.Settings.Builders != nil {
+			draft.Builders = *snapshot.Settings.Builders
 		}
 	}
 	writeOK(w, map[string]any{
@@ -213,42 +272,66 @@ func (s *Server) handleAgentSettingsPost(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	general, gErr := core.ReadGeneralSettings(s.opts.JaxosHome, s.opts.UserHome)
+	if gErr != nil {
+		writeErr(w, http.StatusOK, generalSettingsErrorCode(gErr))
+		return
+	}
+	opencode := general.Integrations.Agents.Opencode
+	_, hasBuilders := body["builders"]
+	shapeMismatch := (opencode && (!hasBuilders || body["builders"] == nil)) || (!opencode && hasBuilders)
 	action, _ := body["action"].(string)
 	switch action {
 	case "preview":
-		if !keysOk(body, []string{"action", "expected", "reviewers", "builders"}) {
+		if !keysOk(body, []string{"action", "expected", "reviewers", "reviewer_routing"}, "builders") {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
+		if shapeMismatch {
+			writeAgentSettingsRefusal(w, "agent-settings-source-changed")
+			return
+		}
 		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
-		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["builders"])
+		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["reviewer_routing"], body["builders"], opencode)
 		if !valid || !draftOK {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
-		data, err := agentsettings.PreviewWithOptions(s.settingsPaths(), agentsettings.Intent{
-			Kind: "save-settings", Reviewers: &draft.Reviewers, Builders: &draft.Builders,
-		}, *expected, s.mutationOptions(r.Context()))
+		intent := agentsettings.Intent{
+			Kind: "save-settings", Reviewers: &draft.Reviewers, ReviewerRouting: &draft.ReviewerRouting,
+		}
+		if opencode {
+			intent.Builders = &draft.Builders
+		}
+		data, err := agentsettings.PreviewWithOptions(s.settingsPaths(), intent, *expected, s.mutationOptions(r.Context()))
 		if err != nil {
 			writeErr(w, http.StatusOK, refusalCode(err))
 			return
 		}
 		writeOK(w, data)
 	case "save":
-		if !keysOk(body, []string{"action", "expected", "reviewers", "builders"}, "operation_id") {
+		if !keysOk(body, []string{"action", "expected", "reviewers", "reviewer_routing"}, "builders", "operation_id") {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
+		if shapeMismatch {
+			writeAgentSettingsRefusal(w, "agent-settings-source-changed")
+			return
+		}
 		expected, valid := agentsettings.ParseEditorRevision(body["expected"])
-		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["builders"])
+		draft, draftOK := agentsettings.ParseReviewersDraft(body["reviewers"], body["reviewer_routing"], body["builders"], opencode)
 		operationID, operationOK := operationIDFrom(body)
 		if !valid || !draftOK || !operationOK {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
-		s.mutateSettings(w, r, "agent-settings-save", "save", operationID, agentsettings.Intent{
-			Kind: "save-settings", Reviewers: &draft.Reviewers, Builders: &draft.Builders,
-		}, *expected)
+		intent := agentsettings.Intent{
+			Kind: "save-settings", Reviewers: &draft.Reviewers, ReviewerRouting: &draft.ReviewerRouting,
+		}
+		if opencode {
+			intent.Builders = &draft.Builders
+		}
+		s.mutateSettings(w, r, "agent-settings-save", "save", operationID, intent, *expected)
 	case "reconcile":
 		if !keysOk(body, []string{"action", "expected"}, "operation_id") {
 			writeErr(w, http.StatusOK, "invalid payload")
@@ -260,13 +343,22 @@ func (s *Server) handleAgentSettingsPost(w http.ResponseWriter, r *http.Request)
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
+		if !opencode {
+			writeErr(w, http.StatusOK, "agent-disabled: opencode")
+			return
+		}
 		settings, err := agentsettings.ReadSettings(s.settingsPaths().Settings)
-		if err != nil || settings == nil {
+		if err != nil {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
+		if settings == nil || settings.Builders == nil {
+			writeErr(w, http.StatusOK, "agent-settings-uninitialized")
+			return
+		}
 		s.mutateSettings(w, r, "agent-settings-reconcile", "reconcile", operationID, agentsettings.Intent{
-			Kind: "save-settings", Reviewers: &settings.Reviewers, Builders: &settings.Builders,
+			Kind: "save-settings", Reviewers: &settings.Reviewers, ReviewerRouting: &settings.ReviewerRouting,
+			Builders: settings.Builders, PreserveV1: settings.SchemaVersion == 1,
 		}, *expected)
 	default:
 		writeErr(w, http.StatusOK, "invalid payload")
