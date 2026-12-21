@@ -18,8 +18,6 @@ import (
 	"github.com/rafachavantes/jax-os/internal/integrations"
 )
 
-const providersKinds = "save-connection|save-model|remove-model|remove-connection|bind-credential"
-
 func (s *Server) settingsPaths() agentsettings.Paths {
 	return agentsettings.DefaultPaths(s.opts.JaxosHome, s.opts.UserHome)
 }
@@ -349,18 +347,6 @@ func parseProviderIntent(kind string, body map[string]any) (*agentsettings.Inten
 	return nil, false
 }
 
-func previewProviderKeys(kind string) []string {
-	switch kind {
-	case "save-connection", "remove-connection":
-		return []string{"action", "expected", "kind", "connection"}
-	case "save-model", "remove-model":
-		return []string{"action", "expected", "kind", "connection", "model"}
-	case "bind-credential":
-		return []string{"action", "expected", "kind", "connection", "credential"}
-	}
-	return nil
-}
-
 func mutateProviderKeys(kind string) []string {
 	switch kind {
 	case "save-connection", "remove-connection":
@@ -396,7 +382,7 @@ func (s *Server) handleOpenCodeProvidersPost(w http.ResponseWriter, r *http.Requ
 	action, _ := body["action"].(string)
 	if action == "preview" {
 		kind, kindOK := providerKind(body["kind"])
-		if !kindOK || !keysOk(body, previewProviderKeys(kind)) {
+		if !kindOK || !keysOk(body, append(mutateProviderKeys(kind), "kind")) {
 			writeErr(w, http.StatusOK, "invalid payload")
 			return
 		}
@@ -486,9 +472,6 @@ func (s *Server) handleOpenCodeEndpointsGet(w http.ResponseWriter, r *http.Reque
 	}
 	writeOK(w, comparison)
 }
-
-// Ensure the parser stays referenced for documentation purposes.
-var _ = providersKinds
 
 func decodeBodyMap(r *http.Request, cap int64) (map[string]any, string) {
 	body, message := readBodyCapped(r, cap)
