@@ -154,6 +154,9 @@ func runServeWithHooks(ctx context.Context, cfg serveConfig, lookupEnv func(stri
 		return err
 	}
 	defer func() { _ = handle.Close() }()
+	if err := handle.RecoverInterruptedAnswers(ctx); err != nil {
+		slog.Warn("answer recovery skipped, database may be in use")
+	}
 
 	pathEnv := envValue(lookupEnv, "PATH")
 	cliProbe := func(name string) bool {
