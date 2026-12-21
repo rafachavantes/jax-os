@@ -96,7 +96,7 @@ func relatedWorktreeFor(e *Env, document, control string) string {
 }
 
 func docReviewerStdio(runtime, outputPath string) (string, bool) {
-	if runtime == "claude" {
+	if runtime == "claude" || runtime == "agy" {
 		return outputPath, true
 	}
 	return "", false
@@ -178,11 +178,28 @@ func runDocReviewerWorker(e *Env, manifest map[string]any, manifestPath string) 
 		return REFUSED
 	}
 	runtime := strValue(manifest, "runtime")
-	argv, argvErr := runtimeArgv(runtime, "reviewer", repo, promptPath, paths.ReviewerOutput,
-		strValue(manifest, "model"), strValue(manifest, "effort"), "", reviewReadRoots(e, repo, repo, []string{target}), nil)
-	if argvErr != nil {
-		e.printErr("%s\n", argvErr.Error())
-		return REFUSED
+	extraRoots := reviewReadRoots(e, repo, repo, []string{target})
+	model := strValue(manifest, "model")
+	effort := strValue(manifest, "effort")
+	var argv []string
+	childEnv := os.Environ()
+	if runtime == "agy" {
+		preparedArgv, env, cleanup, prepErr := prepareAgyReviewer(e, paths.Scratch, repo, model, effort, extraRoots, nil)
+		if prepErr != nil {
+			e.printErr("%s\n", prepErr.Error())
+			return REFUSED
+		}
+		defer cleanup()
+		argv = preparedArgv
+		childEnv = env
+	} else {
+		var argvErr error
+		argv, argvErr = runtimeArgv(runtime, "reviewer", repo, promptPath, paths.ReviewerOutput,
+			model, effort, "", extraRoots, nil)
+		if argvErr != nil {
+			e.printErr("%s\n", argvErr.Error())
+			return REFUSED
+		}
 	}
 	stdoutFile, drainStderr := docReviewerStdio(runtime, paths.ReviewerOutput)
 	logPath := childLogPath(repo, runID)
@@ -192,7 +209,7 @@ func runDocReviewerWorker(e *Env, manifest map[string]any, manifestPath string) 
 		project: strValue(manifest, "project"), spoolRepo: repo, logPath: logPath,
 	}
 	child := runChild(e, childSpec{
-		argv: argv, cwd: "/tmp", env: os.Environ(), promptPath: promptPath,
+		argv: argv, cwd: "/tmp", env: childEnv, promptPath: promptPath,
 		logPath: logPath, pidPath: filepath.Join(manifestDir(repo, runID), "child.pid"),
 		stdoutFile: stdoutFile, drainStderr: drainStderr, signalContext: signalContext,
 	})
@@ -331,11 +348,26 @@ func runDiffReviewerWorker(e *Env, manifest map[string]any, manifestPath string)
 		return refuseDiffRun(e, "prompt-write-failed", manifest, manifestPath)
 	}
 	runtime := strValue(manifest, "runtime")
-	argv, argvErr := runtimeArgv(runtime, "reviewer", worktree, promptPath, paths.ReviewerOutput,
-		strValue(manifest, "model"), strValue(manifest, "effort"), worktree,
-		reviewReadRoots(e, worktree, controlRepo, []string{planPath, specPath}), []string{baseSHA, headSHA})
-	if argvErr != nil {
-		return refuseDiffRun(e, argvErr.Error(), manifest, manifestPath)
+	extraRoots := reviewReadRoots(e, worktree, controlRepo, []string{planPath, specPath})
+	model := strValue(manifest, "model")
+	effort := strValue(manifest, "effort")
+	var argv []string
+	childEnv := os.Environ()
+	if runtime == "agy" {
+		preparedArgv, env, cleanup, prepErr := prepareAgyReviewer(e, paths.Scratch, worktree, model, effort, extraRoots, []string{baseSHA, headSHA})
+		if prepErr != nil {
+			return refuseDiffRun(e, prepErr.Error(), manifest, manifestPath)
+		}
+		defer cleanup()
+		argv = preparedArgv
+		childEnv = env
+	} else {
+		var argvErr error
+		argv, argvErr = runtimeArgv(runtime, "reviewer", worktree, promptPath, paths.ReviewerOutput,
+			model, effort, worktree, extraRoots, []string{baseSHA, headSHA})
+		if argvErr != nil {
+			return refuseDiffRun(e, argvErr.Error(), manifest, manifestPath)
+		}
 	}
 	stdoutFile, drainStderr := docReviewerStdio(runtime, paths.ReviewerOutput)
 	signalContext := &workerSignalContext{
@@ -345,7 +377,7 @@ func runDiffReviewerWorker(e *Env, manifest map[string]any, manifestPath string)
 		logPath: childLogPath(controlRepo, runID),
 	}
 	child := runChild(e, childSpec{
-		argv: argv, cwd: worktree, env: os.Environ(), promptPath: promptPath,
+		argv: argv, cwd: worktree, env: childEnv, promptPath: promptPath,
 		logPath: childLogPath(controlRepo, runID), pidPath: filepath.Join(manifestDir(controlRepo, runID), "child.pid"),
 		stdoutFile: stdoutFile, drainStderr: drainStderr, signalContext: signalContext,
 	})
