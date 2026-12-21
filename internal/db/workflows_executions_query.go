@@ -223,20 +223,12 @@ func buildExecutionQuery(filters ExecutionFilters, cursor *ExecutionCursor, fenc
 	return sqlText, params
 }
 
-func scanExecutionQueryRows(rows *sql.Rows) ([]executionQueryRow, error) {
-	out := make([]executionQueryRow, 0)
-	for rows.Next() {
-		var row executionQueryRow
-		if err := rows.Scan(
-			&row.destination, &row.runID, &row.latestID, &row.startID, &row.startRole, &row.startTs,
-			&row.startPayload, &row.finishID, &row.finishRole, &row.finishTs, &row.finishPayload,
-			&row.firstStartTs, &row.lastFinishTs, &row.finishConflict,
-		); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
+func scanExecutionQueryRow(rows *sql.Rows, row *executionQueryRow) error {
+	return rows.Scan(
+		&row.destination, &row.runID, &row.latestID, &row.startID, &row.startRole, &row.startTs,
+		&row.startPayload, &row.finishID, &row.finishRole, &row.finishTs, &row.finishPayload,
+		&row.firstStartTs, &row.lastFinishTs, &row.finishConflict,
+	)
 }
 
 func nullableStringPtr(value sql.NullString) *string {
@@ -277,12 +269,14 @@ func QueryExecutions(ctx context.Context, reader *DbReader, filters ExecutionFil
 	sqlText, params := buildExecutionQuery(filters, cursor, fence, cutoffMs)
 	rows := make([]executionQueryRow, 0)
 	err = queryRows(ctx, reader, sqlText, params, func(qr *sql.Rows) error {
-		scanned, err := scanExecutionQueryRows(qr)
-		if err != nil {
-			return err
+		for qr.Next() {
+			var row executionQueryRow
+			if err := scanExecutionQueryRow(qr, &row); err != nil {
+				return err
+			}
+			rows = append(rows, row)
 		}
-		rows = append(rows, scanned...)
-		return nil
+		return qr.Err()
 	})
 	if err != nil {
 		return ExecutionPage{}, err
