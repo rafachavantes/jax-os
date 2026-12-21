@@ -1,9 +1,10 @@
 # Agent Settings Contract
 
-Cross-language v1 format for `~/.jax-os/agent-settings.json`. Go and TypeScript
+Cross-language schema for `~/.jax-os/agent-settings.json` (schema_version 2, with a
+backwards-compatible read of schema_version 1 and no read-time rewrite). Go and TypeScript
 (`internal/agentsettings/` and `src/lib/agent-settings.ts`) must accept and reject the
-same bytes. Part 2's UI writer is the only production publisher; this runtime batch is a
-consumer.
+same bytes; shared fixtures under `workflow/fixtures/` lock both languages together.
+Part 2's UI writer is the only production publisher; this runtime batch is a consumer.
 
 ## File
 
@@ -26,8 +27,11 @@ consumer.
 | `agent-settings-permissions` | Wrong owner or mode other than `0600` |
 | `agent-settings-not-file` | Exists but is not a regular file |
 | `agent-settings-override` | Builder name/model/effort override after activation |
-| `agent-settings-source-changed` | Native `opencode.json`/`opencode.jsonc` bytes no longer match `source_revisions` |
+| `agent-settings-source-changed` | Native `opencode.json`/`opencode.jsonc` bytes no longer match `source_revisions`, or a POST body does not match the OpenCode-on/off request shape |
 | `agent-profile-conflict` | Saved profile disagrees with effective native alias/model/variant/routing |
+| `reviewer-invalid` | `--reviewer` is not `claude`, `codex`, or `agy` |
+| `reviewer-agent-disabled` | Requested or configured reviewer runtime is switched off in `/settings` -> General |
+| `no-reviewer-agent` | None of Claude Code, Codex, or Antigravity is switched on |
 | `reviewer-effort-invalid` | Reviewer CLI effort not in the resolved executor's set |
 | `reviewer-model-invalid` | Reviewer CLI model fails the model grammar |
 
@@ -35,38 +39,64 @@ Errors are these codes only. Never interpolate raw settings, env values, or SDK 
 
 ## Document
 
-Snake_case keys in both languages. Exact root keys, no extras:
+Snake_case keys in both languages. Exact root keys, no extras. v2 writes:
 
 ```
-schema_version, revision, reviewers, builders, source_revisions
+schema_version, revision, reviewers, reviewer_routing, builders, source_revisions
 ```
 
-- `schema_version` is the integer `1` (reject bool/float/`true`).
+- `schema_version` is the strict integer `2` on write; readers also accept strict
+  integer `1` (reject bool/float/`1.0`/`2.0`/`1e0` and other versions). Readers never
+  rewrite the file: v1 stays v1 on disk until an explicit `/settings` save upgrades it to
+  v2. v1 documents must use exact v1 keys (`reviewer_routing` and `reviewers.agy` are
+  rejected) and a non-null `builders` object; they decode in memory with
+  `reviewers.agy = {model: "gemini-4-neon", effort: "high"}` and
+  `reviewer_routing = {claude: "codex", codex: "claude", agy: "codex"}`, retaining
+  `schema_version: 1`. Reconcile, provider-only mutations, `RepublishSettings`, and
+  `PublishOpenCodeCandidateUnderLock` preserve v1 on disk once the file is v1; only an
+  explicit `action: "save"` upgrades to v2.
 - `revision` is 32 lowercase hex, generated anew by the writer.
 - Duplicate JSON keys, `NaN`, `Infinity`, and `-Infinity` are malformed.
 
 ### Reviewers
 
-Keyed by reviewer **executor** (`claude`, `codex`), never the caller. Both executors
-are required. Each value is exactly `{model, effort}`.
+Keyed by reviewer **executor** (`claude`, `codex`, `agy`), never the caller. In v2 all
+three executors are required; each value is exactly `{model, effort}`.
 
-- Codex caller → runtime `claude` → `reviewers.claude`
-- Claude caller → runtime `codex` → `reviewers.codex`
-- Antigravity (`agy`) caller → runtime `codex` → `reviewers.codex` (fallback `claude` → `reviewers.claude` when Codex is disabled)
+`reviewer_routing` has exact keys `claude`, `codex`, `agy`; each value is one of
+`"claude"`, `"codex"`, or `"agy"`, selecting the enabled reviewer runtime for that tech
+lead. Same-runtime routing (`claude` -> `claude`) is an intentional cold session, never a
+fallback label. On an uninitialized or v1 install, `DefaultReviewerRouting(agents)` picks
+the first enabled runtime in each lead's cross-model preference order (`claude`:
+`codex, agy, claude`; `codex`: `claude, agy, codex`; `agy`: `codex, claude, agy`),
+falling back to the first preference when none is enabled.
 
-CLI `--model`/`--effort` replace only that field; the other still comes from the
-resolved executor. With the file absent, preserve caller-keyed `REVIEWER_DEFAULTS`.
+`jaxflow review --reviewer <claude|codex|agy>` overrides routing for one run. A disabled
+configured or requested runtime refuses `reviewer-agent-disabled` with the enabled
+reviewers listed; an unknown value refuses `reviewer-invalid`. There is no silent
+fallback. CLI `--model`/`--effort` replace only that field; the other still comes from the
+resolved executor and saved `reviewers.<runtime>`. With the file absent, bootstrap
+defaults apply.
 
 Reviewer effort cannot be null.
 
-| Executor | Effort |
-| --- | --- |
-| Codex | `minimal`, `low`, `medium`, `high`, `xhigh` |
-| Claude | `low`, `medium`, `high`, `xhigh`, `max` |
+| Executor | Default model / effort | Allowed efforts |
+| --- | --- | --- |
+| Codex | `gpt-5.6-luna` / `xhigh` | `minimal`, `low`, `medium`, `high`, `xhigh` |
+| Claude | `sonnet` / `xhigh` | `low`, `medium`, `high`, `xhigh`, `max` |
+| Antigravity (`agy`) | `gemini-4-neon` / `high` | `low`, `medium`, `high`, `xhigh` |
 
 ### Builders
 
-Both `default` and `fallback` are required. Each profile is exactly:
+In `schema_version: 2`, `builders` is either `null` (OpenCode off / no builders
+configured yet) or an object with both `default` and `fallback`. In v1 it must be a
+non-null object. When OpenCode is off (`agents.opencode == false`), `POST` preview/save
+takes a pure reviewers-only path: it reads/writes only `agent-settings.json`, never
+touches OpenCode files or catalogs, preserves existing `builders` and `source_revisions`
+verbatim (or writes `builders: null` and absent source revisions on first activation),
+and refuses request-shape mismatches (`builders` present while OpenCode is off, or
+missing/`null` while OpenCode is on) with `agent-settings-source-changed`. Each builder
+profile is exactly:
 
 ```
 connection, model, effort, credential, routing
@@ -130,6 +160,9 @@ command; fixtures use throwaway roots. Provider/model edits before the first rev
 A `{"kind":"env","env":<NAME>}` binding reads its value from `$JAXOS_HOME/.env`;
 replacing a shared secret affects every connection that uses it, including consumers
 outside Jax.
+
+The reviewers-only path is also first activation when `agents.opencode == false`: it
+writes only `agent-settings.json` and leaves OpenCode files untouched.
 
 Partial first activation (`activation-pending`) leaves managed aliases without
 authority — reconcile or repair; projected native state is not published. Stale
