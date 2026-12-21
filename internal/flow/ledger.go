@@ -220,7 +220,7 @@ func (l *ledger) LatestDiffReview(project, repo, branch string) (string, error) 
 	return "", rows.Err()
 }
 
-func (l *ledger) FindRecordedPR(project, branch string) (map[string]any, error) {
+func (l *ledger) findOpenedPR(project string, match func(map[string]any) bool) (map[string]any, error) {
 	rows, err := l.db.Query(
 		"SELECT payload FROM workflow_events WHERE type = 'pr-opened' AND project = ? ORDER BY ts DESC, id DESC",
 		project,
@@ -235,29 +235,7 @@ func (l *ledger) FindRecordedPR(project, branch string) (map[string]any, error) 
 			return nil, err
 		}
 		m := decodePayload(payload)
-		if strValue(m, "branch") == branch {
-			return m, nil
-		}
-	}
-	return nil, rows.Err()
-}
-
-func (l *ledger) FindLatestReleasePR(project, repoSlug string) (map[string]any, error) {
-	rows, err := l.db.Query(
-		"SELECT payload FROM workflow_events WHERE type = 'pr-opened' AND project = ? ORDER BY ts DESC, id DESC",
-		project,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var payload string
-		if err := rows.Scan(&payload); err != nil {
-			return nil, err
-		}
-		m := decodePayload(payload)
-		if strValue(m, "kind") == "release" && strValue(m, "repo") == repoSlug {
+		if match(m) {
 			return m, nil
 		}
 	}

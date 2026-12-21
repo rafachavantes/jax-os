@@ -81,31 +81,11 @@ func GetCurrentRunStates(ctx context.Context, reader *DbReader, selectors []Exec
     LEFT JOIN workflow_events s ON s.id = r.latest_start_id
     LEFT JOIN workflow_events f ON f.id = r.latest_finish_id
     LEFT JOIN fc ON fc.project = k.project AND fc.run_id = k.run_id`
-	type stateRow struct {
-		destination    string
-		runID          string
-		latestID       sql.NullInt64
-		startID        sql.NullInt64
-		startRole      sql.NullString
-		startTs        sql.NullString
-		startPayload   sql.NullString
-		finishID       sql.NullInt64
-		finishRole     sql.NullString
-		finishTs       sql.NullString
-		finishPayload  sql.NullString
-		firstStartTs   sql.NullString
-		lastFinishTs   sql.NullString
-		finishConflict int
-	}
-	bySelector := make(map[ExecutionSelector]stateRow, len(unique))
+	bySelector := make(map[ExecutionSelector]executionQueryRow, len(unique))
 	err := queryRows(ctx, reader, sqlText, params, func(qr *sql.Rows) error {
 		for qr.Next() {
-			var row stateRow
-			if err := qr.Scan(
-				&row.destination, &row.runID, &row.latestID, &row.startID, &row.startRole,
-				&row.startTs, &row.startPayload, &row.finishID, &row.finishRole, &row.finishTs,
-				&row.finishPayload, &row.firstStartTs, &row.lastFinishTs, &row.finishConflict,
-			); err != nil {
+			var row executionQueryRow
+			if err := scanExecutionQueryRow(qr, &row); err != nil {
 				return err
 			}
 			bySelector[ExecutionSelector{Destination: row.destination, RunID: row.runID}] = row
@@ -122,40 +102,22 @@ func GetCurrentRunStates(ctx context.Context, reader *DbReader, selectors []Exec
 			out = append(out, CurrentExecutionState{Destination: selector.Destination, RunID: selector.RunID})
 			continue
 		}
-		var start, finish *ExecutionEventFact
-		if row.startID.Valid {
-			start = &ExecutionEventFact{
-				ID: row.startID.Int64, Role: nullableStringPtr(row.startRole), Ts: row.startTs.String,
-				Payload: projectStoredPayload("run-started", row.startPayload),
-			}
-		}
-		if row.finishID.Valid {
-			finish = &ExecutionEventFact{
-				ID: row.finishID.Int64, Role: nullableStringPtr(row.finishRole), Ts: row.finishTs.String,
-				Payload: projectStoredPayload("run-finished", row.finishPayload),
-			}
-		}
-		facts := ExecutionFacts{
-			Project: row.destination, RunID: row.runID, LatestEventID: row.latestID.Int64,
-			Start: start, Finish: finish,
-			FirstStartTs: nullableStringPtr(row.firstStartTs), LastFinishTs: nullableStringPtr(row.lastFinishTs),
-			FinishConflict: row.finishConflict == 1,
-		}
+		facts := executionFacts(row)
 		built := BuildExecutionRow(facts)
 		state := CurrentExecutionState{Destination: row.destination, RunID: row.runID, Row: built}
-		if start != nil {
-			id := start.ID
+		if facts.Start != nil {
+			id := facts.Start.ID
 			state.StartEventID = &id
 		}
-		if finish != nil {
-			id := finish.ID
+		if facts.Finish != nil {
+			id := facts.Finish.ID
 			state.FinishEventID = &id
 		}
 		if built != nil {
 			state.AttemptStartedAt = built.AttemptStartedAt
 		}
-		if start != nil {
-			if session, ok := start.Payload["session"].(string); ok && session != "" &&
+		if facts.Start != nil {
+			if session, ok := facts.Start.Payload["session"].(string); ok && session != "" &&
 				len(session) <= core.WorkflowLimitSession && !core.ControlCharsRe.MatchString(session) {
 				value := session
 				state.AttemptSession = &value

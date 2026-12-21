@@ -669,6 +669,30 @@ func writeDiffWorkerManifest(t *testing.T, f *diffFixture, runID string, manifes
 	return path
 }
 
+func TestUnvalidatedBuilderRefusalHead(t *testing.T) {
+	h := newDispatchHarness(t)
+	manifestPath := filepath.Join(t.TempDir(), "manifest.json")
+	manifest := map[string]any{
+		"run_id": "aaaaaaaaaaaa", "project": "control", "role": "reviewer",
+		"kind": "build", "no_callback": true,
+	}
+	if code := refuseUnvalidatedBuilderRun(h.e, "refused", manifest, manifestPath); code != REFUSED {
+		t.Fatalf("worker exit = %d, want %d", code, REFUSED)
+	}
+	finished := h.lastPost("run-finished")
+	if finished == nil {
+		t.Fatal("run-finished event missing")
+	}
+	if role := strValue(finished, "role"); role != "builder" {
+		t.Fatalf("role = %q, want builder", role)
+	}
+	payload, _ := finished["payload"].(map[string]any)
+	head, present := payload["head_sha"]
+	if !present || head != nil {
+		t.Fatalf("head_sha = %v (present=%v), want present null", head, present)
+	}
+}
+
 func TestDiffReviewerWorkerRefusesSecretInRange(t *testing.T) {
 	cases := []struct {
 		name, path, content, wantCause, forbidden string
@@ -717,7 +741,13 @@ func testDiffReviewerWorkerRefusal(t *testing.T, path, content, wantCause, forbi
 	if finished == nil {
 		t.Fatal("run-finished event missing")
 	}
+	if role := strValue(finished, "role"); role != "reviewer" {
+		t.Fatalf("role = %q, want reviewer", role)
+	}
 	payload, _ := finished["payload"].(map[string]any)
+	if head, present := payload["head_sha"]; present {
+		t.Fatalf("head_sha present for reviewer: %v", head)
+	}
 	summary := strValue(payload, "summary")
 	if !strings.Contains(summary, "secret-detected") || strings.Contains(summary, forbidden) {
 		t.Fatalf("recorded summary = %q", summary)

@@ -125,6 +125,10 @@ func uninstallHookFile(guard *guard, plan *Plan, target hookFile, prefix string)
 		plan.Add("hooks", target.path, target.harness+" remove")
 		return nil
 	}
+	return replaceHookFile(guard, plan, target, payload, "remove")
+}
+
+func replaceHookFile(guard *guard, plan *Plan, target hookFile, payload []byte, action string) error {
 	if backup, err := guard.backupFile(target.path); err != nil {
 		return err
 	} else if backup != "" {
@@ -133,7 +137,7 @@ func uninstallHookFile(guard *guard, plan *Plan, target hookFile, prefix string)
 	if err := guard.atomicReplace(target.path, payload, 0o600); err != nil {
 		return err
 	}
-	plan.Add("hooks", target.path, target.harness+" remove")
+	plan.Add("hooks", target.path, target.harness+" "+action)
 	return nil
 }
 
@@ -274,16 +278,7 @@ func installHookFile(guard *guard, plan *Plan, target hookFile, prefix string) e
 	if err := guard.ensureDir(filepath.Dir(target.path), 0o755); err != nil {
 		return err
 	}
-	if backup, err := guard.backupFile(target.path); err != nil {
-		return err
-	} else if backup != "" {
-		plan.Add("backup", backup, target.harness)
-	}
-	if err := guard.atomicReplace(target.path, payload, 0o600); err != nil {
-		return err
-	}
-	plan.Add("hooks", target.path, target.harness+" "+kind)
-	return nil
+	return replaceHookFile(guard, plan, target, payload, kind)
 }
 
 func mergeHookObject(harness string, example, original map[string]any, prefix string) (map[string]any, error) {

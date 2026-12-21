@@ -198,33 +198,36 @@ func treatsAsManaged(manifest map[string]any) bool {
 	return strValue(manifest, "runtime") == "opencode-builder" || profile == "default" || profile == "fallback"
 }
 
-func cancelPayloadForRefusal(e *Env, manifest map[string]any, message, repo string, delivered bool) {
+func cancelPayloadForRefusal(e *Env, manifest map[string]any, message, role, path string) {
 	runID := strValue(manifest, "run_id")
-	event := map[string]any{
-		"run_id": runID, "project": strValue(manifest, "project"), "role": "builder",
-		"type": "run-finished", "source": "deterministic", "emitter": "wrapper",
-		"payload": map[string]any{
-			"phase": strValue(manifest, "phase"), "exit_code": nil, "contract_status": "cancelled",
-			"report_path": nil, "summary": flatBound(message, 200), "head_sha": nil,
-		},
+	summary := flatBound(message, 200)
+	payload := map[string]any{
+		"phase": strValue(manifest, "phase"), "exit_code": nil, "contract_status": "cancelled",
+		"report_path": nil, "summary": summary,
 	}
-	path := spoolPath(repo, runID)
+	if role == "builder" {
+		payload["head_sha"] = nil
+	}
+	event := map[string]any{
+		"run_id": runID, "project": strValue(manifest, "project"), "role": role,
+		"type": "run-finished", "source": "deterministic", "emitter": "wrapper",
+		"payload": payload,
+	}
 	_ = writeSpoolAt(path, event)
 	_, postErr := e.PostEvent(event)
 	if postErr == nil {
-		delivered = true
 		_ = os.Remove(path)
 	}
-	manifest["worker_summary"] = flatBound(message, 200)
+	manifest["worker_summary"] = summary
 	manifest["worker_contract_status"] = "cancelled"
 	manifest["worker_outcome"] = nil
-	sendCallback(e, manifest, strValue(manifest, "kind"), "cancelled", nil, nil, nil, "cancelled", !delivered)
+	sendCallback(e, manifest, strValue(manifest, "kind"), "cancelled", nil, nil, nil, "cancelled", postErr != nil)
 }
 
 func refuseBuilderRun(e *Env, message string, manifest map[string]any, controlRepo, worktree, branch string) int {
 	e.printErr("%s\n", message)
 	runID := strValue(manifest, "run_id")
-	cancelPayloadForRefusal(e, manifest, message, controlRepo, false)
+	cancelPayloadForRefusal(e, manifest, message, "builder", spoolPath(controlRepo, runID))
 	started := builderStartedPayload(e, runID)
 	fresh := started != nil && strValue(started, "resumes_run_id") == "" &&
 		(strValue(started, "root_build_run_id") == "" || strValue(started, "root_build_run_id") == runID)
@@ -245,53 +248,13 @@ func refuseBuilderRun(e *Env, message string, manifest map[string]any, controlRe
 
 func refuseUnvalidatedBuilderRun(e *Env, message string, manifest map[string]any, manifestPath string) int {
 	e.printErr("%s\n", message)
-	runID := strValue(manifest, "run_id")
-	event := map[string]any{
-		"run_id": runID, "project": strValue(manifest, "project"), "role": "builder",
-		"type": "run-finished", "source": "deterministic", "emitter": "wrapper",
-		"payload": map[string]any{
-			"phase": strValue(manifest, "phase"), "exit_code": nil, "contract_status": "cancelled",
-			"report_path": nil, "summary": flatBound(message, 200), "head_sha": nil,
-		},
-	}
-	path := filepath.Join(filepath.Dir(manifestPath), "finished.json")
-	_ = writeSpoolAt(path, event)
-	delivered := true
-	if _, err := e.PostEvent(event); err != nil {
-		delivered = false
-	} else {
-		_ = os.Remove(path)
-	}
-	manifest["worker_summary"] = flatBound(message, 200)
-	manifest["worker_contract_status"] = "cancelled"
-	manifest["worker_outcome"] = nil
-	sendCallback(e, manifest, strValue(manifest, "kind"), "cancelled", nil, nil, nil, "cancelled", !delivered)
+	cancelPayloadForRefusal(e, manifest, message, "builder", filepath.Join(filepath.Dir(manifestPath), "finished.json"))
 	return REFUSED
 }
 
 func refuseDiffRun(e *Env, message string, manifest map[string]any, manifestPath string) int {
 	e.printErr("%s\n", message)
-	runID := strValue(manifest, "run_id")
-	event := map[string]any{
-		"run_id": runID, "project": strValue(manifest, "project"), "role": "reviewer",
-		"type": "run-finished", "source": "deterministic", "emitter": "wrapper",
-		"payload": map[string]any{
-			"phase": strValue(manifest, "phase"), "exit_code": nil, "contract_status": "cancelled",
-			"report_path": nil, "summary": flatBound(message, 200),
-		},
-	}
-	path := filepath.Join(filepath.Dir(manifestPath), "finished.json")
-	_ = writeSpoolAt(path, event)
-	delivered := true
-	if _, err := e.PostEvent(event); err != nil {
-		delivered = false
-	} else {
-		_ = os.Remove(path)
-	}
-	manifest["worker_summary"] = flatBound(message, 200)
-	manifest["worker_contract_status"] = "cancelled"
-	manifest["worker_outcome"] = nil
-	sendCallback(e, manifest, strValue(manifest, "kind"), "cancelled", nil, nil, nil, "cancelled", !delivered)
+	cancelPayloadForRefusal(e, manifest, message, "reviewer", filepath.Join(filepath.Dir(manifestPath), "finished.json"))
 	return REFUSED
 }
 

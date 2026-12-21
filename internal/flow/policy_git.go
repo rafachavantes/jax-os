@@ -128,7 +128,7 @@ func resolvePRNumber(e *Env, repo, repoSlug, branch, base string) (int, bool, er
 	return int(value), true, nil
 }
 
-func findRecordedPR(e *Env, project, branch string) (map[string]any, error) {
+func lookupRecordedPR(e *Env, project string, match func(map[string]any) bool) (map[string]any, error) {
 	l, err := openRO(e.DBPath)
 	if err != nil {
 		if refusal, ok := asRefusal(err); ok {
@@ -137,7 +137,7 @@ func findRecordedPR(e *Env, project, branch string) (map[string]any, error) {
 		return nil, nil
 	}
 	defer func() { _ = l.Close() }()
-	payload, err := l.FindRecordedPR(project, branch)
+	payload, err := l.findOpenedPR(project, match)
 	if err != nil {
 		if refusal, ok := asRefusal(err); ok {
 			return nil, refusal
@@ -147,23 +147,16 @@ func findRecordedPR(e *Env, project, branch string) (map[string]any, error) {
 	return payload, nil
 }
 
+func findRecordedPR(e *Env, project, branch string) (map[string]any, error) {
+	return lookupRecordedPR(e, project, func(m map[string]any) bool {
+		return strValue(m, "branch") == branch
+	})
+}
+
 func findLatestReleasePR(e *Env, project, repoSlug string) (map[string]any, error) {
-	l, err := openRO(e.DBPath)
-	if err != nil {
-		if refusal, ok := asRefusal(err); ok {
-			return nil, refusal
-		}
-		return nil, nil
-	}
-	defer func() { _ = l.Close() }()
-	payload, err := l.FindLatestReleasePR(project, repoSlug)
-	if err != nil {
-		if refusal, ok := asRefusal(err); ok {
-			return nil, refusal
-		}
-		return nil, nil
-	}
-	return payload, nil
+	return lookupRecordedPR(e, project, func(m map[string]any) bool {
+		return strValue(m, "kind") == "release" && strValue(m, "repo") == repoSlug
+	})
 }
 
 func latestBuilderAttempt(e *Env, project, repo, branch string) (string, error) {
