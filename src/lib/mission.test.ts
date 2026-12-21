@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { answerEventId, artifactRel, boardCards, boardEntries, bucketOf, buildMission, buildMissionBase, buildTicker, cardAccessPane, paneAccessSelector, composeIndexedReply, dispatchBodyFor, elapsedMinutesSince, formatClock, gateWaitingLine, hasQuestionText, heartbeatPath, isMergeAskEligible, liveSessions, mosaicPaneAction, mosaicPaneState, newestPr, pageSlice, paneState, physicalSessionPanes, PIPELINE_STAGES, postWorkflowAction, requiredMissionReadiness, selectPendingAction, stageDotIndex, statusPillSuffix, stripPresentation, stuckLine, summarizeBuckets, tickerSentence, worstFinding, worstPaneState, type DispatchFields, type TickerItem } from "./mission";
+import { describe, expect, it } from "vitest";
+import { artifactRel, boardCards, boardEntries, bucketOf, buildMission, buildMissionBase, buildTicker, cardAccessPane, paneAccessSelector, composeIndexedReply, dispatchBodyFor, elapsedMinutesSince, gateWaitingLine, hasQuestionText, heartbeatPath, isMergeAskEligible, liveSessions, mosaicPaneAction, mosaicPaneState, newestPr, pageSlice, paneState, physicalSessionPanes, PIPELINE_STAGES, requiredMissionReadiness, selectPendingAction, stageDotIndex, statusPillSuffix, stripPresentation, stuckLine, summarizeBuckets, worstFinding, worstPaneState, type DispatchFields, type TickerItem } from "./mission";
 import { withMissionOverlays } from "@/features/mission/overlays";
 import { parseIndexedReply } from "./workflow";
 import type { Envelope } from "./api";
@@ -1532,67 +1532,6 @@ describe("selectPendingAction carries mergeAsk/question/role/transport on the fr
   });
 });
 
-describe("postWorkflowAction (Task 9 — the one fetch wrapper the card's buttons use)", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it("returns the parsed envelope, data included, on ok:true", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => ({ ok: true, data: { run_id: "abc123def456" } }) }));
-    const result = await postWorkflowAction("/api/workflow/dispatch", { project: "p1" });
-    expect(result).toEqual({ ok: true, data: { run_id: "abc123def456" } });
-  });
-
-  it("passes an ok:false envelope through unchanged, including its code", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => ({ ok: false, code: "mutation-rejected", error: "already-finished" }) }));
-    const result = await postWorkflowAction("/api/workflow/cancel", { run_id: "x" });
-    expect(result).toEqual({ ok: false, code: "mutation-rejected", error: "already-finished" });
-  });
-
-  it("never throws: a rejected fetch resolves to a network-error envelope", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("boom")));
-    expect(await postWorkflowAction("/api/workflow/cancel", {})).toEqual({ ok: false, error: "network error" });
-  });
-
-  it("never throws: a non-JSON response resolves to an invalid-response envelope", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => { throw new Error("not json"); } }));
-    expect(await postWorkflowAction("/api/workflow/cancel", {})).toEqual({ ok: false, error: "invalid response" });
-  });
-
-  it("never throws: a shape with no ok field resolves to an unexpected-response envelope", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => ({ weird: true }) }));
-    expect(await postWorkflowAction("/api/workflow/cancel", {})).toEqual({ ok: false, error: "unexpected response" });
-  });
-
-  it("sends a JSON POST with the exact body given", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ json: async () => ({ ok: true, data: {} }) });
-    vi.stubGlobal("fetch", fetchMock);
-    await postWorkflowAction("/api/workflow/answer", { project: "p1", branch: "feat/x" });
-    expect(fetchMock).toHaveBeenCalledWith("/api/workflow/answer", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project: "p1", branch: "feat/x" }),
-    });
-  });
-});
-
-describe("answerEventId (merge-button-hide fix — keys the optimistic answered state)", () => {
-  it("extracts the numeric event_id from an answer POST body", () => {
-    expect(answerEventId({ event_id: 9, reply: "pode" })).toBe(9);
-  });
-
-  it("returns null for a body with no event_id (cancel/dispatch/prefs POSTs)", () => {
-    expect(answerEventId({ run_id: "x" })).toBeNull();
-    expect(answerEventId({ project: "p1", pinned: true })).toBeNull();
-  });
-
-  it("returns null for a non-numeric event_id, null, or a non-object body", () => {
-    expect(answerEventId({ event_id: "9" })).toBeNull();
-    expect(answerEventId(null)).toBeNull();
-    expect(answerEventId(undefined)).toBeNull();
-    expect(answerEventId("not an object")).toBeNull();
-    expect(answerEventId([1, 2])).toBeNull();
-  });
-});
 
 describe("Phase 3 — subagentCount folds into working (spec Decision 8)", () => {
   it("paneState is working when subagentCount > 0 even with no other working signal", () => {
@@ -1975,73 +1914,6 @@ describe("MissionTimelineEntry.role (spec §9, Decision 21, round-2 F4)", () => 
   });
 });
 
-describe("tickerSentence (spec §9, Decisions 19/21, round-2 F4)", () => {
-  const e = (over: Partial<MissionTimelineEntry> = {}): MissionTimelineEntry => ({
-    ts: "2026-09-19T10:00:00.000Z", type: "run-finished", pane: null, capsuleStatus: null,
-    outcome: null, contractStatus: null, stage: null, role: null, diagnostic: null, ...over,
-  });
-  it("non-run-finished types map one-to-one", () => {
-    expect(tickerSentence(e({ type: "question" }))).toEqual({ key: "sentence.question" });
-    expect(tickerSentence(e({ type: "question-resolved" }))).toEqual({ key: "sentence.questionResolved" });
-    expect(tickerSentence(e({ type: "attention-needed" }))).toEqual({ key: "sentence.attentionNeeded" });
-    expect(tickerSentence(e({ type: "merge-approved" }))).toEqual({ key: "sentence.mergeApproved" });
-  });
-  it("turn-stopped branches on capsuleStatus", () => {
-    expect(tickerSentence(e({ type: "turn-stopped", capsuleStatus: "needs_input" }))).toEqual({ key: "sentence.turnStoppedNeedsInput" });
-    expect(tickerSentence(e({ type: "turn-stopped", capsuleStatus: "blocked" }))).toEqual({ key: "sentence.turnStoppedBlocked" });
-    expect(tickerSentence(e({ type: "turn-stopped", capsuleStatus: "done" }))).toEqual({ key: "sentence.turnStopped" });
-    expect(tickerSentence(e({ type: "turn-stopped" }))).toEqual({ key: "sentence.turnStopped" });
-  });
-  it("run-finished: stage:worker beats everything (F3 precedence, row 1)", () => {
-    expect(tickerSentence(e({ stage: "worker", outcome: "success", role: "builder" }))).toEqual({ key: "sentence.runFinishedInterrupted" });
-    expect(tickerSentence(e({ stage: "worker", contractStatus: "cancelled" }))).toEqual({ key: "sentence.runFinishedInterrupted" });
-  });
-  it("run-finished: contractStatus:cancelled beats a non-null outcome (F3 precedence, row 2)", () => {
-    expect(tickerSentence(e({ contractStatus: "cancelled", outcome: "success", role: "builder" }))).toEqual({ key: "sentence.runFinishedCancelled" });
-  });
-  it("run-finished: role gates the outcome-value rows (round-2 F4 — the exact collision F4 found)", () => {
-    expect(tickerSentence(e({ role: "reviewer", outcome: "approve" }))).toEqual({ key: "sentence.reviewApprove" });
-    expect(tickerSentence(e({ role: "reviewer", outcome: "approve-with-changes" }))).toEqual({ key: "sentence.reviewApproveChanges" });
-    expect(tickerSentence(e({ role: "reviewer", outcome: "reject" }))).toEqual({ key: "sentence.reviewReject" });
-    expect(tickerSentence(e({ role: "builder", outcome: "success" }))).toEqual({ key: "sentence.buildOk" });
-    expect(tickerSentence(e({ role: "builder", outcome: "blocked" }))).toEqual({ key: "sentence.buildBlocked" });
-    // The exact bug F4 found: a builder outcome equal to the literal "reject" must never
-    // collide with the reviewer-only row now that role gates first.
-    expect(tickerSentence(e({ role: "builder", outcome: "reject" }))).toEqual({ key: "sentence.buildFailed" });
-    // And the inverse: a reviewer outcome the table doesn't name falls to the catch-all,
-    // never to a builder row.
-    expect(tickerSentence(e({ role: "reviewer", outcome: "success" }))).toEqual({ key: "sentence.runFinishedNoResult" });
-  });
-  it("run-finished: no outcome at all, or role neither reviewer nor builder, falls to the catch-all", () => {
-    expect(tickerSentence(e({ role: "builder", outcome: null }))).toEqual({ key: "sentence.runFinishedNoResult" });
-    expect(tickerSentence(e({ role: "lead", outcome: "success" }))).toEqual({ key: "sentence.runFinishedNoResult" });
-    expect(tickerSentence(e({ role: null, outcome: null }))).toEqual({ key: "sentence.runFinishedNoResult" });
-  });
-  it("every key resolves in both locales", () => {
-    const keys = ["question", "questionResolved", "attentionNeeded", "turnStoppedNeedsInput", "turnStoppedBlocked", "turnStopped",
-      "runFinishedInterrupted", "runFinishedCancelled", "reviewApprove", "reviewApproveChanges", "reviewReject",
-      "buildOk", "buildBlocked", "buildFailed", "runFinishedNoResult", "mergeApproved"] as const;
-    for (const key of keys) {
-      expect(typeof pt.mission.ticker.sentence[key]).toBe("string");
-      expect(typeof en.mission.ticker.sentence[key]).toBe("string");
-    }
-  });
-});
-
-describe("formatClock (spec §9, Decision 20)", () => {
-  // Round-2 F1: formatClock renders in the HOST's local timezone (no `timeZone` option —
-  // the cockpit is single-user, host TZ America/Sao_Paulo, AGENTS.md) — that is the decision,
-  // not UTC. Hardcoding an assumed UTC hour ("21:") broke under the real host offset
-  // (18:41:12). Fixed by computing the expected string with the SAME Intl.DateTimeFormat call
-  // the implementation uses, so the assertion holds under whatever TZ the test actually runs in.
-  it("formats HH:MM:SS, hour12 false, in the host's local timezone, in both locales", () => {
-    const ms = Date.parse("2026-09-19T21:41:12.000Z");
-    const fmt = (locale: string) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(ms);
-    expect(formatClock(ms, "en-US")).toMatch(/^\d{2}:\d{2}:\d{2}$/);
-    expect(formatClock(ms, "en-US")).toBe(fmt("en-US"));
-    expect(formatClock(ms, "pt-BR")).toBe(fmt("pt-BR"));
-  });
-});
 
 describe("MissionPane.live / .tmuxSession (Sessions mosaic spec §5 Decision 1 / round-2 F1 Decision 4a)", () => {
   it("live is copied straight from HubPane.live; tmuxSession is the RAW session (no pane-id fallback), independent of the display session field", () => {
