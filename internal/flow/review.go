@@ -127,6 +127,7 @@ type ReviewArgs struct {
 	Focus      string
 	Model      string
 	Effort     string
+	Reviewer   string
 	Phase      string
 	From       string
 	NoCallback bool
@@ -175,7 +176,7 @@ func DispatchReview(e *Env, args ReviewArgs) (string, error) {
 	if phase == "" {
 		phase = strings.TrimSuffix(filepath.Base(target), filepath.Ext(target))
 	}
-	selected, err := SelectReviewer(e, caller, args.Model, args.Effort)
+	selected, err := SelectReviewer(e, caller, args.Reviewer, args.Model, args.Effort)
 	if err != nil {
 		return "", err
 	}
@@ -223,9 +224,6 @@ func DispatchReview(e *Env, args ReviewArgs) (string, error) {
 		"threat_model":   threatModelFromPolicy(e, policyText, policyFound),
 		"dispatch_start": ISO8601(e.now()),
 	}
-	if selected.Fallback != "" {
-		manifest["fallback"] = selected.Fallback
-	}
 	dispatched, err := dispatchRun(e, dispatchParams{
 		Repo: repo, Project: project, Phase: phase, Kind: kind, Role: "reviewer",
 		RunID: runID, Session: session, Manifest: manifest,
@@ -234,9 +232,6 @@ func DispatchReview(e *Env, args ReviewArgs) (string, error) {
 	})
 	if err != nil {
 		return "", err
-	}
-	if selected.Fallback != "" {
-		e.printLine("reviewer_runtime: %s (fallback: %s)\n", selected.Runtime, selected.Fallback)
 	}
 	return dispatched, nil
 }

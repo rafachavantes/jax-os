@@ -196,7 +196,7 @@ func DispatchDiffReview(e *Env, args ReviewArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	selected, err := SelectReviewer(e, caller, args.Model, args.Effort)
+	selected, err := SelectReviewer(e, caller, args.Reviewer, args.Model, args.Effort)
 	if err != nil {
 		return "", err
 	}
@@ -264,7 +264,7 @@ func DispatchDiffReview(e *Env, args ReviewArgs) (string, error) {
 	callerPane := e.get("TMUX_PANE")
 	manifest, startedEventPayload := diffManifests(e, args, repo, worktree, project, phase, branch,
 		builderRunID, baseSHA, headSHA, testsPath, caller, callerSession, callerPane,
-		selected.Model, selected.Effort, selected.Runtime, selected.Fallback, runID, session,
+		selected.Model, selected.Effort, selected.Runtime, runID, session,
 		planPath, specDest, verifyField, guardInfo, sinceRunID, sinceVerdict)
 	manifest["dispatch_start"] = ISO8601(e.now())
 	if err := CheckHubCaps(map[string]any{
@@ -282,9 +282,6 @@ func DispatchDiffReview(e *Env, args ReviewArgs) (string, error) {
 	if err != nil {
 		restore()
 		return "", err
-	}
-	if selected.Fallback != "" {
-		e.printLine("reviewer_runtime: %s (fallback: %s)\n", selected.Runtime, selected.Fallback)
 	}
 	return dispatched, nil
 }

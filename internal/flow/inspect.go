@@ -124,13 +124,6 @@ func RunResultCmd(e *Env, runID string) (string, error) {
 	if finished == nil {
 		return "", Refuse("run-not-finished", "hint: run "+runID+" has no terminal row yet; use jaxflow status or jaxflow wait")
 	}
-	if started.Role == "reviewer" {
-		if runtime := strValue(started.Payload, "runtime"); runtime != "" {
-			if line := reviewerRuntimeLine(runtime, reviewerFallback(strValue(started.Payload, "caller"), runtime)); line != "" {
-				e.printLine("%s\n", line)
-			}
-		}
-	}
 	history := managedHistoryLines(e, started.Payload, runID)
 	hint := checkpointHint(started.Payload, runID)
 	var extras string

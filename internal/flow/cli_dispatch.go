@@ -5,7 +5,8 @@ func runReviewCLI(e *Env, args []string) int {
 	positionals, err := scanArgs(args, map[string]*string{
 		"--spec": &reviewArgs.Spec, "--plan": &reviewArgs.Plan, "--diff": &reviewArgs.Diff,
 		"--focus": &reviewArgs.Focus, "--model": &reviewArgs.Model, "--effort": &reviewArgs.Effort,
-		"--phase": &reviewArgs.Phase, "--from": &reviewArgs.From, "--since": &reviewArgs.Since,
+		"--reviewer": &reviewArgs.Reviewer,
+		"--phase":    &reviewArgs.Phase, "--from": &reviewArgs.From, "--since": &reviewArgs.Since,
 		"--full": &reviewArgs.Full,
 	}, map[string]*bool{
 		"--no-callback": &reviewArgs.NoCallback, "--reverify": &reviewArgs.Reverify,

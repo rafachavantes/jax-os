@@ -1,39 +1,31 @@
 package flow
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/rafachavantes/jax-os/internal/agentsettings"
+	"github.com/rafachavantes/jax-os/internal/configedit"
 	"github.com/rafachavantes/jax-os/internal/core"
 )
 
 // ReviewerSelection is the resolved reviewer runtime/model/effort.
 type ReviewerSelection struct {
-	Runtime  string
-	Model    string
-	Effort   string
-	Fallback string
-}
-
-var oppositeRuntime = map[string]string{"claude": "codex", "codex": "claude", "agy": "codex", "jaxos": "codex"}
-
-var fallbackRuntime = map[string]string{"claude": "claude", "codex": "codex", "agy": "claude", "jaxos": "claude"}
-
-// ReviewerFallback reports "<opposite> off" when runtime is not the caller's opposite.
-func ReviewerFallback(caller, runtime string) string {
-	opposite, ok := oppositeRuntime[caller]
-	if !ok || runtime == opposite {
-		return ""
-	}
-	return opposite + " off"
+	Runtime string
+	Model   string
+	Effort  string
 }
 
 func defaultReviewerModel(runtime string) (string, string) {
-	if runtime == "claude" {
+	switch runtime {
+	case "claude":
 		return defaultReviewerClaudeModel, defaultReviewerClaudeEffort
+	case "agy":
+		return defaultReviewerAgyModel, defaultReviewerAgyEffort
+	default:
+		return defaultReviewerCodexModel, defaultReviewerCodexEffort
 	}
-	return defaultReviewerCodexModel, defaultReviewerCodexEffort
 }
 
 func validReviewerModel(value string) bool {
@@ -48,11 +40,27 @@ func validReviewerModel(value string) bool {
 	return true
 }
 
-// SelectReviewer mirrors jaxflow_settings.select_reviewer.
-func SelectReviewer(e *Env, caller, modelOverride, effortOverride string) (ReviewerSelection, error) {
-	opposite, ok := oppositeRuntime[caller]
-	if !ok {
+func selectReviewerRuntimeForCaller(routing agentsettings.ReviewerRouting, caller string) string {
+	switch caller {
+	case "claude":
+		return routing.Claude
+	case "codex":
+		return routing.Codex
+	case "agy":
+		return routing.Agy
+	}
+	return ""
+}
+
+// SelectReviewer resolves the cold reviewer runtime, model, and effort.
+func SelectReviewer(e *Env, caller, reviewerOverride, modelOverride, effortOverride string) (ReviewerSelection, error) {
+	switch caller {
+	case "claude", "codex", "agy", "jaxos":
+	default:
 		return ReviewerSelection{}, Refuse("agent-settings-malformed")
+	}
+	if reviewerOverride != "" && !reviewerRuntimes[reviewerOverride] {
+		return ReviewerSelection{}, Refuse("reviewer-invalid", "hint: valid reviewers are claude, codex, agy")
 	}
 	settings, err := e.ReadSettings()
 	if err != nil {
@@ -65,18 +73,61 @@ func SelectReviewer(e *Env, caller, modelOverride, effortOverride string) (Revie
 			return agents.Claude
 		case "codex":
 			return agents.Codex
-		case "opencode":
-			return agents.Opencode
 		case "agy":
 			return agents.Agy
 		}
 		return false
 	}
-	runtime := opposite
-	if !agentOn(runtime) {
-		runtime = fallbackRuntime[caller]
+	enabled := []string{}
+	for _, runtime := range []string{"claude", "codex", "agy"} {
+		if agentOn(runtime) {
+			enabled = append(enabled, runtime)
+		}
+	}
+	if len(enabled) == 0 {
+		return ReviewerSelection{}, Refuse("no-reviewer-agent", "hint: a review needs Claude, Codex, or Antigravity (claude, codex, or agy): turn one on in /settings -> General")
+	}
+	firstEnabled := func(order []string) string {
+		for _, runtime := range order {
+			if agentOn(runtime) {
+				return runtime
+			}
+		}
+		return order[0]
+	}
+	saved, readErr := agentsettings.ReadSettings(filepath.Join(e.JaxosHome, "agent-settings.json"))
+	if readErr != nil {
+		code, _ := configedit.CodeOf(readErr)
+		if code == "" {
+			code = "agent-settings-permissions"
+		}
+		return ReviewerSelection{}, Refuse(code)
+	}
+	runtime := ""
+	switch {
+	case reviewerOverride != "":
+		if !agentOn(reviewerOverride) {
+			return ReviewerSelection{}, Refuse("reviewer-agent-disabled", fmt.Sprintf(
+				"hint: requested reviewer %s is disabled in /settings -> General; enabled reviewers: %s (re-run with --reviewer %s)",
+				reviewerOverride, strings.Join(enabled, ", "), enabled[0]))
+		}
+		runtime = reviewerOverride
+	case saved != nil && saved.SchemaVersion >= 2:
+		if caller == "jaxos" {
+			runtime = firstEnabled([]string{"codex", "claude", "agy"})
+		} else {
+			runtime = selectReviewerRuntimeForCaller(saved.ReviewerRouting, caller)
+		}
 		if !agentOn(runtime) {
-			return ReviewerSelection{}, Refuse("no-reviewer-agent", "hint: a review needs claude or codex: turn one on in /settings")
+			return ReviewerSelection{}, Refuse("reviewer-agent-disabled", fmt.Sprintf(
+				"hint: configured reviewer %s for %s is disabled in /settings -> General; enabled reviewers: %s (re-run with --reviewer %s or update /settings -> Agents)",
+				runtime, caller, strings.Join(enabled, ", "), enabled[0]))
+		}
+	default:
+		if caller == "jaxos" {
+			runtime = firstEnabled([]string{"codex", "claude", "agy"})
+		} else {
+			runtime = selectReviewerRuntimeForCaller(agentsettings.DefaultReviewerRouting(agents), caller)
 		}
 	}
 	if modelOverride != "" && !validReviewerModel(modelOverride) {
@@ -86,10 +137,15 @@ func SelectReviewer(e *Env, caller, modelOverride, effortOverride string) (Revie
 		return ReviewerSelection{}, Refuse("reviewer-effort-invalid")
 	}
 	model, effort := defaultReviewerModel(runtime)
-	if saved, readErr := agentsettings.ReadSettings(filepath.Join(e.JaxosHome, "agent-settings.json")); readErr == nil && saved != nil {
-		spec := saved.Reviewers.Claude
-		if runtime == "codex" {
+	if saved != nil {
+		var spec agentsettings.ReviewerSpec
+		switch runtime {
+		case "claude":
+			spec = saved.Reviewers.Claude
+		case "codex":
 			spec = saved.Reviewers.Codex
+		case "agy":
+			spec = saved.Reviewers.Agy
 		}
 		if spec.Model != "" {
 			model = spec.Model
@@ -104,7 +160,7 @@ func SelectReviewer(e *Env, caller, modelOverride, effortOverride string) (Revie
 	if effortOverride != "" {
 		effort = effortOverride
 	}
-	return ReviewerSelection{Runtime: runtime, Model: model, Effort: effort, Fallback: ReviewerFallback(caller, runtime)}, nil
+	return ReviewerSelection{Runtime: runtime, Model: model, Effort: effort}, nil
 }
 
 // BuilderSelection is the resolved managed builder profile.

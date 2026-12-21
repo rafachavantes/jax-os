@@ -149,10 +149,13 @@ func TestSessionNameAndCallbackLine(t *testing.T) {
 	diag := "boom"
 	status := "missing"
 	report := "/r/x.md"
-	line := FormatCallbackLine("build", "abc", "failure", &stage, &diag, &status, &report, true, "codex off")
-	want := "[JAXFLOW] build abc finished — failure · verify — boom [report missing] — /r/x.md · ledger pending (fallback: codex off)"
+	line := FormatCallbackLine("build", "abc", "failure", &stage, &diag, &status, &report, true)
+	want := "[JAXFLOW] build abc finished — failure · verify — boom [report missing] — /r/x.md · ledger pending"
 	if line != want {
 		t.Fatalf("line = %q", line)
+	}
+	if strings.Contains(line, "(fallback") {
+		t.Fatalf("line must not print fallback suffix: %q", line)
 	}
 }
 

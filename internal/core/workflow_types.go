@@ -31,7 +31,7 @@ var Sources = []string{"deterministic", "behavioral"}
 
 var Roles = []string{"builder", "reviewer", "lead", "adhoc"}
 
-var Runtimes = []string{"opencode-grok", "opencode-deepseek", "opencode-builder", "codex", "claude"}
+var Runtimes = []string{"opencode-grok", "opencode-deepseek", "opencode-builder", "codex", "claude", "agy"}
 
 var ContractStatuses = []string{"ok", "missing", "invalid", "cancelled", "interrupted"}
 
