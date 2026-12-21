@@ -28,10 +28,11 @@ describe.each([["en-US", en], ["pt-BR", pt]] as const)("AgentsBanner in %s", (lo
     expect(html).toContain(esc(m.settings.noAgents));
     expect(html).not.toContain(esc(m.settings.noReviewer));
   });
-  it("agy only (no Claude, no Codex): shows noReviewer, never noAgents", () => {
-    const html = render(locale, agents(false, false, false, true));
-    expect(html).toContain(esc(m.settings.noReviewer));
-    expect(html).not.toContain(esc(m.settings.noAgents));
+  it("agy only: renders no banner", () => {
+    expect(render(locale, agents(false, false, false, true))).toBe("");
+  });
+  it("agy + opencode: renders no banner", () => {
+    expect(render(locale, agents(false, false, true, true))).toBe("");
   });
   it("OpenCode only: shows noReviewer (review cannot run, builds still work) and never both", () => {
     const html = render(locale, agents(false, false, true));

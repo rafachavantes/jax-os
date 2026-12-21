@@ -6,9 +6,8 @@ import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { SourceWarning } from "@/components/mission/SourceWarning";
 import { fetchEnvelope } from "@/lib/api";
 import {
-  CLAUDE_REVIEWER_EFFORTS,
-  CODEX_REVIEWER_EFFORTS,
   activationSaveEnabled,
+  buildAgentSettingsSavePayload,
   configuredModels,
   draftIsValid,
   parseEditorRevision,
@@ -21,8 +20,9 @@ import {
   type ProfileName,
   type SettingsDraft,
 } from "@/lib/agent-settings";
-import { agentsOf, useGeneralSettings, SETTINGS_QUERY_KEY, type Agents } from "@/lib/settingsQuery";
+import { agentsOf, useGeneralSettings, SETTINGS_QUERY_KEY } from "@/lib/settingsQuery";
 import { OpenRouterRouting } from "./OpenRouterRouting";
+import { ReviewersCard } from "./ReviewersCard";
 import { classifyWrite, postJson, useToolsDraft, writeKindText } from "./ToolsDraftProvider";
 import { BTN, GHOST } from "./ui";
 import { toolStyles as css } from "./toolStyles";
@@ -37,7 +37,7 @@ type Payload = {
 function isPayload(value: unknown): value is Payload {
   if (!value || typeof value !== "object") return false;
   const row = value as Partial<Payload>;
-  return !!row.draft && typeof row.draft === "object" && "reviewers" in row.draft && "builders" in row.draft;
+  return !!row.draft && typeof row.draft === "object" && "reviewers" in row.draft && "reviewer_routing" in row.draft && "builders" in row.draft;
 }
 
 function asConnections(value: unknown): ConnectionChoice[] {
@@ -59,7 +59,8 @@ export function AgentSettingsSection({
   const submitRef = useRef(false);
   const [status, setStatus] = useState<{ tone: "success" | "error" | "pending"; text: string } | null>(null);
   const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null);
-  const acknowledgementFingerprint = previewFingerprint(tools.draft, tools.revision);
+  const agents = agentsOf(useGeneralSettings().data);
+  const acknowledgementFingerprint = previewFingerprint(tools.draft, tools.revision, agents.opencode);
   const acknowledged = acknowledgedFor !== null && acknowledgedFor === acknowledgementFingerprint;
   const q = useQuery({
     queryKey: ["agent-settings"],
@@ -67,7 +68,6 @@ export function AgentSettingsSection({
     refetchInterval: 10_000,
     enabled: active,
   });
-  const agents = agentsOf(useGeneralSettings().data);
 
   useEffect(() => {
     if (!q.data?.ok || !isPayload(q.data.data)) return;
@@ -76,10 +76,12 @@ export function AgentSettingsSection({
       revision: parseEditorRevision(q.data.data.editor_revision) ?? undefined,
       connections: asConnections(q.data.data.connections),
       settingsPresent: q.data.data.settings != null,
+      buildersPresent: q.data.data.settings?.builders != null,
+      includeSources: agents.opencode,
     });
-  }, [q.data]);
+  }, [q.data, agents.opencode]);
 
-  const firstActivation = !tools.settingsPresent;
+  const firstActivation = agents.opencode ? !tools.buildersPresent : !tools.settingsPresent;
   const valid = draftIsValid(tools.draft, tools.connections, agents.opencode);
   const saveEnabled = activationSaveEnabled({
     firstActivation,
@@ -103,15 +105,12 @@ export function AgentSettingsSection({
     const expected = tools.revision;
     setStatus({ tone: "pending", text: t("saving") });
     try {
-      const result = await writeMutation.mutateAsync({
-        action: "save",
-        expected,
-        reviewers: submitted.reviewers,
-        builders: submitted.builders,
-      });
+      const result = await writeMutation.mutateAsync(
+        buildAgentSettingsSavePayload(expected, submitted, agents.opencode),
+      );
       const classified = classifyWrite(result);
       if (classified.kind === "ok" && classified.revision) {
-        tools.markSaved(submitted, classified.revision);
+        tools.markSaved(submitted, classified.revision, agents.opencode ? true : tools.buildersPresent);
         setAcknowledgedFor(null);
         setStatus({ tone: "success", text: t("saved") });
         void qc.invalidateQueries({ queryKey: ["agent-settings"] });
@@ -161,7 +160,9 @@ export function AgentSettingsSection({
   return (
     <div className="flex flex-col">
       {firstActivation ? (
-        <p className="rounded-md border border-warning bg-warning-soft px-3.5 py-2 text-xs text-warning">{t("activationNote")}</p>
+        <p className="rounded-md border border-warning bg-warning-soft px-3.5 py-2 text-xs text-warning">
+          {t(agents.opencode ? "activationNote" : "activationNoteReviewersOnly")}
+        </p>
       ) : null}
       {tools.conflict ? (
         <p className="rounded-md border border-warning bg-warning-soft px-3.5 py-2 text-xs text-warning">{t("conflictBanner")}</p>
@@ -193,9 +194,8 @@ export function AgentSettingsSection({
             <h2>{t("reviewersHeading")}</h2>
             <p>{t("reviewersSubtitle")}</p>
           </div>
-          <span className={css.tag}>{t("reviewersFixed")}</span>
         </div>
-        <Reviewers agents={agents} />
+        <ReviewersCard agents={agents} />
         <p className={`${css.hint} mb-3.5`}>{t("reviewersModelHint")}</p>
       </fieldset>
       {firstActivation ? (
@@ -205,7 +205,7 @@ export function AgentSettingsSection({
             checked={acknowledged}
             onChange={(e) => setAcknowledgedFor(e.target.checked ? acknowledgementFingerprint : null)}
           />
-          {t("activationAcknowledge")}
+          {t(agents.opencode ? "activationAcknowledge" : "activationAcknowledgeReviewersOnly")}
         </label>
       ) : null}
       {status ? (
@@ -227,7 +227,7 @@ export function AgentSettingsSection({
           {tools.dirty ? t("dirtyState") : t("cleanState")}
         </p>
         <div className={css.actionRow}>
-          {tools.conflict ? (
+          {tools.conflict && agents.opencode ? (
             <button type="button" data-testid="agent-reconcile" className={GHOST} disabled={!tools.revision || tools.busy} onClick={() => void reconcile()}>
               {t("reconcile")}
             </button>
@@ -403,85 +403,5 @@ function ProfileCard({
         <p className={css.directNote}>{t("directNote")}</p>
       )}
     </article>
-  );
-}
-
-function Reviewers({ agents }: { agents: Agents }) {
-  const t = useTranslations("tools");
-  const { draft, setDraft } = useToolsDraft();
-  const leads = (["claude", "codex", "agy"] as const).filter((lead) => agents[lead]);
-  if (leads.length === 0) return <p className={`${css.hint} mb-3.5`}>{t("reviewersNone")}</p>;
-  return (
-    <section className={`${css.card} ${css.reviewers}`}>
-      {leads.map((lead) => {
-        const opposite = lead === "claude" ? "codex" : "claude";
-        // the opposite agent reviews when it is on; otherwise the lead reviews itself ("fallback").
-        // Antigravity is never a reviewer in v1: Codex reviews its runs, else Claude, else none.
-        const reviewer = lead === "agy"
-          ? (agents.codex ? "codex" : agents.claude ? "claude" : null)
-          : agents[opposite] ? opposite : lead;
-        const leadLabel = lead === "claude" ? "Claude" : lead === "codex" ? "Codex" : "Antigravity";
-        if (reviewer === null) {
-          return (
-            <div key={lead} className={css.reviewerRow}>
-              <div>
-                <h3>{leadLabel}</h3>
-                <small>{t("reviewersNone")}</small>
-              </div>
-            </div>
-          );
-        }
-        const fallback = lead === "agy" ? reviewer !== "codex" : reviewer === lead;
-        const reviewerLabel = reviewer === "claude" ? "Claude" : "Codex";
-        const efforts = reviewer === "claude" ? CLAUDE_REVIEWER_EFFORTS : CODEX_REVIEWER_EFFORTS;
-        const spec = draft.reviewers[reviewer];
-        return (
-          <div key={lead} className={css.reviewerRow}>
-            <div>
-              <h3>
-                {t.rich("reviewerLead", {
-                  lead: leadLabel,
-                  reviewer: reviewerLabel,
-                  arrow: (text) => <span className={css.reviewerArrow}>{text}</span>,
-                  strong: (text) => <strong>{text}</strong>,
-                })}
-                {fallback ? <span className={css.tag} data-testid="reviewer-fallback">{t("reviewerFallback")}</span> : null}
-              </h3>
-              <small>{t("reviewerRuntime", { reviewer: reviewerLabel })}</small>
-            </div>
-            <label className={css.field}>
-              {t("reviewerModel", { reviewer: reviewerLabel })}
-              <input
-                value={spec.model}
-                aria-label={t("reviewerModel", { reviewer: reviewerLabel })}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    reviewers: { ...draft.reviewers, [reviewer]: { ...spec, model: e.target.value } },
-                  })
-                }
-              />
-            </label>
-            <label className={css.field}>
-              {t("effort")}
-              <select
-                value={spec.effort}
-                aria-label={`${reviewer} ${t("effort")}`}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    reviewers: { ...draft.reviewers, [reviewer]: { ...spec, effort: e.target.value } },
-                  })
-                }
-              >
-                {efforts.map((effort) => (
-                  <option key={effort} value={effort}>{effort}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-        );
-      })}
-    </section>
   );
 }

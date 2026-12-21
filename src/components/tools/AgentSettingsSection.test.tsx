@@ -2,8 +2,8 @@ import { createElement } from "react";
 import { IntlProvider } from "use-intl";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { BOOTSTRAP_DRAFT, type ConnectionChoice, type EditorRevision } from "@/lib/agent-settings";
-import type { ToolsDraftApi } from "./ToolsDraftProvider";
+import { BOOTSTRAP_DRAFT, type ConnectionChoice, type EditorRevision, type SettingsDraft } from "@/lib/agent-settings";
+import type { ToolsDraftApi, ToolsDraftState } from "./ToolsDraftProvider";
 import pt from "../../../messages/pt-BR.json";
 import en from "../../../messages/en-US.json";
 
@@ -24,12 +24,17 @@ vi.mock("./ToolsDraftProvider", async (importOriginal) => {
 });
 
 import { AgentSettingsSection } from "./AgentSettingsSection";
-import { classifyWrite } from "./ToolsDraftProvider";
+import { classifyWrite, applyToolsServerState, markToolsSavedState } from "./ToolsDraftProvider";
 
 const REV: EditorRevision = {
   settings: "a".repeat(32),
   sources: { "opencode.json": "absent", "opencode.jsonc": "absent" },
 };
+
+type AgentsFixture = { claude: boolean; codex: boolean; opencode: boolean; agy: boolean };
+const A = (claude: boolean, codex: boolean, opencode: boolean, agy = false): AgentsFixture => ({
+  claude, codex, opencode, agy,
+});
 
 function connection(id: string, adapter: string, modelId: string, efforts: string[]): ConnectionChoice {
   return {
@@ -60,6 +65,12 @@ function chosenDraft(): typeof BOOTSTRAP_DRAFT {
   return d;
 }
 
+function withRouting(routing: Partial<SettingsDraft["reviewer_routing"]>): SettingsDraft {
+  const d = chosenDraft();
+  d.reviewer_routing = { ...d.reviewer_routing, ...routing };
+  return d;
+}
+
 function api(over: Partial<ToolsDraftApi> = {}): ToolsDraftApi {
   return {
     dirty: true,
@@ -72,6 +83,7 @@ function api(over: Partial<ToolsDraftApi> = {}): ToolsDraftApi {
       connection("openrouter", "openrouter", "deepseek/deepseek-v4-flash-0731", ["high"]),
     ],
     settingsPresent: true,
+    buildersPresent: true,
     busy: false,
     resetEpoch: 0,
     setBusy: vi.fn(),
@@ -86,11 +98,21 @@ function api(over: Partial<ToolsDraftApi> = {}): ToolsDraftApi {
   };
 }
 
-function render(current: ToolsDraftApi, locale: "pt-BR" | "en-US" = "pt-BR", agents?: { claude: boolean; codex: boolean; opencode: boolean; agy?: boolean }) {
+function render(current: ToolsDraftApi, locale: "pt-BR" | "en-US" = "pt-BR", agents?: AgentsFixture) {
   harness.api = current;
   harness.settings = agents ? { data: { ok: true, data: { integrations: { agents } } } } : { data: undefined };
   harness.query = {
-    data: { ok: true, data: { editor_revision: REV, settings: { revision: REV.settings }, draft: current.draft, connections: current.connections } },
+    data: {
+      ok: true,
+      data: {
+        editor_revision: REV,
+        settings: current.settingsPresent
+          ? { revision: REV.settings, builders: current.buildersPresent ? current.draft.builders : null }
+          : null,
+        draft: current.draft,
+        connections: current.connections,
+      },
+    },
     isError: false,
     dataUpdatedAt: 0,
     error: undefined,
@@ -113,6 +135,30 @@ function draftWith(over: { connection?: string; model?: string } = {}) {
   if (over.connection) d.builders.default.connection = over.connection;
   if (over.model !== undefined) d.builders.default.model = over.model;
   return d;
+}
+
+function tag(html: string, testid: string): string {
+  return html.match(new RegExp(`<[^>]*data-testid="${testid}"[^>]*>`))?.[0] ?? "";
+}
+
+function group(html: string, label: string): string {
+  return html.match(new RegExp(`<div role="group" aria-label="${label}"[^>]*>(.*?)</div>`))?.[1] ?? "";
+}
+
+function decodeHtml(html: string): string {
+  return html
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#x27;", "'");
+}
+
+function message(template: string, params: Record<string, string>): string {
+  return Object.entries(params).reduce(
+    (text, [key, value]) => text.replaceAll(`{${key}}`, value),
+    template,
+  );
 }
 
 describe("AgentSettingsSection empty builder profiles", () => {
@@ -150,23 +196,24 @@ describe("AgentSettingsSection direct save", () => {
   });
 
   it("initial activation shows the inline acknowledgement and stays disabled until acknowledged", () => {
-    const html = render(api({ settingsPresent: false, dirty: false }));
+    const html = render(api({ settingsPresent: false, buildersPresent: false, dirty: false }));
     expect(html).toContain(pt.tools.activationAcknowledge);
     expect(html).toContain('type="checkbox"');
     expect(buttonDisabled(html, "agent-save")).toBe(true);
   });
 
   it("does not show the acknowledgement for normal saves", () => {
-    expect(render(api({ settingsPresent: true }))).not.toContain(pt.tools.activationAcknowledge);
+    expect(render(api({ settingsPresent: true, buildersPresent: true }))).not.toContain(pt.tools.activationAcknowledge);
   });
 
-  it("offers reconcile only under conflict", () => {
-    expect(render(api({ conflict: true }))).toContain('data-testid="agent-reconcile"');
+  it("offers reconcile only under conflict with OpenCode on", () => {
+    expect(render(api({ conflict: true }), "pt-BR", A(true, true, true, true))).toContain('data-testid="agent-reconcile"');
+    expect(render(api({ conflict: true }), "pt-BR", A(true, true, false, true))).not.toContain('data-testid="agent-reconcile"');
     expect(render(api())).not.toContain('data-testid="agent-reconcile"');
   });
 });
 
-describe("Agent model inputs and reviewer mapping", () => {
+describe("Agent model inputs and builder controls", () => {
   it("renders OpenRouter as a plain text field with no list or datalist", () => {
     const html = render(api({
       draft: draftWith({ connection: "openrouter", model: "deepseek/deepseek-v4-flash-0731" }),
@@ -196,45 +243,24 @@ describe("Agent model inputs and reviewer mapping", () => {
     expect(html).toContain(pt.tools.manageConnection);
   });
 
-  it("maps a Claude lead to reviewers.codex and a Codex lead to reviewers.claude", () => {
-    const current = api();
-    const html = render(current);
-    expect(html).toContain(`aria-label="Modelo do revisor Codex" value="${current.draft.reviewers.codex.model}"`);
-    expect(html).toContain(`aria-label="Modelo do revisor Claude" value="${current.draft.reviewers.claude.model}"`);
-  });
-
   it("renders both manage-connection actions as outlined buttons", () => {
     const buttons = render(api()).match(new RegExp(`<button\\b[^>]*>${pt.tools.manageConnection} →<\\/button>`, "g")) ?? [];
     expect(buttons).toHaveLength(2);
     for (const button of buttons) expect(button).toContain("border border-line");
   });
 
-  it.each([
-    ["pt-BR", "Revisor", "Execução", "atribuição protegida", "Modelo do revisor"],
-    ["en-US", "Reviewer", "Runtime", "protected assignment", "Reviewer model"],
-  ] as const)("presents localized protected reviewer roles in %s", (locale, role, runtime, protectedText, model) => {
-    const html = render(api(), locale);
-    for (const [lead, reviewer] of [["Claude", "Codex"], ["Codex", "Claude"]]) {
-      expect(html).toMatch(new RegExp(`Lead ${lead} <span[^>]*>→</span> <strong>${role} ${reviewer}</strong>`));
-      expect(html).toContain(`${runtime}: ${reviewer} · ${protectedText}</small>`);
-      expect(html).toContain(`${model} ${reviewer}<input`);
-    }
-  });
-
-  it("renders the Builder and Reviewers section headings with the runtime badge", () => {
+  it("renders the Builder and Reviewers headings with the runtime badge only on the builder", () => {
     const html = render(api());
     expect(html).toContain(pt.tools.builderHeading);
     expect(html).toContain(pt.tools.builderSubtitle);
     expect(html).toContain("opencode-builder");
     expect(html).toContain(pt.tools.reviewersHeading);
-    expect(html).toContain(pt.tools.reviewersFixed);
+    expect(html).not.toContain("Papéis fixos");
     expect(html).toContain(pt.tools.builderFlowNote);
   });
 });
 
 describe("Agents tab follows the agent switches", () => {
-  const A = (claude: boolean, codex: boolean, opencode: boolean) => ({ claude, codex, opencode, agy: false });
-
   it("OpenCode off: the builder section is replaced by one muted line", () => {
     const html = render(api(), "pt-BR", A(true, true, false));
     expect(html).toContain(pt.tools.builderOff);
@@ -259,47 +285,6 @@ describe("Agents tab follows the agent switches", () => {
     expect(buttonDisabled(render(bad, "pt-BR", A(true, true, true)), "agent-save")).toBe(true);
   });
 
-  it("Codex off: only the Claude lead row, reviewed by Claude itself, tagged fallback", () => {
-    const html = render(api(), "pt-BR", A(true, false, true));
-    expect(html).toContain('aria-label="Modelo do revisor Claude"');
-    expect(html).not.toContain('aria-label="Modelo do revisor Codex"');
-    expect(html.match(/data-testid="reviewer-fallback"/g)).toHaveLength(1);
-    expect(html).toMatch(/Lead Claude <span[^>]*>→<\/span> <strong>Revisor Claude<\/strong>/);
-  });
-
-  it("both reviewer agents on: two rows, cross-assigned, no fallback tag", () => {
-    const html = render(api(), "pt-BR", A(true, true, true));
-    expect(html).toContain('aria-label="Modelo do revisor Claude"');
-    expect(html).toContain('aria-label="Modelo do revisor Codex"');
-    expect(html).not.toContain('data-testid="reviewer-fallback"');
-  });
-
-  it("neither Claude nor Codex on: a single note and no reviewer rows", () => {
-    const html = render(api(), "pt-BR", A(false, false, true));
-    expect(html).toContain(pt.tools.reviewersNone);
-    expect(html).not.toContain("Modelo do revisor");
-  });
-
-  it("Antigravity on with both reviewer agents on: an Antigravity lead row resolving to Codex", () => {
-    const html = render(api(), "pt-BR", { ...A(true, true, true), agy: true });
-    expect(html).toMatch(/Lead Antigravity <span[^>]*>→<\/span> <strong>Revisor Codex<\/strong>/);
-    expect(html).toContain("Execução: Codex");
-    expect(html).not.toContain("data-testid=\"reviewer-fallback\"");
-  });
-
-  it("Antigravity on with Codex off: resolves to the Claude fallback", () => {
-    const html = render(api(), "pt-BR", { ...A(true, false, true), agy: true });
-    expect(html).toMatch(/Lead Antigravity <span[^>]*>→<\/span> <strong>Revisor Claude<\/strong>/);
-    expect(html).toContain("data-testid=\"reviewer-fallback\"");
-  });
-
-  it("only Antigravity on: a safe no-reviewer state with no model/effort controls", () => {
-    const html = render(api(), "pt-BR", { ...A(false, false, false), agy: true });
-    expect(html).toContain("Antigravity");
-    expect(html).toContain(pt.tools.reviewersNone);
-    expect(html).not.toContain("Modelo do revisor");
-  });
-
   it("renders the default builder brand badge and top-only card border without conflicting color utilities", () => {
     const html = render(api(), "pt-BR", A(true, true, true));
     const primaryBadge = html.match(new RegExp(`<span class="([^"]+)">${pt.tools.profilePrimary}</span>`));
@@ -322,6 +307,238 @@ describe("Agents tab follows the agent switches", () => {
     const cardTokens = builderCard![1].split(/\s+/);
     expect(cardTokens).toContain("border-t-line-strong");
     expect(cardTokens).not.toContain("border-line-strong");
+  });
+});
+
+describe("Option A Reviewers card", () => {
+  it("lists only enabled reviewer agents per enabled tech lead", () => {
+    const all = render(
+      api({ draft: withRouting({ claude: "agy", codex: "claude", agy: "agy" }) }),
+      "pt-BR",
+      A(true, true, true, true),
+    );
+    for (const lead of ["Claude", "Codex", "Antigravity"]) {
+      const buttons = group(all, `Roteamento para ${lead}`);
+      expect(buttons).toContain(">Claude</button>");
+      expect(buttons).toContain(">Codex</button>");
+      expect(buttons).toContain(">Antigravity</button>");
+    }
+    const partial = render(
+      api({ draft: withRouting({ claude: "claude", codex: "claude", agy: "claude" }) }),
+      "pt-BR",
+      A(true, false, true, false),
+    );
+    expect(tag(partial, "routing-row-claude")).not.toBe("");
+    expect(tag(partial, "routing-row-codex")).toBe("");
+    expect(tag(partial, "routing-row-agy")).toBe("");
+    const claudeGroup = group(partial, "Roteamento para Claude");
+    expect(claudeGroup).toContain(">Claude</button>");
+    expect(claudeGroup).not.toContain(">Codex</button>");
+    expect(claudeGroup).not.toContain(">Antigravity</button>");
+  });
+
+  it("shows cross-model, same-runtime, and disabled-reviewer legends", () => {
+    const cross = render(api({ draft: withRouting({ claude: "codex" }) }), "pt-BR", A(true, true, true, false));
+    expect(cross).toContain(pt.tools.reviewerCrossModel);
+    const same = render(api({ draft: withRouting({ claude: "claude" }) }), "en-US", A(true, true, true, false));
+    expect(same).toContain(en.tools.reviewerSameRuntime);
+    const sameTag = tag(same, "routing-legend-claude");
+    expect(sameTag).toContain("text-muted");
+    expect(sameTag).not.toContain("text-warning");
+    expect(sameTag).not.toContain("danger");
+    expect(same).not.toContain('data-testid="reviewer-fallback"');
+
+    const disabled = render(
+      api({ draft: withRouting({ claude: "codex", agy: "agy" }) }),
+      "en-US",
+      A(true, false, true, true),
+    );
+    const warningTag = tag(disabled, "routing-warning-claude");
+    expect(warningTag).toContain("text-warning");
+    expect(disabled).toContain(message(en.tools.reviewerDisabledWarning, { reviewer: "Codex" }));
+    expect(group(disabled, "Routing for Claude")).not.toContain('aria-pressed="true"');
+  });
+
+  it("progressive disclosure renders only active enabled reviewers with lead summaries and zero duplicates", () => {
+    const shared = render(
+      api({ draft: withRouting({ claude: "codex", codex: "claude", agy: "codex" }) }),
+      "en-US",
+      A(true, true, true, true),
+    );
+    expect(shared).toContain(message(en.tools.reviewerReviews, { reviewer: "Codex", leads: "Claude, Antigravity" }));
+    expect(tag(shared, "reviewer-model-codex")).not.toBe("");
+    expect(tag(shared, "reviewer-model-claude")).not.toBe("");
+    expect(tag(shared, "reviewer-model-agy")).toBe("");
+    expect(decodeHtml(shared)).toContain(en.tools.reviewersModelsTitle);
+
+    const oneRow = render(
+      api({ draft: withRouting({ claude: "codex", codex: "codex", agy: "codex" }) }),
+      "pt-BR",
+      A(true, true, true, true),
+    );
+    expect(oneRow.match(/data-testid="reviewer-model-(claude|codex|agy)"/g)).toHaveLength(1);
+    expect(oneRow.match(/aria-label="Modelo do revisor /g)).toHaveLength(1);
+    expect(oneRow).toContain(message(pt.tools.reviewerReviews, { reviewer: "Codex", leads: "Claude, Codex, Antigravity" }));
+
+    const agy = render(
+      api({ draft: withRouting({ claude: "agy", codex: "agy", agy: "agy" }) }),
+      "pt-BR",
+      A(true, true, true, true),
+    );
+    const agySelect = agy.match(/<select[^>]*aria-label="agy Esforço"[^>]*>(.*?)<\/select>/)?.[1] ?? "";
+    for (const effort of ["low", "medium", "high", "xhigh"]) {
+      expect(agySelect).toContain(`>${effort}</option>`);
+    }
+    expect(agySelect).not.toContain(">max</option>");
+    expect(agySelect).not.toContain(">minimal</option>");
+  });
+
+  it("agy-only enabled routes Antigravity to itself with agy model and effort controls", () => {
+    const html = render(
+      api({ draft: withRouting({ claude: "agy", codex: "agy", agy: "agy" }) }),
+      "en-US",
+      A(false, false, true, true),
+    );
+    expect(html).not.toContain(en.tools.reviewersNone);
+    expect(tag(html, "routing-row-agy")).not.toBe("");
+    expect(tag(html, "routing-row-claude")).toBe("");
+    expect(html).toContain(en.tools.reviewerSameRuntime);
+    expect(tag(html, "reviewer-model-agy")).not.toBe("");
+    expect(html).toContain('aria-label="Reviewer model Antigravity"');
+    expect(html).toContain("gemini-4-neon");
+  });
+
+  it("no reviewer enabled renders reviewersNone naming all three, and keeps an invalid reviewer row visible", () => {
+    const off = A(false, false, true, false);
+    const empty = render(api(), "en-US", off);
+    expect(empty).toContain(en.tools.reviewersNone);
+    expect(en.tools.reviewersNone).toContain("Claude Code");
+    expect(en.tools.reviewersNone).toContain("Codex");
+    expect(en.tools.reviewersNone).toContain("Antigravity");
+    expect(empty).not.toContain('aria-label="Reviewer model');
+    expect(tag(empty, "reviewers-routing")).toBe("");
+
+    const invalidDraft = chosenDraft();
+    invalidDraft.reviewers.claude.model = "";
+    const invalid = render(api({ draft: invalidDraft }), "en-US", off);
+    expect(invalid).toContain(en.tools.reviewersNone);
+    expect(tag(invalid, "reviewer-model-claude")).not.toBe("");
+    expect(invalid).toContain('aria-label="Reviewer model Claude"');
+    expect(invalid).toContain(en.tools.reviewerNotRouted);
+    expect(buttonDisabled(invalid, "agent-save")).toBe(true);
+  });
+
+  it("keeps an invalid unrouted reviewer row visible with the not-routed subtitle until corrected", () => {
+    const invalidDraft = chosenDraft();
+    invalidDraft.reviewers.claude.model = "";
+    invalidDraft.reviewer_routing = { ...invalidDraft.reviewer_routing, claude: "agy", agy: "agy" };
+    const invalid = render(api({ draft: invalidDraft }), "en-US", A(true, false, true, true));
+    expect(tag(invalid, "reviewer-model-claude")).not.toBe("");
+    expect(invalid).toContain(en.tools.reviewerNotRouted);
+    expect(invalid).toContain('aria-label="Reviewer model Claude"');
+    expect(buttonDisabled(invalid, "agent-save")).toBe(true);
+
+    const corrected = chosenDraft();
+    corrected.reviewer_routing = { ...corrected.reviewer_routing, claude: "agy", agy: "agy" };
+    const fixed = render(api({ draft: corrected }), "en-US", A(true, false, true, true));
+    expect(tag(fixed, "reviewer-model-claude")).toBe("");
+    expect(tag(fixed, "reviewer-model-agy")).not.toBe("");
+    expect(buttonDisabled(fixed, "agent-save")).toBe(false);
+  });
+
+  it("OpenCode off first save shows reviewers-only activation copy and hides reconcile", () => {
+    const html = render(
+      api({ settingsPresent: false, buildersPresent: false, dirty: false, conflict: true }),
+      "pt-BR",
+      A(true, true, false, true),
+    );
+    expect(html).toContain(pt.tools.activationNoteReviewersOnly);
+    expect(html).toContain(pt.tools.activationAcknowledgeReviewersOnly);
+    expect(html).not.toContain(pt.tools.activationNote);
+    expect(html).not.toContain(pt.tools.activationAcknowledge);
+    expect(html).not.toContain('data-testid="agent-reconcile"');
+    expect(html).toContain('type="checkbox"');
+    expect(buttonDisabled(html, "agent-save")).toBe(true);
+  });
+
+  it("re-enabling OpenCode after a reviewers-only save still requires the OpenCode first-activation acknowledgment", () => {
+    const html = render(
+      api({ settingsPresent: true, buildersPresent: false, dirty: false }),
+      "pt-BR",
+      A(true, true, true, true),
+    );
+    expect(html).toContain(pt.tools.activationNote);
+    expect(html).toContain(pt.tools.activationAcknowledge);
+    expect(html).not.toContain(pt.tools.activationNoteReviewersOnly);
+    expect(html).not.toContain(pt.tools.activationAcknowledgeReviewersOnly);
+    expect(html).toContain('type="checkbox"');
+    expect(buttonDisabled(html, "agent-save")).toBe(true);
+  });
+
+  it.each([
+    ["en-US", en],
+    ["pt-BR", pt],
+  ] as const)("renders localized Option A copy in %s", (locale, m) => {
+    const html = render(
+      api({ draft: withRouting({ claude: "codex", codex: "codex", agy: "codex" }) }),
+      locale,
+      A(true, true, true, true),
+    );
+    const text = decodeHtml(html);
+    expect(text).toContain(m.tools.reviewersRoutingTitle);
+    expect(text).toContain(m.tools.reviewersModelsTitle);
+    expect(text).toContain(m.tools.reviewerCrossModel);
+    expect(text).toContain(m.tools.reviewerSameRuntime);
+    expect(text).toContain(m.tools.reviewersModelHint);
+  });
+});
+
+describe("ToolsDraftProvider pure state helpers", () => {
+  function state(): ToolsDraftState {
+    return {
+      draft: chosenDraft(),
+      baseline: JSON.parse(JSON.stringify(BOOTSTRAP_DRAFT)),
+      revision: REV,
+      connections: [],
+      settingsPresent: true,
+      buildersPresent: true,
+      conflict: false,
+      resetEpoch: 3,
+    };
+  }
+
+  it("applyToolsServerState ignores polled source drift when includeSources is false, and flags conflict when true", () => {
+    const current = state();
+    const nextRev: EditorRevision = {
+      settings: REV.settings,
+      sources: { ...REV.sources, "opencode.json": "e".repeat(64) },
+    };
+    const ignored = applyToolsServerState(current, { revision: nextRev, includeSources: false });
+    expect(ignored.conflict).toBe(false);
+    expect(ignored.resetEpoch).toBe(current.resetEpoch);
+    expect(ignored.revision).toEqual(nextRev);
+
+    const conflicted = applyToolsServerState(current, { revision: nextRev, includeSources: true });
+    expect(conflicted.conflict).toBe(true);
+    expect(conflicted.revision).toEqual(REV);
+    expect(conflicted.resetEpoch).toBe(current.resetEpoch);
+  });
+
+  it("markToolsSavedState keeps buildersPresent false after a reviewers-only save", () => {
+    const current = state();
+    const next = chosenDraft();
+    const saved = markToolsSavedState(current, next, REV, false);
+    expect(saved.settingsPresent).toBe(true);
+    expect(saved.buildersPresent).toBe(false);
+    expect(saved.draft).toEqual(next);
+    expect(saved.baseline).toEqual(next);
+    expect(saved.conflict).toBe(false);
+    expect(saved.resetEpoch).toBe(current.resetEpoch + 1);
+
+    const preserved = markToolsSavedState({ ...current, buildersPresent: false }, next, REV);
+    expect(preserved.buildersPresent).toBe(false);
+    const withBuilders = markToolsSavedState({ ...current, buildersPresent: false }, next, REV, true);
+    expect(withBuilders.buildersPresent).toBe(true);
   });
 });
 

@@ -23,8 +23,8 @@ describe("agentsBannerKind", () => {
     ["codex only", ok(false, true, false), null],
     ["claude + opencode", ok(true, false, true), null],
     ["all on", ok(true, true, true), null],
-    ["agy only", ok(false, false, false, true), "no-reviewer"],
-    ["agy + opencode", ok(false, false, true, true), "no-reviewer"],
+    ["agy only", ok(false, false, false, true), null],
+    ["agy + opencode", ok(false, false, true, true), null],
     ["claude + agy", ok(true, false, false, true), null],
   ])("%s -> %s", (_n, result, kind) => {
     expect(agentsBannerKind(result)).toBe(kind);
