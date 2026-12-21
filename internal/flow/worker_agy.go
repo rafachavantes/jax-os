@@ -92,14 +92,25 @@ func agyReviewerEnv(base []string, agyHome string) []string {
 
 func agySensitiveDenies(e *Env, agyHome string) []string {
 	denies := []string{}
+	seen := map[string]bool{}
 	add := func(path string) {
-		if path != "" {
+		if path == "" {
+			return
+		}
+		if !seen[path] {
+			seen[path] = true
 			denies = append(denies, "read_file("+path+")")
+		}
+		if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" && !seen[resolved] {
+			seen[resolved] = true
+			denies = append(denies, "read_file("+resolved+")")
 		}
 	}
 	add(agyHome)
 	if e.UserHome != "" {
 		add(filepath.Join(e.UserHome, ".gemini"))
+		add(filepath.Join(e.UserHome, ".claude"))
+		add(filepath.Join(e.UserHome, ".codex"))
 	}
 	if e.JaxosHome != "" {
 		add(e.JaxosHome)
@@ -113,6 +124,7 @@ func agySensitiveDenies(e *Env, agyHome string) []string {
 }
 
 func prepareAgyReviewer(e *Env, scratchDir, repo, model, effort string, extraReadDirs, diffRange []string) (argv []string, env []string, cleanup func(), err error) {
+	roots := dedupeRoots(repo, extraReadDirs)
 	agyHome, err := os.MkdirTemp("", "jaxflow-agy-home-*")
 	if err != nil {
 		return nil, nil, func() {}, err
@@ -121,6 +133,16 @@ func prepareAgyReviewer(e *Env, scratchDir, repo, model, effort string, extraRea
 	if err := os.Chmod(agyHome, 0o700); err != nil {
 		cleanup()
 		return nil, nil, func() {}, err
+	}
+	agyHomeResolved := ResolveLoose(agyHome)
+	for _, root := range append(append([]string{}, roots...), scratchDir) {
+		if root == "" {
+			continue
+		}
+		if Contained(agyHomeResolved, ResolveLoose(root)) {
+			cleanup()
+			return nil, nil, func() {}, Refuse("path-outside-allowlist", "hint: temporary agy home overlaps reviewer read scope")
+		}
 	}
 	if e.UserHome != "" {
 		src := filepath.Join(e.UserHome, ".gemini", "antigravity-cli", "antigravity-oauth-token")
@@ -136,7 +158,6 @@ func prepareAgyReviewer(e *Env, scratchDir, repo, model, effort string, extraRea
 			}
 		}
 	}
-	roots := dedupeRoots(repo, extraReadDirs)
 	allow := make([]string, 0, len(roots)+2)
 	for _, root := range roots {
 		allow = append(allow, "read_file("+root+")")

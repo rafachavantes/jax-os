@@ -230,7 +230,6 @@ func publishReviewersOnlyUnderLock(paths Paths, expected EditorRevision, artifac
 		return nil
 	}
 	pending, err := configedit.PublishTwoPhase(artifactID, nil, candidate, verify)
-	invalidateModelCatalog()
 	if err != nil {
 		return nil, err
 	}

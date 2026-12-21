@@ -276,8 +276,11 @@ describe("Agents tab follows the agent switches", () => {
   });
 
   it("OpenCode off: an invalid hidden builder does not block a valid reviewer save", () => {
-    const bad = api({ connections: [] });
-    expect(buttonDisabled(render(bad, "pt-BR", A(true, true, false)), "agent-save")).toBe(false);
+    const reviewerDirty = api({ draft: withRouting({ claude: "claude" }), connections: [] });
+    expect(buttonDisabled(render(reviewerDirty, "pt-BR", A(true, true, false)), "agent-save")).toBe(false);
+    // Builder-only pending edits stay hidden and do not enable a reviewers-only save.
+    const builderOnlyDirty = api({ connections: [] });
+    expect(buttonDisabled(render(builderOnlyDirty, "pt-BR", A(true, true, false)), "agent-save")).toBe(true);
   });
 
   it("OpenCode on: an invalid builder still blocks save", () => {
@@ -522,23 +525,39 @@ describe("ToolsDraftProvider pure state helpers", () => {
     expect(conflicted.conflict).toBe(true);
     expect(conflicted.revision).toEqual(REV);
     expect(conflicted.resetEpoch).toBe(current.resetEpoch);
+
+    // Turning OpenCode off clears an OpenCode-only conflict without losing the dirty draft.
+    const cleared = applyToolsServerState(conflicted, { revision: nextRev, includeSources: false });
+    expect(cleared.conflict).toBe(false);
+    expect(cleared.revision).toEqual(nextRev);
+    expect(cleared.draft).toEqual(conflicted.draft);
   });
 
-  it("markToolsSavedState keeps buildersPresent false after a reviewers-only save", () => {
+  it("markToolsSavedState preserves pending builder edits on a reviewers-only save", () => {
     const current = state();
     const next = chosenDraft();
-    const saved = markToolsSavedState(current, next, REV, false);
+    next.reviewer_routing.claude = "agy";
+    const saved = markToolsSavedState(current, next, REV, false, false);
     expect(saved.settingsPresent).toBe(true);
     expect(saved.buildersPresent).toBe(false);
     expect(saved.draft).toEqual(next);
-    expect(saved.baseline).toEqual(next);
+    expect(saved.baseline.reviewers).toEqual(next.reviewers);
+    expect(saved.baseline.reviewer_routing).toEqual(next.reviewer_routing);
+    expect(saved.baseline.builders).toEqual(current.baseline.builders);
     expect(saved.conflict).toBe(false);
     expect(saved.resetEpoch).toBe(current.resetEpoch + 1);
 
+    // Subsequent poll must not clobber pending builder edits in draft.builders.
+    const serverDraft: SettingsDraft = JSON.parse(JSON.stringify(BOOTSTRAP_DRAFT));
+    serverDraft.reviewer_routing.claude = "agy";
+    const afterPoll = applyToolsServerState(saved, { draft: serverDraft, revision: REV, includeSources: false });
+    expect(afterPoll.draft.builders).toEqual(next.builders);
+
     const preserved = markToolsSavedState({ ...current, buildersPresent: false }, next, REV);
     expect(preserved.buildersPresent).toBe(false);
-    const withBuilders = markToolsSavedState({ ...current, buildersPresent: false }, next, REV, true);
+    const withBuilders = markToolsSavedState({ ...current, buildersPresent: false }, next, REV, true, true);
     expect(withBuilders.buildersPresent).toBe(true);
+    expect(withBuilders.baseline.builders).toEqual(next.builders);
   });
 });
 

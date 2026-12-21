@@ -58,7 +58,7 @@ export type ToolsDraftApi = {
   setDraft: (draft: SettingsDraft) => void;
   discard: () => void;
   applyServer: (payload: ApplyPayload) => void;
-  markSaved: (draft: SettingsDraft, revision: EditorRevision, buildersPresent?: boolean) => void;
+  markSaved: (draft: SettingsDraft, revision: EditorRevision, buildersPresent?: boolean, savedBuilders?: boolean) => void;
   credential: CredentialDialogRequest | null;
   openCredential: (req: CredentialDialogRequest) => void;
   closeCredential: () => void;
@@ -136,6 +136,7 @@ export function applyToolsServerState(state: ToolsDraftState, payload: ApplyPayl
       return { ...next, conflict: true };
     }
     next.revision = payload.revision;
+    next.conflict = false;
   }
   if (payload.draft && !dirty) {
     if (isSettingsDraftDirty(state.baseline, payload.draft)) next.resetEpoch = state.resetEpoch + 1;
@@ -151,11 +152,15 @@ export function markToolsSavedState(
   next: SettingsDraft,
   rev: EditorRevision,
   nextBuildersPresent?: boolean,
+  savedBuilders = true,
 ): ToolsDraftState {
+  const baseline: SettingsDraft = savedBuilders
+    ? next
+    : { ...state.baseline, reviewers: next.reviewers, reviewer_routing: next.reviewer_routing };
   return {
     ...state,
     draft: next,
-    baseline: next,
+    baseline,
     revision: rev,
     settingsPresent: true,
     buildersPresent: nextBuildersPresent !== undefined ? nextBuildersPresent : state.buildersPresent,
@@ -210,8 +215,8 @@ export function ToolsDraftProvider({ children }: { children: ReactNode }) {
       resetEpoch: current.resetEpoch + 1,
     })),
     applyServer: (payload) => setState((current) => applyToolsServerState(current, payload)),
-    markSaved: (next, rev, nextBuildersPresent) =>
-      setState((current) => markToolsSavedState(current, next, rev, nextBuildersPresent)),
+    markSaved: (next, rev, nextBuildersPresent, savedBuilders) =>
+      setState((current) => markToolsSavedState(current, next, rev, nextBuildersPresent, savedBuilders)),
     credential,
     openCredential: setCredential,
     closeCredential: () => setCredential(null),

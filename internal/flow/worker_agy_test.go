@@ -59,6 +59,8 @@ func TestAgySettingsJSONDocAndDiff(t *testing.T) {
 		return []string{
 			"read_file(" + agyHome + ")",
 			"read_file(" + filepath.Join(e.UserHome, ".gemini") + ")",
+			"read_file(" + filepath.Join(e.UserHome, ".claude") + ")",
+			"read_file(" + filepath.Join(e.UserHome, ".codex") + ")",
 			"read_file(" + e.JaxosHome + ")",
 			"read_file(" + filepath.Join(e.UserHome, ".ssh") + ")",
 			"read_file(" + filepath.Join(e.UserHome, ".aws") + ")",
@@ -164,6 +166,63 @@ func TestAgySettingsJSONDocAndDiff(t *testing.T) {
 			}
 		}
 		containsAll(deny, sensitiveDenies(agyHome))
+	})
+
+	t.Run("symlinked claude and codex credential roots add resolved targets", func(t *testing.T) {
+		realClaude := t.TempDir()
+		realCodex := t.TempDir()
+		if err := os.Symlink(realClaude, filepath.Join(e.UserHome, ".claude")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realCodex, filepath.Join(e.UserHome, ".codex")); err != nil {
+			t.Fatal(err)
+		}
+		scratch := t.TempDir()
+		_, env, cleanup, err := prepareAgyReviewer(e, scratch, repo, "gemini-4-neon", "high", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agyHome := homeEnv(env)
+		defer cleanup()
+		doc := readSettings(t, scratch)
+		deny := strList(doc["permissions"].(map[string]any)["deny"])
+		resolvedClaude, _ := filepath.EvalSymlinks(realClaude)
+		resolvedCodex, _ := filepath.EvalSymlinks(realCodex)
+		containsAll(deny, append(sensitiveDenies(agyHome),
+			"read_file("+resolvedClaude+")",
+			"read_file("+resolvedCodex+")",
+		))
+	})
+
+	t.Run("refuses repo-local TMPDIR overlapping granted root before creating symlink", func(t *testing.T) {
+		oauthDir := filepath.Join(e.UserHome, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(oauthDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(oauthDir, "antigravity-oauth-token"), []byte("dummy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		scratch := t.TempDir()
+		repoTmp := filepath.Join(repo, "tmp")
+		if err := os.MkdirAll(repoTmp, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TMPDIR", repoTmp)
+		_, _, cleanup, err := prepareAgyReviewer(e, scratch, repo, "gemini-4-neon", "high", nil, nil)
+		defer cleanup()
+		if err == nil {
+			t.Fatal("expected refusal for overlapping TMPDIR")
+		}
+		if refusal, ok := asRefusal(err); !ok || refusal.Code != "path-outside-allowlist" {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		entries, readErr := os.ReadDir(repoTmp)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("overlapping agyHome was not removed: %#v", entries)
+		}
 	})
 }
 

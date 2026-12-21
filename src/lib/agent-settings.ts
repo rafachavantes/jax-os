@@ -584,7 +584,17 @@ export function referencedProfiles(
   return names;
 }
 
-export function isSettingsDraftDirty(baseline: SettingsDraft, draft: SettingsDraft): boolean {
+export function isSettingsDraftDirty(
+  baseline: SettingsDraft,
+  draft: SettingsDraft,
+  includeBuilders = true,
+): boolean {
+  if (!includeBuilders) {
+    return (
+      JSON.stringify({ reviewers: baseline.reviewers, reviewer_routing: baseline.reviewer_routing }) !==
+      JSON.stringify({ reviewers: draft.reviewers, reviewer_routing: draft.reviewer_routing })
+    );
+  }
   return JSON.stringify(baseline) !== JSON.stringify(draft);
 }
 

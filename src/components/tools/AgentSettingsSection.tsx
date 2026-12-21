@@ -10,6 +10,7 @@ import {
   buildAgentSettingsSavePayload,
   configuredModels,
   draftIsValid,
+  isSettingsDraftDirty,
   parseEditorRevision,
   previewFingerprint,
   selectableConnections,
@@ -82,10 +83,14 @@ export function AgentSettingsSection({
   }, [q.data, agents.opencode]);
 
   const firstActivation = agents.opencode ? !tools.buildersPresent : !tools.settingsPresent;
+  const dirty = agents.opencode
+    ? tools.dirty
+    : tools.dirty &&
+      (isSettingsDraftDirty(tools.baseline, tools.draft, false) || !isSettingsDraftDirty(tools.baseline, tools.draft, true));
   const valid = draftIsValid(tools.draft, tools.connections, agents.opencode);
   const saveEnabled = activationSaveEnabled({
     firstActivation,
-    dirty: tools.dirty,
+    dirty,
     revision: tools.revision,
     conflict: tools.conflict,
     valid,
@@ -110,7 +115,7 @@ export function AgentSettingsSection({
       );
       const classified = classifyWrite(result);
       if (classified.kind === "ok" && classified.revision) {
-        tools.markSaved(submitted, classified.revision, agents.opencode ? true : tools.buildersPresent);
+        tools.markSaved(submitted, classified.revision, agents.opencode ? true : tools.buildersPresent, agents.opencode);
         setAcknowledgedFor(null);
         setStatus({ tone: "success", text: t("saved") });
         void qc.invalidateQueries({ queryKey: ["agent-settings"] });
