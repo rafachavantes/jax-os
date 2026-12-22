@@ -38,7 +38,9 @@ prompt and executes it directly or via a delegated subagent — never a builder.
 standalone work use an isolated branch and registered worktree from the start, skip
 formal spec, plan, builder and cold review, run focused tests where applicable,
 self-review the entire short diff, recheck eligibility and explain any inapplicable
-test. Confirm final counts on a clean tree with `git diff --numstat <start> HEAD` and a
+test. For informational docs, check the changed claims or links. Run applicable
+functional checks and obtain owner visual validation for visible changes.
+Confirm final counts on a clean tree with `git diff --numstat <start> HEAD` and a
 separate status check. Use the preset's normal PR, CI, approval and merge path; for PR
 presets the lead's short-path check replaces the cold review prerequisite to opening
 the PR. Never invent a build ID or use a companion reviewer for a short path.
@@ -78,9 +80,9 @@ Production / Live still requires the owner's explicit approval.
 
 Review loop. Severity per the reviewer contract. HIGH = shipped as-is it breaks:
 product stops, data lost/corrupted, security hole, or the spec/plan cannot be
-implemented as written. Only a HIGH on a spec/plan document review forces another cold
-review. The tech lead may
-downgrade a HIGH that does not meet that bar, writing the reason in the triage.
+implemented as written. For spec and plan reviews, only a HIGH forces another cold
+review. The tech lead may downgrade a HIGH that does not meet that bar, writing the
+reason in the triage.
 - No HIGH left: a subagent applies the accepted findings, then a second subagent reads
   the updated spec/plan end to end for contradictions and fixes them inline. Done, no
   new cold review.

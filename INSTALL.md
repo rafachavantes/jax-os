@@ -377,8 +377,8 @@ a code change:
    imported/customized instructions; do not replace a populated slot wholesale.
 4. **Verify every enabled destination** (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
    `~/.config/opencode/AGENTS.md`, `~/.gemini/config/AGENTS.md`, and any other enabled
-   managed destination) shows the updated canonical Workflow, contracts and role
-   guidance.
+   managed destination) shows the updated canonical Workflow and runtime guidance.
+   The binary installed in step 1 contains the updated role contracts.
 5. **Reconcile Jax OS's own local project guidance outside Git**: update command
    references to `pnpm verify` / `pnpm verify:build`, the old short-path size
    thresholds and the PR ordering (short-path branches open a PR after checks and
