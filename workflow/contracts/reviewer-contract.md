@@ -99,11 +99,10 @@ respect to the repository.
   contradictions. An observation without a location and a fix is not a finding.
 - Apply the verdict rule mechanically:
   - any HIGH finding ⇒ `verdict: reject` (fix required, then a NEW review round);
-  - only LOW/MEDIUM findings ⇒ `verdict: approve-with-changes` (the tech lead applies or
-    dismisses only eligible short-path fixes mapped exclusively to accepted LOW/MEDIUM
-    findings with rationale; that eligible mapped fix needs NO re-review round. Any
-    ineligible fix or accepted HIGH escalates to a replacement build and a new full diff
-    review chain; a pre-review fix still receives the whole-branch review);
+  - only LOW/MEDIUM findings ⇒ `verdict: approve-with-changes`. The tech lead applies
+    accepted findings and gives a reason for each dismissal. Document reviews end
+    after corrections. For diff reviews, follow the eligibility and escalation rules
+    under Loop rules above.
   - no findings ⇒ `verdict: approve`.
 - Copy the exact full 40-character `<base-sha>..<head-sha>` range from the handoff
   into the report body verbatim; never abbreviate, replace with refs, or summarize.

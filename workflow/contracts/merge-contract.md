@@ -107,16 +107,15 @@ official code — treat it as the most restricted action in the workflow.
      run. The `merge-approved` audit records `checks: reused|run|resumed`. A fast-forward means the
      approved sha is a strict descendant of the delivery target's pre-merge tip; an
      EQUAL tip is never treated as a fast-forward.
-   - Delivery checks fallback (spec §3). On a PR preset, when reuse does not apply,
+   - Delivery checks fallback. On a PR preset, when reuse does not apply,
      `jaxflow merge` executes ONLY the supplied `--checks` string. Exact equality with
      the recorded Verify command is one reuse condition: when the reviewed SHA and valid
      complete evidence still match the delivery tree, pass the identical Verify string
      and confirm the recorded evidence also covers any required separate Build. When
      full coverage is needed — a standalone short path, a post-review fix without
      another review, missing build proof, a forced recheck or a different staged tree —
-     supply complete checks at merge (`--checks "pnpm verify && pnpm verify:build"` for
-     Jax OS; Verify alone when the project has no Build). Never trade required coverage
-     for reuse; a failed check stops delivery.
+     supply `--checks "<Verify> && <Build>"` using the project's actual commands.
+     Use Verify alone if the project has no Build. A failed check stops delivery.
    - `single-branch` — the sequence above into the configured `Delivery target`; `Merge method`
      may be `merge` (default) or `squash`. Push that target on pass. `dual-branch` keeps the
      existing merge-only behavior and rejects an explicit `Merge method`.

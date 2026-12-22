@@ -124,7 +124,7 @@ autonomous-only and appended as you go. It is yours alone; jaxflow and the hub n
 
 | Refusal | Permitted response |
 |---|---|
-| `checks-failed` | Read the output; fix only through an eligible short-path correction (mapped to accepted findings; an ineligible fix escalates instead), ONE retry; a second failure is a hard stop. |
+| `checks-failed` | Read the output. Only an eligible fix mapped exclusively to accepted LOW/MEDIUM findings under `approve-with-changes` may skip review. Any other code fix needs a new review, with escalation for ineligible fixes. Retry once. A second failure is a hard stop. |
 | `sha-mismatch` / head moved after the pinned review | Re-pin to the reviewed head (or that head plus only eligible short-path fix commits mapped exclusively to accepted LOW/MEDIUM findings; standalone short-path heads still need explicit owner approval on the pinned head); if a new review is needed it counts as a round. |
 | `github-unreachable`, `hub-unreachable`, `mission-hub-unreachable` | One retry after a minute; then hard stop. |
 | Mission refusals (`mission-active`, `unknown-milestone`, ...) | Never retried silently; report to the owner. |
