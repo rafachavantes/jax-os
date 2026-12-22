@@ -161,7 +161,7 @@ jobs:
         if: steps.scope.outputs.go == 'true'
         uses: golangci/golangci-lint-action@v7
         with:
-          version: latest
+          version: v2.15.0
 
       - name: Go build
         if: steps.scope.outputs.go == 'true'

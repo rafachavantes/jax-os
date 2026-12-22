@@ -111,6 +111,36 @@ func TestDispatchDiffReviewRerunsOnHeadChange(t *testing.T) {
 	}
 }
 
+func TestDispatchDiffReviewRefusesFailedReverification(t *testing.T) {
+	f := newDiffFixture(t)
+	f.addBuilder(t, "bbbbbbbbbbbb", f.headSHA)
+	testsPath := filepath.Join(f.worktree, ".local", "reports", "bbbbbbbbbbbb.tests.txt")
+	if err := os.WriteFile(testsPath, []byte("COMMAND: true\nEXIT: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	f.h.e.Run = func(argv []string, cwd string) RunResult {
+		if len(argv) == 3 && argv[0] == "/bin/sh" && argv[1] == "-c" && argv[2] == "true" && cwd == f.worktree {
+			attempts++
+			return RunResult{Code: 1}
+		}
+		return f.h.run(argv, cwd)
+	}
+	f.h.runIDs = []string{"aaaaaaaaaaaa"}
+	runID, err := DispatchDiffReview(f.h.e, ReviewArgs{Diff: "bbbbbbbbbbbb", Phase: "p1"})
+	refusal, ok := asRefusal(err)
+	if !ok || refusal.Code != "verify-failed" || attempts != 1 || runID != "" {
+		t.Fatalf("run %q, attempts %d, err %v", runID, attempts, err)
+	}
+	for _, call := range f.h.tmuxCalls {
+		for _, arg := range call {
+			if arg == "new-session" {
+				t.Fatalf("tmux new-session called: %v", call)
+			}
+		}
+	}
+}
+
 func TestDispatchDiffReviewGuards(t *testing.T) {
 	t.Run("review-running", func(t *testing.T) {
 		f := newDiffFixture(t)
