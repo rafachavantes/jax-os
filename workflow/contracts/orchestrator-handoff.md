@@ -60,16 +60,26 @@ paths:
 assumptions: <facts the builder may rely on without verifying: "endpoint X exists",
   "auth is already wired", "no new deps needed">
 commands:
-  test: <ONE shell command string — pipelines and `&&` chains are one command — or
-    `none`>
-  build: <ONE shell command string — pipelines and `&&` chains are one command — or
-    `none`>
+  test: <ONE shell command string — the project's canonical Verify command
+    (lint/format/typecheck/tests; pipelines and `&&` chains are one command; the wire
+    name stays `commands.test`) — or `none`>
+  build: <ONE shell command string — the optional separate Build command (pipelines
+    and `&&` chains are one command) — or `none`>
 verification: owner-verifies | agent-verify: <tool + check> |
   agent-deploy-verify: target=<preset's Verification deployment target>; check=<check>
   # overrides the project AGENTS.md verification default for THIS phase
   # agent-deploy-verify is invalid when the preset's Verification deployment target is none
 out-of-scope: <what the builder must NOT touch, even if tempting — or `none`>
 ```
+
+Git projects declare a canonical Verify command alongside Test (focused development)
+and optional Build. Verify covers required lint, formatting checks, type checks and
+tests applicable to the project; Build is separate and optional when the project has
+none. For a legacy project missing Verify, assemble it from established checks, record
+the exact string in the plan (or the short-path handoff) and flag any unresolved
+requirement before dispatch; never guess tools or change unowned files. A missing
+check in an older run remains an evidence gap — `--resume` keeps the original commands
+and never adds one.
 
 ## PLAN AUTHORING
 
@@ -97,23 +107,56 @@ check:
   under each task — jaxflow's generated package no longer carries a `goal`/`tasks`/
   `acceptance` summary of its own, so the plan text itself is the builder's only source
   for them.
+- The exact Verify and optional Build command strings passed to `jaxflow build
+  --verify`/`--build`, and the relevant focused tests per task.
+- Uncovered acceptance criteria and, for each, the evidence needed, who obtains it and
+  when: visible change → owner validates the affected UI (including viewport, theme and
+  locale); CLI or integration → exercise the changed command or integration with a safe
+  fixture or authorized target; migration → exercise on a representative private copy;
+  permissions or security → confirm expected acceptance and denial; internal refactor
+  already covered → no additional manual pass.
 - The target files/functions and exact changes per task.
 - Applicable constraints.
-- The test/build commands the tech lead passes to `jaxflow build --verify`/`--build`.
+
+## VERIFICATION AND ACCEPTANCE
+
+- The builder runs focused red/green tests per task, then the full handoff Verify and
+  applicable Build once on the final work before success and again after relevant
+  fixes. The wrapper independently runs both recorded commands after the builder exits
+  (including Build after a failed Verify) and owns the evidence file.
+- Before review the tech lead checks the effective run result, report, deviations,
+  clean worktree, expected HEAD, changed paths against the whitelist and remaining
+  acceptance items. Resolve unexplained edits, incomplete work or conflicting evidence
+  before proceeding; a failed or incomplete report requires investigation even when a
+  review dispatch is permitted. Use the existing recovery path for the cause. No
+  routine full diff read, lint pass or test rerun by the lead; any extra check names the
+  specific gap in one sentence.
+- The tech lead and owner close remaining acceptance items on the final candidate,
+  preferably after review and before merge, recording the result and commit as proof on
+  the final SHA in the existing PR or handoff and rechecking affected items after a
+  change. A mandatory check that cannot run stays visibly pending and blocks delivery.
+  Never infer approval to deploy, touch live data or restart a service.
+- The project's `Verification policy` (`owner-verifies` / `agent-verify` /
+  `agent-deploy-verify`) stays independent of Verify and Build; it may require extra
+  evidence but never replaces either command.
 
 ## COMMANDS
 
-Prefer a quiet reporter for `commands.test`/`commands.build` (`vitest run
---reporter=dot`, `pytest -q`, `tsc --pretty false`) — the wrapper's own evidence capture
-already keeps only the last 50 lines per command regardless of verbosity, so a verbose
-reporter only inflates the command's own run time and the builder's context, never the
-persisted evidence file.
+`commands.test` is the project's canonical Verify command: required lint, formatting
+checks, type checks and tests applicable to the project. `commands.build` is the
+optional separate Build command; passing it separately rather than chaining it into
+Verify lets the wrapper report both independently and always run Build even when Verify
+fails. Keep the wire name `commands.test` in the package.
 
-The wrapper runs each `commands.*` string via `/bin/sh -c`: any pipeline in a command
-string MUST preserve the producer's exit status. Do not pipe a test/build command's
-output through anything that discards or overwrites its exit code (e.g. a trailing
-summarizer) — the wrapper reads the pipeline's own exit status, not the underlying
-tool's, and a masked non-zero exit is reported as a pass.
+Prefer a quiet reporter for Verify and Build (`vitest run --reporter=dot`, `pytest -q`,
+`tsc --pretty false`). The wrapper saves the complete redacted command output, so
+concise diagnostics also keep the review evidence small.
+
+The wrapper runs each command string via `/bin/sh -c`: any pipeline in a command string
+MUST preserve the producer's exit status. Do not pipe a command's output through
+anything that discards or overwrites its exit code (e.g. a trailing summarizer) — the
+wrapper reads the pipeline's own exit status, not the underlying tool's, and a masked
+non-zero exit is reported as a pass.
 
 ## REVIEWER PACKAGE
 

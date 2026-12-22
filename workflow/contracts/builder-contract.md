@@ -25,7 +25,7 @@ No session after, no human present. You build, report, exit.
   for that (its install command, env symlink, or "nothing"); when `AGENTS.md` names
   nothing, infer the minimum from the lockfile present. If the worktree cannot be made
   runnable, write the report with `result: blocked` naming the failed step and stop —
-  never start tasks whose test commands cannot run.
+  never start tasks whose Verify/Build commands cannot run.
 - Work on the current branch as found. The wrapper verified it — never switch, create,
   or rebase branches. Execute the handoff's tasks in the listed order. A `--resume`
   attempt reuses this worktree: continue from existing partial work. Do not reset,
@@ -33,9 +33,12 @@ No session after, no human present. You build, report, exit.
 - Commit completed, scoped work at task boundaries. Never commit unrelated files,
   secrets, scratch artifacts, or a state known to fail a completed task's acceptance
   criteria. List any intentionally uncommitted changes in the report.
-- Run the handoff's test/build commands as part of your own TDD loop — write a failing
-  test, watch it fail, implement, watch it pass, commit — for each task before moving to
-  the next. jaxflow's own wrapper runs the SAME commands again after you exit and writes
+- Use focused red/green tests per task — write a failing test, watch it fail, implement,
+  watch it pass, commit — before moving to the next task. Then run the full handoff
+  Verify command and applicable Build command once on the final work before claiming
+  success, and again after any relevant fixes. A focused test never substitutes for the
+  required Verify/Build commands. jaxflow's own wrapper independently runs the SAME
+  commands again after you exit (including Build after a failed Verify) and writes
   `<repo>/.local/reports/<run_id>.tests.txt` itself, unconditionally, at the same path:
   you do not own that file, and writing your own copy of it accomplishes nothing.
 - Write all temporary artifacts (throwaway scripts, fixtures, generated outputs, logs)
@@ -54,7 +57,7 @@ No session after, no human present. You build, report, exit.
 - Write `report.md` at the injected path, in the format defined by `status-report-contract.md`,
   with exactly one of `result: success`, `result: failure`, or `result: blocked` — never
   the alternatives joined by `|`.
-- After the handoff's test/build commands, run `verification:` as spelled:
+- After the handoff's Verify/Build commands, run `verification:` as spelled:
   `owner-verifies` (legacy spelling `rafa-verifies`, treated the same) ⇒ nothing more; `agent-verify` ⇒ run the named check; `agent-deploy-verify`
   ⇒ deploy ONLY to the named target, then check. Record the command(s) and result.
 - On missing information, authority, or a decision absent from governing inputs: STOP,

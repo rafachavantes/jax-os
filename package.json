@@ -14,7 +14,9 @@
     "dev:web": "vite --host 127.0.0.1 --port 5173",
     "build:web": "vite build",
     "stage:web": "node -e \"const fs=require('node:fs'); fs.rmSync('internal/webassets/dist',{recursive:true,force:true}); fs.cpSync('web/dist','internal/webassets/dist',{recursive:true});\"",
-    "build:web:embed": "pnpm build:web && pnpm stage:web"
+    "build:web:embed": "pnpm build:web && pnpm stage:web",
+    "verify": "sh scripts/verify.sh",
+    "verify:build": "pnpm build:web:embed && go test -tags embedweb -race ./cmd/jaxos && CGO_ENABLED=0 go build -tags embedweb -o /dev/null ./cmd/jaxos"
   },
   "dependencies": {
     "@headless-tree/core": "^1.7.0",

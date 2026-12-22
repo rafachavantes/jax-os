@@ -197,15 +197,16 @@ fragment, case-sensitive). A fragment naming no heading in the resolved document
   before anything is created, so a typo costs nothing — an unknown or malformed ref refuses
   `base-invalid`.
 - `--whitelist` is a comma-separated list of paths the builder may touch.
-- `--verify` is the TEST command: ONE shell command string (pipelines/`&&` chains count as
-  one) jaxflow itself re-runs after the builder finishes. Required on a fresh build, and it
-  must not be blank; `--resume` reuses the prior command.
-- `--build` is the optional BUILD command. Pass it rather than chaining a build into
-  `--verify`: both commands always run, each gets its own frame in
-  `<worktree>/.local/reports/<run_id>.tests.txt` (redacted), and a failure of EITHER folds
-  into the run's `result`. Chaining with `&&` means a failing test skips the build, so you
-  never learn whether the tree still compiles — and the builder's handoff would say
-  `commands.build: none`, which would be false.
+- `--verify` is the project's canonical Verify command: ONE shell command string
+  (pipelines/`&&` chains count as one) covering required lint, formatting checks, type
+  checks and tests applicable to the project. Required on a fresh build, and it must not
+  be blank. `--resume` keeps the original recorded command — it never adds a missing one.
+- `--build` is the optional separate Build command (`none` when the project has none).
+  Pass it rather than chaining a build into `--verify`: both commands always run, each
+  gets its own frame in `<worktree>/.local/reports/<run_id>.tests.txt` (redacted), and a
+  failure of EITHER folds into the run's `result`. Chaining with `&&` means a failing
+  Verify skips the Build, so you never learn whether the tree still compiles — and the
+  builder's handoff would say `commands.build: none`, which would be false.
 - **Builder profiles.** Save profiles in `/settings` → Agents; jaxflow reads
   `~/.jax-os/agent-settings.json`. Builds use `opencode-builder` with saved Default, or
   Fallback with `--fallback`; provider/model/effort/routing come from the selected profile.
@@ -254,16 +255,16 @@ automatic `.line` PreInvocation drain when the conversation UUID is preserved, a
 ```
 jaxflow build --plan .local/docs/plans/2026-09-06-my-plan.md --phase my-phase \
     --branch feat/my-phase --whitelist src/foo.ts,src/foo.test.ts \
-    --verify "pnpm exec vitest run src" --build "pnpm build"
+    --verify "pnpm verify" --build "pnpm verify:build"
 ```
 
-Tests only — `--build` is optional, and the handoff then honestly says
-`commands.build: none`:
+Verify only — `--build` is optional (the project has no separate Build command), and
+the handoff then honestly says `commands.build: none`:
 
 ```
 jaxflow build --plan .local/docs/plans/2026-09-06-my-plan.md --phase my-phase \
     --branch feat/my-phase --whitelist src/foo.ts,src/foo.test.ts \
-    --verify "pnpm exec vitest run src"
+    --verify "pnpm verify"
 ```
 
 Part 2 of a split plan, stacked on part 1's branch:
@@ -271,7 +272,7 @@ Part 2 of a split plan, stacked on part 1's branch:
 ```
 jaxflow build --plan .local/docs/plans/2026-09-06-my-plan-p2.md --phase my-phase-p2 \
     --base feat/my-phase --branch feat/my-phase-p2 \
-    --whitelist src/foo.ts --verify "pnpm exec vitest run src"
+    --whitelist src/foo.ts --verify "pnpm verify"
 ```
 
 From inside a Claude Code session, dispatching its own nested build (naming the caller
@@ -279,14 +280,14 @@ explicitly whenever the environment can't infer it on its own):
 
 ```
 jaxflow build --plan .local/docs/plans/my-plan.md --phase my-phase --branch feat/my-phase \
-    --whitelist src/foo.ts --verify "pnpm test" --from claude
+    --whitelist src/foo.ts --verify "pnpm verify" --from claude
 ```
 
 From inside a Codex session, the same shape, naming the other side:
 
 ```
 jaxflow build --plan .local/docs/plans/my-plan.md --phase my-phase --branch feat/my-phase \
-    --whitelist src/foo.ts --verify "pnpm test" --from codex
+    --whitelist src/foo.ts --verify "pnpm verify" --from codex
 ```
 
 The worktree, and everything under it (including the builder's own `report.md`), lives until
@@ -299,6 +300,71 @@ worktree it refuses `agents-tracked-dirty` (uncommitted tracked AGENTS.md) or
 reconcile through the project's own workflow. A local-only AGENTS.md is copied only into an
 absent, untracked, effectively ignored destination; otherwise `agents-copy-collision` or
 `agents-copy-not-ignored` refuses before builder dispatch.
+
+## Verification and acceptance
+
+Git projects declare a canonical Verify command alongside Test (focused development)
+and optional Build. Verify includes required lint, formatting checks, type checks and
+tests applicable to the project; Build is separate and optional when the project has
+none. For a legacy project missing Verify, assemble it from established checks, record
+the exact string in the plan or short-path handoff and flag any unresolved requirement
+before dispatch; never guess tools or change unowned files. A missing check in an older
+run remains an evidence gap — `--resume` keeps the original recorded commands and
+`--reverify` reruns only those recorded commands, so neither adds a missing one.
+
+The builder uses focused red/green tests per task, then runs the full handoff Verify
+and applicable Build once on the final work before success and again after relevant
+fixes; jaxflow's wrapper independently runs the same recorded commands after the
+builder exits, including Build after a failed Verify, and owns the evidence file.
+
+Before dispatching a review, the tech lead checks the effective run result, report,
+deviations, clean worktree, expected HEAD, changed paths against the whitelist and
+remaining acceptance items. Resolve unexplained edits, incomplete work or conflicting
+evidence first. No routine full diff read, lint pass or test rerun by the lead; for any
+extra check, name the specific gap in one sentence.
+
+Assign every uncovered acceptance criterion an evidence owner and timing: visible
+changes → owner validates the affected UI, including viewport, theme and locale; CLI or
+integration → exercise the changed command or integration with a safe fixture or
+authorized target; migration → exercise on a representative private copy; permissions
+or security → confirm expected acceptance and denial; internal refactor already covered
+→ no additional manual pass. The lead and owner close remaining acceptance items on the
+final candidate, preferably after review and before merge, recording the result and
+commit as proof on the final SHA in the existing PR or handoff and rechecking affected
+items after a change. A mandatory check that cannot run stays visibly pending and
+blocks delivery; never infer approval to deploy, touch live data or restart a service.
+The project's `Verification policy` (`owner-verifies` / `agent-verify` /
+`agent-deploy-verify`) stays independent of Verify and Build; it may require extra
+evidence but never replaces either command.
+
+## Short path and escalation
+
+The canonical Workflow rule owns short-path eligibility, risk exclusions and size
+limits. Announce the choice and reason in one sentence without a new permission prompt;
+the tech lead executes eligible low-risk work directly or via a delegated subagent —
+never as a `jaxflow build`. Standalone work uses its own isolated branch and registered
+worktree from the start, focused tests where applicable, a full self-review of the
+short diff and a final eligibility check, and skips formal spec, plan, builder and cold
+review. Never invent a build ID or use a companion reviewer for a short path. For an
+eligible correction in an existing worktree, work on the same branch: a pre-review fix
+still gets the first whole-branch review, and after `approve-with-changes` only
+eligible fixes mapped exclusively to accepted LOW/MEDIUM findings may skip another
+review; preserve the commit-to-finding mappings and dismissal reasons.
+
+Stop short-path edits as soon as eligibility fails (or when a diff HIGH is accepted
+after triage). Preserve the original worktree, commits and uncommitted work, record the
+scope change and outstanding findings, and carry the original acceptance criteria and
+open review findings into a fresh `jaxflow build` with a distinct branch from the
+intended delivery baseline, covering the complete change in its plan. Do not base the
+new build on the unreviewed partial head and do not manually reserve the builder's
+worktree. Require a new whole-branch diff review chain for the replacement build: no
+`--since` and no `paths.prior-review` from the superseded lineage, and the lead
+verifies every accepted finding is closed. Same-branch `--since` remains available only
+within an existing valid lineage; never use it across branches. Deliver only the
+replacement candidate and preserve any superseded PR for explicit disposition. Mission
+count and convergence rules remain per milestone across branches; a standalone short
+path needs explicit owner approval on the pinned head for its merge and never creates
+an autonomous reviewed-head exception.
 
 ## Review a build's diff
 
@@ -364,7 +430,9 @@ is appended as one line to `<control repo>/.local/runs/refusals.jsonl`.
   "verification reused from build `<id>` at `<sha>`"). Any mismatch — a moved `HEAD`, a dirty tree, a
   changed command, missing/malformed `.tests.txt`, or a non-zero exit recorded in it — reruns verify
   exactly as before (`mode: rerun`, reason printed) and a failure of either command still refuses
-  `verify-failed` before any reviewer is dispatched. `--reverify` forces a full rerun unconditionally.
+  `verify-failed` before any reviewer is dispatched. `--reverify` forces a full rerun of
+  the recorded commands only unconditionally — reserve it for a known reason such as a
+  changed toolchain; it never adds a missing command.
 
 **Diff secret preflight.** Before a diff reviewer starts — at dispatch and again in the worker —
 jaxflow inspects the exact committed range the reviewer will see
@@ -446,8 +514,10 @@ jaxflow pr open <branch> --sha <full-40-sha> --target <base> --title "<text>" \
     [--body-file <path>] [--from claude|codex|agy]
 ```
 
-Run right after a diff review passes — no separate approval from the owner to open one (opening delivers
-nothing but a Vercel-style preview; the merge question is the ONE gate). Compose `--title`
+Run right after a diff review passes — or, for an eligible standalone short-path
+branch, after its checks and self-review pass — no separate approval from the owner to
+open one (opening delivers nothing but a Vercel-style preview; the merge question is
+the ONE gate). Compose `--title`
 from the project's `PR title convention` in AGENTS.md (the tech lead does this; jaxflow
 does not format titles). `--target` must equal
 the Delivery target for a normal branch, or the Production target for a `release/*` branch
@@ -486,7 +556,9 @@ Refuses `preset-no-release` on every preset except `dual-branch-pr`, before any 
 
 ONLY after the owner agrees to your question, phrased as "May I merge `<branch>` into `<destination>`?" (the Portuguese "Posso mergear `<branch>` em `<destination>`?" is also accepted; backticks required, no SHA in the text, or the dashboard's Approve merge button stays off) —
 any clear yes is enough. Resolve the branch head SHA when you ask and pass it as `--sha`; if
-the branch moves afterwards, ask again. The detector tolerates the verb in either language, a backticked branch and target, an optional (`sha`) and any trailing words before the `?`; the legacy gate fallback applies only to rows stored before this change. Run it from the control repo:
+the branch moves afterwards, ask again. An eligible standalone short-path head needs this
+explicit owner approval on its pinned head; the autonomous mission exception never
+covers standalone short-path work. The detector tolerates the verb in either language, a backticked branch and target, an optional (`sha`) and any trailing words before the `?`; the legacy gate fallback applies only to rows stored before this change. Run it from the control repo:
 
     jaxflow merge <branch> --sha <full-40-sha> --phase "<phase title>" \
         --checks "<cmd && cmd>" --target <approved-destination>
@@ -499,6 +571,16 @@ override policy and is never defaulted from current policy. A legacy retry missi
 `--target` must add its originally approved destination; do not guess it from policy,
 audit rows, or ref membership. Add `--recheck` to force the `--checks` run even when the reuse rule would skip it; it changes no other gate and does nothing when the delivery is already merged.
 
+`--checks` is the fallback command string — for a PR preset jaxflow executes only that
+supplied string. When complete reusable evidence on the reviewed SHA covers the
+delivery tree and the recorded Build proof is also valid, pass the identical Verify
+string (`--checks "pnpm verify"` for Jax OS); when full coverage is needed — a
+standalone short path, a post-review fix without another review, missing build proof, a
+forced recheck or a different staged tree — supply complete checks at merge
+(`--checks "pnpm verify && pnpm verify:build"` for Jax OS; a project with no Build can
+use Verify alone). Never trade required coverage for reuse. Confirm the evidence covers
+any required separate Build as well.
+
     jaxflow merge <branch> --sha <full-40-sha> --phase "<phase title>" \
         --checks "<cmd && cmd>" --target <approved-destination> --from claude
 
@@ -508,7 +590,9 @@ leaves that worktree behind; a short-path branch has no build, so create it your
 asking for the merge — `git worktree add ~/repos/<project>-<branch-slug> <branch>`, then the
 project setup from its `AGENTS.md` (e.g. `pnpm install --frozen-lockfile`). Without it the
 merge refuses `checks-failed` with `hint: no registered build worktree`. The short path skips
-spec and plan, not the worktree. `jaxflow merge` removes the worktree afterwards as usual.
+spec and plan, not the worktree. For a PR preset this registered branch worktree is
+where checks run — distinct from any local staged tree. `jaxflow merge` removes the
+worktree afterwards as usual.
 
 It runs in the foreground and prints a pass/fail — there is no run id, no tmux session, and
 no `status`/`result` for a merge. It resolves the delivery target from the project's
@@ -528,7 +612,7 @@ The last two lines of its output are the outcome to relay to the owner:
 or, with no remote configured, `merged <merge-sha> — no remote delivery configured`.
 
 `--checks` is still required, but it only RUNS on code nobody has tested yet. When the SHA to be
-tested is the `verify.head_sha` of the branch's latest diff review, `--checks` equals the verify
+tested is the `verify.head_sha` of the branch's latest diff review, `--checks` equals the Verify
 command that build recorded, every frame of the build worktree's `tests.txt` is `EXIT: 0` and the
 worktree is clean, the run is skipped and the second output line reads:
 
@@ -540,7 +624,8 @@ EQUAL tip (`--sha` already IS the target's tip: it fails at `git commit` with no
 `merge-failed`, as before) or a `release/*` head runs the full checks. A lookup problem (no
 review, unreadable manifest, missing build worktree) never refuses: the checks simply run. The
 `merge-approved` audit carries `checks: reused|run|resumed`; a retry of an already-merged delivery
-(`resumed`) prints no `checks:` line.
+(`resumed`) prints no `checks:` line. When valid Build proof is uncertain, choose complete
+checks up front; a changed head or stale evidence never reuses.
 
 Only `single-branch` may configure local `Merge method: squash`; omitted means `merge`.
 `dual-branch` rejects this field. Squash stages with `git merge

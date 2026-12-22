@@ -77,6 +77,14 @@ silently adopted. Fixed order:
    | python | `pip install -r requirements.txt` | `pytest` | none |
    | other | ask the user for all three commands | | |
 
+   For every **Git** preset, also require the owner to provide or confirm the exact
+   **Verify** command from the project's established stack evidence — required lint,
+   formatting checks, type checks and tests together; do not guess a stack default. For
+   a legacy project missing Verify, assemble it from established checks, record the
+   exact string in the plan or short-path handoff and flag any unresolved requirement
+   before dispatch. **Omit Verify entirely for `direct` projects, with or without Git.**
+   `Lint/typecheck` stays part of the commands.
+
 5. **Commit convention** -- the owner's format and a concrete example. Present the Jax
    default: imperative subjects with `feat:`/`fix:`/`docs:` prefixes.
 6. **PR title convention** -- PR presets only. Ask for the feature-PR format and example,
@@ -176,6 +184,8 @@ whether `<path>/AGENTS.md` already exists (check now, before anything runs).
 **Nothing is written before the owner says ok.** The summary lists:
 
 - The exact proposed AGENTS.md patch/contents, preserving company instructions.
+- The confirmed Test, Build and Lint/typecheck commands, plus the confirmed Verify
+  command for Git presets (never listed for `direct` projects, with or without Git).
 - Exact artifacts and local metadata: baseline directories, `CLAUDE.md`,
   `.jax-os/status.md`, and the exact local ignore entries. Adoption uses the shared
   `info/exclude` and never edits `.gitignore`; fresh setup keeps the normal `.gitignore`
@@ -241,9 +251,12 @@ Relay its JSON summary and stderr lines verbatim. A refusal (exit 2) stops the f
 and shows the one-line reason -- no partial `AGENTS.md` write, no invented retry loop.
 
 On success, fill `workflow/templates/AGENTS-template.md` with the answers and write
-`<path>/AGENTS.md`: resolve every `<PLACEHOLDER>`. In a PR preset block, replace
-`<owner>/<repo>` with the repo slug when the remote is known and `<ci-check>` with
-the CI job id; leave them as written when unknown. For a `direct` project fill
+`<path>/AGENTS.md`: resolve every `<PLACEHOLDER>`. Keep `Test`, `Build`,
+`Lint/typecheck`, and for Git presets populate the `Verify` line with the owner's
+confirmed command; omit `Verify` entirely for `direct` projects with or without Git.
+In a PR preset block, replace `<owner>/<repo>` with the repo slug when the remote is
+known and `<ci-check>` with the CI job id; leave them as written when unknown. For a
+`direct` project fill
 `<env-or-branch>` with the confirmed authorized non-production environment/branch and
 write `- Profile: `<name>`` (profile name only, never a hardcoded path) when a profile
 was chosen. Keep only the chosen preset and verification policy (delete the unused

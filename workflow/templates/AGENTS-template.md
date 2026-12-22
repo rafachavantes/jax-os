@@ -28,6 +28,8 @@ explicit merge approval.
 - Test: `<cmd>`
 - Build: `<cmd>`
 - Lint/typecheck: `<cmd>`
+- Verify (Git projects only; omit for `direct`): `<cmd>` — required lint, formatting
+  checks, type checks and tests together
 
 ## Layout
 
@@ -82,9 +84,12 @@ promotions always keep the legacy `--merge` format and generated
 - Implementation runs use temporary branches following the Implementation branch
   convention above (default `feat/<phase>`) from the base.
 - Never commit directly to `main`.
-- Delivery per feature: `jaxflow pr open` right after a diff review passes, then the owner's merge
-  approval, then `jaxflow merge` — merges on GitHub, no local merge, no manual `gh` command. No
-  release step: the merged PR is the delivery.
+- Delivery per feature: `jaxflow pr open` right after a diff review passes (or after an
+  eligible standalone short-path branch's checks and self-review), then the owner's
+  merge approval, then `jaxflow merge` — merges on GitHub, no local merge, no manual
+  `gh` command. No release step: the merged PR is the delivery. Standalone short-path
+  work needs explicit owner approval on its pinned head and is never covered by an
+  autonomous mission exception.
 - "CI required" is a ONE-TIME per-repo GitHub setting (branch protection); jaxflow neither sets nor
   checks it. Run once with `<target>` = `main`; `<ci-check>` is the CI job id (the check context)
   and must be renamed together with the job:
@@ -114,8 +119,11 @@ promotions always keep the legacy `--merge` format and generated
 - Implementation runs use temporary branches following the Implementation branch
   convention above (default `feat/<phase>`) from the base.
 - Never commit directly to `staging` or `main`.
-- Delivery per feature: `jaxflow pr open` right after a diff review passes, then the owner's merge
-  approval, then `jaxflow merge` — merges on GitHub, no local merge, no manual `gh` command.
+- Delivery per feature: `jaxflow pr open` right after a diff review passes (or after an
+  eligible standalone short-path branch's checks and self-review), then the owner's
+  merge approval, then `jaxflow merge` — merges on GitHub, no local merge, no manual
+  `gh` command. Standalone short-path work needs explicit owner approval on its pinned
+  head and is never covered by an autonomous mission exception.
 - `staging → main` promotion: `jaxflow release` cuts and opens the promotion PR; a SEPARATE,
   explicit approval from the owner gates its own `jaxflow merge`. Any other production deploy:
   the owner only, separate gate.
@@ -147,7 +155,7 @@ mode: internal-single-user
 
 ## Verification policy  <!-- CHOOSE ONE DEFAULT; the phase handoff may override -->
 
-- `owner-verifies` — after completing the handoff's named test/build commands, the
+- `owner-verifies` — after completing the handoff's named Verify/Build commands, the
   builder runs no additional verification command; the owner checks by hand.
   — `owner-verifies` (legacy `rafa-verifies` is still accepted) is this workflow's fixed name for "the owner verifies by hand,"
   independent of who the owner is.

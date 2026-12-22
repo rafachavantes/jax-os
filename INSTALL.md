@@ -359,6 +359,36 @@ boot.
 `core.hooksPath`; an existing hook route or a hook supplied by a Git template is
 preserved and reported instead.
 
+### Updating existing installations (verification and short-path rules)
+
+Existing populated `rule_docs` rows are preserved on startup (`internal/db/startup.go`):
+boot seeding fills missing slots only, and skill sync copies only the embedded workflow
+skills (`internal/setup/apply.go`). Neither propagates changed global rules. Run this
+operator checklist separately
+under the usual approval rules — no live sync, deploy or service restart is implied by
+a code change:
+
+1. **Roll out the approved binary** (rebuild/install per the repo, or the approved
+   `jaxos update` / `jaxos setup` path). Keep it separate from the repository change.
+2. **Sync embedded skills** with the new binary (`jaxos setup --sync-skills`, or the
+   automatic post-update sync).
+3. **Compare and apply only the changed rule sections** in `/settings` → Jax Rules
+   (explicit, audited, backup-first). Preserve custom sections and previously
+   imported/customized instructions; do not replace a populated slot wholesale.
+4. **Verify every enabled destination** (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+   `~/.config/opencode/AGENTS.md`, `~/.gemini/config/AGENTS.md`, and any other enabled
+   managed destination) shows the updated canonical Workflow and runtime guidance.
+   The binary installed in step 1 contains the updated role contracts.
+5. **Reconcile Jax OS's own local project guidance outside Git**: update command
+   references to `pnpm verify` / `pnpm verify:build`, the old short-path size
+   thresholds and the PR ordering (short-path branches open a PR after checks and
+   self-review). Never commit local instructions or edit managed blocks directly.
+6. **For other repositories**, follow each owner's own instructions: add that
+   project's Verify command under Commands, adopt the low-risk short-path policy only
+   where the owner agrees, and leave unowned projects intact.
+7. **Document the rollout result** — what was synced/applied, which destinations were
+   verified, and any remaining acceptance gaps — in the project handoff or PR.
+
 ## Verification
 
 With the app running (service or `jaxos serve`):

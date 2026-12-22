@@ -5,27 +5,57 @@ this file tells you how a change gets through review without guessing.
 
 ## Local checks
 
-CI is deliberately lean: it type-checks, runs the static repo checks
-(`src/messages.test.ts`, `src/hex-scope.test.ts`, `src/oss-copy.test.ts`,
-`src/oss-docs.test.ts`, `src/types/no-server-imports.test.ts`), formats/vets/lints
-the Go code, builds the embedded single binary, and runs `govulncheck`. Before
-opening a PR, run the full suite locally too — it includes integration tests
-that need the agent CLIs and a real home directory, which a clean CI runner does
-not have:
+Prerequisites: Go 1.26, pnpm 11.22.0 via corepack, and golangci-lint 2.15.0
+(`golangci-lint version --short` must print `2.15.0`). Install frontend
+dependencies with `pnpm install --frozen-lockfile`.
+
+Two commands define local verification:
 
 ```bash
-pnpm exec tsc --noEmit
-pnpm exec vitest run src/messages.test.ts src/hex-scope.test.ts src/oss-copy.test.ts src/oss-docs.test.ts src/types/no-server-imports.test.ts
-pnpm test
-pnpm build:web:embed
-gofmt -l cmd internal workflow
-go vet ./...
-go test -race ./...
-go test -tags embedweb -race ./cmd/jaxos
-golangci-lint run
-CGO_ENABLED=0 go build -tags embedweb ./cmd/jaxos
+pnpm verify
+pnpm verify:build
+```
+
+- `pnpm verify` checks formatting with `gofmt -l cmd internal workflow`
+  (failing on any listed path), requires `golangci-lint version --short` to be
+  `2.15.0`, then runs `golangci-lint run ./...`, `go vet ./...`,
+  `go test -race ./...`, `pnpm exec tsc --noEmit` and `pnpm test`. It fails
+  fast and prints the failed step.
+- `pnpm verify:build` runs `pnpm build:web:embed`, then
+  `go test -tags embedweb -race ./cmd/jaxos` and
+  `CGO_ENABLED=0 go build -tags embedweb -o /dev/null ./cmd/jaxos`.
+
+The vulnerability scan is a separate, network-dependent security check, not part
+of either command:
+
+```bash
 go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 ```
+
+CI remains lean: it type-checks, runs the static repo checks
+(`src/messages.test.ts`, `src/hex-scope.test.ts`, `src/oss-copy.test.ts`,
+`src/oss-docs.test.ts`, `src/types/no-server-imports.test.ts`,
+`src/ci-scope.test.ts`), formats/vets/lints the Go code, builds the embedded
+single binary, and runs `govulncheck`. Before opening a PR, run both commands
+above locally too — the full test suite includes integration tests that need
+the agent CLIs and a real home directory, which a clean CI runner does not
+have.
+
+## Managed workflow (Jax OS)
+
+Managed `jaxflow` deliveries pass checks to `jaxflow merge --checks "<command>"`:
+
+- When complete reusable evidence for the reviewed SHA already covers the
+  delivery tree, pass the identical Verify string:
+  `jaxflow merge <branch> --sha <sha> --checks "pnpm verify" ...` and confirm
+  the recorded Build proof as well.
+- When full coverage is needed (a standalone short path, a post-review fix
+  without another review, missing build proof, a forced recheck or a different
+  staged tree), pass both commands:
+  `jaxflow merge <branch> --sha <sha> --checks "pnpm verify && pnpm verify:build" ...`.
+  Never trade required coverage for reuse.
+
+External and fork PRs are unaffected by the managed workflow — see below.
 
 ## Local frontend development
 
