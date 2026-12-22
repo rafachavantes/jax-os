@@ -149,9 +149,8 @@ Verify lets the wrapper report both independently and always run Build even when
 fails. Keep the wire name `commands.test` in the package.
 
 Prefer a quiet reporter for Verify and Build (`vitest run --reporter=dot`, `pytest -q`,
-`tsc --pretty false`) — the wrapper's own evidence capture already keeps only the last
-50 lines per command regardless of verbosity, so a verbose reporter only inflates the
-command's own run time and the builder's context, never the persisted evidence file.
+`tsc --pretty false`). The wrapper saves the complete redacted command output, so
+concise diagnostics also keep the review evidence small.
 
 The wrapper runs each command string via `/bin/sh -c`: any pipeline in a command string
 MUST preserve the producer's exit status. Do not pipe a command's output through

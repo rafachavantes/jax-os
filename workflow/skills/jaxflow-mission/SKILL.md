@@ -58,7 +58,7 @@ obey them, jaxflow does not enforce them, and `--checks` runs arbitrary shell, s
 
 | Never | Note |
 |---|---|
-| Rely on the autonomous "ok" for standalone short-path work, unreviewed commits or ineligible fixes | Standalone short-path work needs explicit owner approval on its pinned head; `merge-contract.md` restricts merges to reviewed heads plus only eligible mapped LOW/MEDIUM fixes. |
+| Use mission approval for standalone short-path work or commits outside the reviewed head and its eligible mapped fixes | Standalone short-path work requires explicit owner approval on its pinned head. Ineligible fixes require a replacement build and full review. |
 | Land anything on a production target (`dual-branch-pr` production `main`, `release/*` heads, `jaxflow release`) | `merge-contract.md` already needs a distinct agreement; autonomy never supplies it. |
 | Deploy | Includes any LIVE/production deployment. |
 | Edit shared config: `~/.jax-os/agent-settings.json`, hooks, `~/.claude/settings.json`; Antigravity's `~/.gemini/config/AGENTS.md` and `~/.gemini/config/hooks.json` | |

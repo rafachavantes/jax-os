@@ -28,7 +28,21 @@ official code — treat it as the most restricted action in the workflow.
   A past approval, an approval for another branch or destination, or a clean review is
   not approval for this delivery. The approval authorizes delivery — it cannot relax any
   rule in this contract. If in doubt, ask the owner — do not proceed.
-- Autonomous mission exception. Inside a mission started with `jaxflow mission start --autonomous` (`jaxflow mission show` prints `mode: autonomous`; the owner opted in with one explicit "ok" to the `jaxflow-mission` skill's autonomous dialogue), that "ok" replaces the per-branch merge question above, for merges to the DELIVERY target only: (a) the question, its card button and the per-branch agreement are not required for those merges, and the "ok" never extends to a production target, `jaxflow release`, any deploy, or a merge outside the mission's own milestones; (b) the SHA passed to `jaxflow merge --sha` is the reviewed head, or, under `approve-with-changes`, the reviewed head plus only commits that are eligible short-path fixes mapped exclusively to accepted LOW/MEDIUM findings, exactly as the next rule allows; any other change (including an ineligible fix), any HIGH finding, and every standalone short-path head requires explicit owner approval on the pinned head and never inherits this exception; any unreviewed change requires a new diff review before merging; (c) the `<full-sha> → F#` list and every `F# → rationale` dismissal are still written in full, in the mission log (`.local/missions/<mission-id>.md`) before the merge instead of in a question, with only a digest in the mission status line; (d) production targets, and every merge outside an autonomous mission, are unchanged: the question, the pinned SHA and the card button still apply, and the NEVER rules below still bind; (e) the DONE-WHEN rule to wait for the owner's next instruction is exempted inside an autonomous mission for the mission's own milestones: after a delivery the tech lead continues to the next milestone, stopping only at a hard stop of the skill or at the mission's end. `jaxflow merge` records the mission id on the `merge-approved` audit event.
+- Autonomous mission exception. When the owner opts in through the `jaxflow-mission`
+  dialogue and `jaxflow mission show` confirms `mode: autonomous`, that approval replaces
+  the per-branch question and card button only for the mission's own milestones and
+  only for merges to the DELIVERY target.
+  - Pin the reviewed head or, under `approve-with-changes`, that head plus only the
+    eligible LOW/MEDIUM fixes mapped as described below. An accepted HIGH or an
+    ineligible fix requires a replacement build and a new whole-branch review.
+    Standalone short-path work always needs explicit owner approval on its pinned head.
+  - Before merging, record every `<full-sha> → F#` and `F# → rationale` dismissal in
+    `.local/missions/<mission-id>.md`. Keep only a digest in the mission status line.
+    `jaxflow merge` records the mission id on the `merge-approved` audit event.
+  - Production targets, `jaxflow release`, deployments and work outside the mission
+    retain their own approval gates. All NEVER rules still apply.
+  - Within the mission, continue to the next milestone after delivery until a hard
+    stop or the mission ends, as an exception to DONE-WHEN.
 - Before delivery: verify `git rev-parse --verify <approved-branch>^{commit}` equals the full SHA
   pinned when the merge question was asked — a ref read: do NOT `git switch` to that branch, the builder worktree still
   holds it and git refuses a second checkout; require a clean TRACKED tree in the
