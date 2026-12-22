@@ -49,15 +49,16 @@ obey them, jaxflow does not enforce them, and `--checks` runs arbitrary shell, s
 
 | Action | Condition |
 |---|---|
-| Open PRs (`jaxflow pr open`) | After a diff review passes. |
-| Merge to the DELIVERY target via `jaxflow merge` | Diff review verdict is approve, or approve-with-changes with no HIGH left; checks green; the SHA merged is the reviewed head, or that head plus commits mapped exclusively to accepted LOW/MEDIUM findings. The owner's "ok" here replaces the per-branch merge question (`merge-contract.md`, autonomous mission exception). |
-| Apply LOW/MEDIUM findings | Through the short path (the global Workflow rule). |
+| Open PRs (`jaxflow pr open`) | After a diff review passes, or after an eligible standalone short-path branch's checks and self-review pass (the lead's short-path check replaces the cold review prerequisite to opening the PR). |
+| Merge to the DELIVERY target via `jaxflow merge` | Diff review verdict is approve, or approve-with-changes with no HIGH left and only eligible short-path fixes mapped exclusively to accepted LOW/MEDIUM findings; checks green; the SHA merged is the reviewed head, or that head plus only those eligible short-path fix commits. The owner's "ok" here replaces the per-branch merge question (`merge-contract.md`, autonomous mission exception). Standalone short-path work is never covered — it requires explicit owner approval on the pinned head. |
+| Apply LOW/MEDIUM findings | Through the short path only when eligible under the canonical Workflow rule (risk, size, mapping); an ineligible fix or accepted HIGH escalates to a replacement build and a new full diff review chain. |
 | Run cold reviews and builds | Only through `jaxflow review` / `jaxflow build`. |
 
 **2.2 What it never does**
 
 | Never | Note |
 |---|---|
+| Rely on the autonomous "ok" for standalone short-path work, unreviewed commits or ineligible fixes | Standalone short-path work needs explicit owner approval on its pinned head; `merge-contract.md` restricts merges to reviewed heads plus only eligible mapped LOW/MEDIUM fixes. |
 | Land anything on a production target (`dual-branch-pr` production `main`, `release/*` heads, `jaxflow release`) | `merge-contract.md` already needs a distinct agreement; autonomy never supplies it. |
 | Deploy | Includes any LIVE/production deployment. |
 | Edit shared config: `~/.jax-os/agent-settings.json`, hooks, `~/.claude/settings.json`; Antigravity's `~/.gemini/config/AGENTS.md` and `~/.gemini/config/hooks.json` | |
@@ -71,7 +72,7 @@ only if they are independent of the stopped one.
 
 | Stop | Definition |
 |---|---|
-| Max rounds reached | Default 6 (the number agreed in this dialogue). Counting key: milestone + review kind (spec, plan, diff): up to three independent counters per milestone. EVERY `jaxflow review` dispatch of that kind for that milestone consumes one: correction rounds (`--since`), reruns after a crash or malformed report, reviews of a renamed/replaced document or rebuilt branch. The counter follows the milestone, never the file path or branch name, and is counted from the mission log's round list (jaxflow's own chain is keyed by path/branch). Example: P2 has spec rounds 1-2 and plan rounds 1-3; the plan is replaced by a split plan: its first review is plan round 4. A 6th review that approves still closes the phase; the limit stops dispatching a 7th of that kind. |
+| Max rounds reached | Default 6 (the number agreed in this dialogue). Counting key: milestone + review kind (spec, plan, diff): up to three independent counters per milestone. EVERY `jaxflow review` dispatch of that kind for that milestone consumes one: correction rounds (`--since`), reruns after a crash or malformed report, reviews of a renamed/replaced document or rebuilt branch. The counter follows the milestone, never the file path or branch name, including across replacement builds/branches created by escalation, and is counted from the mission log's round list (jaxflow's own chain is keyed by path/branch). Example: P2 has spec rounds 1-2 and plan rounds 1-3; the plan is replaced by a split plan: its first review is plan round 4. A 6th review that approves still closes the phase; the limit stops dispatching a 7th of that kind. |
 | Criteria-only fix | A finding that can only be fixed by changing the acceptance criteria. |
 | Verify twice | A build fails `--verify` twice on the same plan. |
 | No convergence | Two review rounds in a row, same milestone and kind, without the HIGH count (after triage) dropping. |
@@ -123,8 +124,8 @@ autonomous-only and appended as you go. It is yours alone; jaxflow and the hub n
 
 | Refusal | Permitted response |
 |---|---|
-| `checks-failed` | Read the output, fix via the short path, ONE retry; a second failure is a hard stop. |
-| `sha-mismatch` / head moved after the pinned review | Re-pin to the reviewed head (or that head plus commits mapped to accepted LOW/MEDIUM findings); if a new review is needed it counts as a round. |
+| `checks-failed` | Read the output; fix only through an eligible short-path correction (mapped to accepted findings; an ineligible fix escalates instead), ONE retry; a second failure is a hard stop. |
+| `sha-mismatch` / head moved after the pinned review | Re-pin to the reviewed head (or that head plus only eligible short-path fix commits mapped exclusively to accepted LOW/MEDIUM findings; standalone short-path heads still need explicit owner approval on the pinned head); if a new review is needed it counts as a round. |
 | `github-unreachable`, `hub-unreachable`, `mission-hub-unreachable` | One retry after a minute; then hard stop. |
 | Mission refusals (`mission-active`, `unknown-milestone`, ...) | Never retried silently; report to the owner. |
 | A refusal from a read-only query (`jaxflow status`, `result`, `wait`) | Not a stop: nothing was changed. Read the code and correct the call (e.g. `result` on a run that has not finished = wait for the callback). |

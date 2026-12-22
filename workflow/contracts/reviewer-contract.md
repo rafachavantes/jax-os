@@ -85,18 +85,25 @@ respect to the repository.
     UI state, missing test on a risky path, requirement buildable two ways. Ex.: "empty file
     shown as missing". → Fix if cheap; else recorded as a residual with the owner.
   - LOW — style, naming, doc wording, nice-to-have test. → Fix or ignore; never blocks.
-  - Loop rules: only HIGH forces another round. The tech lead weighs every HIGH against
-    this bar and the project's threat model and may reclassify, writing the reason in the
-    triage. No convergence (a round with as many HIGH as the one before, or only new
-    findings instead of repeats) or a finding returning for the 3rd time = simplify the
-    design, not another round.
+  - Loop rules: only HIGH forces another round for a document review. For a diff review,
+    only eligible short-path fixes mapped exclusively to accepted LOW/MEDIUM findings may
+    skip another review; accepted diff HIGHs and ineligible fixes escalate to a
+    replacement build and a new full diff review chain, and a pre-review fix still
+    receives the whole-branch review. The tech lead weighs every HIGH against this bar
+    and the project's threat model and may reclassify, writing the reason in the triage.
+    No convergence (a round with as many HIGH as the one before, or only new findings
+    instead of repeats) or a finding returning for the 3rd time = simplify the design,
+    not another round.
 - Location vocabulary: `path:line` for repository findings, `handoff:<field>` for
   package defects, `test-output:<line>` for evidence defects, `cross-file:<paths>` for
   contradictions. An observation without a location and a fix is not a finding.
 - Apply the verdict rule mechanically:
   - any HIGH finding ⇒ `verdict: reject` (fix required, then a NEW review round);
   - only LOW/MEDIUM findings ⇒ `verdict: approve-with-changes` (the tech lead applies or
-    dismisses them with rationale; NO re-review round);
+    dismisses only eligible short-path fixes mapped exclusively to accepted LOW/MEDIUM
+    findings with rationale; that eligible mapped fix needs NO re-review round. Any
+    ineligible fix or accepted HIGH escalates to a replacement build and a new full diff
+    review chain; a pre-review fix still receives the whole-branch review);
   - no findings ⇒ `verdict: approve`.
 - Copy the exact full 40-character `<base-sha>..<head-sha>` range from the handoff
   into the report body verbatim; never abbreviate, replace with refs, or summarize.

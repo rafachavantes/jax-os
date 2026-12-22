@@ -7,9 +7,13 @@ goes through `jaxflow build`; dispatching a builder by hand skips the worktree
 reservation, the run ledger, jaxflow's own `--verify` re-run and the completion
 callback, so the run does not exist as far as the system is concerned. Bypassing it is
 allowed only when jaxflow cannot express what the task needs — report the problem,
-propose an alternative, and wait for confirmation before dispatching. The short path
-defined in the global Workflow rule is the one exception: it is executed by the tech
-lead, never dispatched as a build.
+propose an alternative, and wait for confirmation before dispatching. The canonical
+Workflow rule's short path is the one exception: the tech lead executes eligible
+low-risk work directly or via a delegated subagent, never as a `jaxflow build`.
+Standalone short-path work uses its own isolated branch and registered worktree from
+the start, focused tests where applicable, a full self-review of the short diff and a
+final eligibility check; it skips formal spec, plan, builder and cold review. An
+eligible correction stays in the existing build worktree and branch.
 The mandatory `jaxflow build` / `jaxflow review --diff` dispatch requirement above applies
 to Git-preset projects. Projects declaring `**Preset: `direct`**` as the sole active
 preset under `## Deploy policy` in `AGENTS.md` execute directly per

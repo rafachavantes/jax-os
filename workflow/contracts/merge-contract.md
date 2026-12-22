@@ -28,16 +28,21 @@ official code — treat it as the most restricted action in the workflow.
   A past approval, an approval for another branch or destination, or a clean review is
   not approval for this delivery. The approval authorizes delivery — it cannot relax any
   rule in this contract. If in doubt, ask the owner — do not proceed.
-- Autonomous mission exception. Inside a mission started with `jaxflow mission start --autonomous` (`jaxflow mission show` prints `mode: autonomous`; the owner opted in with one explicit "ok" to the `jaxflow-mission` skill's autonomous dialogue), that "ok" replaces the per-branch merge question above, for merges to the DELIVERY target only: (a) the question, its card button and the per-branch agreement are not required for those merges, and the "ok" never extends to a production target, `jaxflow release`, any deploy, or a merge outside the mission's own milestones; (b) the SHA passed to `jaxflow merge --sha` is the reviewed head, or, under `approve-with-changes`, the reviewed head plus only commits mapped to accepted LOW/MEDIUM findings, exactly as the next rule allows, and any other change, or any HIGH finding, requires a new diff review before merging; (c) the `<full-sha> → F#` list and every `F# → rationale` dismissal are still written in full, in the mission log (`.local/missions/<mission-id>.md`) before the merge instead of in a question, with only a digest in the mission status line; (d) production targets, and every merge outside an autonomous mission, are unchanged: the question, the pinned SHA and the card button still apply, and the NEVER rules below still bind; (e) the DONE-WHEN rule to wait for the owner's next instruction is exempted inside an autonomous mission for the mission's own milestones: after a delivery the tech lead continues to the next milestone, stopping only at a hard stop of the skill or at the mission's end. `jaxflow merge` records the mission id on the `merge-approved` audit event.
+- Autonomous mission exception. Inside a mission started with `jaxflow mission start --autonomous` (`jaxflow mission show` prints `mode: autonomous`; the owner opted in with one explicit "ok" to the `jaxflow-mission` skill's autonomous dialogue), that "ok" replaces the per-branch merge question above, for merges to the DELIVERY target only: (a) the question, its card button and the per-branch agreement are not required for those merges, and the "ok" never extends to a production target, `jaxflow release`, any deploy, or a merge outside the mission's own milestones; (b) the SHA passed to `jaxflow merge --sha` is the reviewed head, or, under `approve-with-changes`, the reviewed head plus only commits that are eligible short-path fixes mapped exclusively to accepted LOW/MEDIUM findings, exactly as the next rule allows; any other change (including an ineligible fix), any HIGH finding, and every standalone short-path head requires explicit owner approval on the pinned head and never inherits this exception; any unreviewed change requires a new diff review before merging; (c) the `<full-sha> → F#` list and every `F# → rationale` dismissal are still written in full, in the mission log (`.local/missions/<mission-id>.md`) before the merge instead of in a question, with only a digest in the mission status line; (d) production targets, and every merge outside an autonomous mission, are unchanged: the question, the pinned SHA and the card button still apply, and the NEVER rules below still bind; (e) the DONE-WHEN rule to wait for the owner's next instruction is exempted inside an autonomous mission for the mission's own milestones: after a delivery the tech lead continues to the next milestone, stopping only at a hard stop of the skill or at the mission's end. `jaxflow merge` records the mission id on the `merge-approved` audit event.
 - Before delivery: verify `git rev-parse --verify <approved-branch>^{commit}` equals the full SHA
   pinned when the merge question was asked — a ref read: do NOT `git switch` to that branch, the builder worktree still
   holds it and git refuses a second checkout; require a clean TRACKED tree in the
   control repo (untracked files pass — spec §2.10 #1). Only then follow the preset path. That head
-  is the reviewed head, or — under `approve-with-changes` — the reviewed head plus
-  only the fix commits the merge proposal lists as `<full-sha> → F#[, F#]`, with
-  each dismissed finding listed as `F# → rationale` in the message that asks the merge
-  question about the resulting head. Any commit mapped to no LOW/MEDIUM finding requires a
-  new review round — tests passing again never substitutes for it.
+  is the reviewed head; an explicitly owner-approved eligible standalone short-path head
+  (pinned when the merge question was asked, with no cold review); or — under
+  `approve-with-changes` — the reviewed head plus only the fix commits that are eligible
+  short-path fixes mapped exclusively to accepted LOW/MEDIUM findings, listed in the
+  merge proposal as `<full-sha> → F#[, F#]`, with each dismissed finding listed as
+  `F# → rationale` in the message that asks the merge question about the resulting head.
+  Any other commit (including an ineligible fix or a change mapped to no accepted
+  LOW/MEDIUM finding) requires a new review round — tests passing again never
+  substitutes for it. Standalone short-path work always needs the explicit owner
+  approval on the pinned head and is never covered by the autonomous mission exception.
 - Follow the project `AGENTS.md` **Deploy policy** preset, running ONE verification
   sequence for every local-merge preset: after the source check above (the
   tracked tree is already clean), `git switch <Delivery target>`; verify `git branch
@@ -53,7 +58,8 @@ official code — treat it as the most restricted action in the workflow.
   it is asserted against policy and cannot override it. Identical-command retries keep
   the same `--target`. Changing `--target` is a new approval, not a retry.
    - PR presets (`single-branch-pr`, `dual-branch-pr`) — jaxflow owns the whole delivery, no manual `gh` command. Per feature: once a
-     diff review passes, `jaxflow pr open <branch> --sha <sha> --target <Delivery target>
+     diff review passes — or, for an eligible standalone short-path branch, once its
+     checks and self-review pass — `jaxflow pr open <branch> --sha <sha> --target <Delivery target>
      --title "<text>"` opens the PR (no separate approval from the owner — opening delivers nothing but a
      preview); the merge question above is the ONE approval; on "yes", `jaxflow merge <branch>
      --sha <sha> --phase "<title>" --checks "<cmd>" --target <Delivery target>` looks up that
@@ -73,7 +79,8 @@ official code — treat it as the most restricted action in the workflow.
      control repo. A short-path branch with no build has none: the tech lead creates it
      (`git worktree add ~/repos/<project>-<branch-slug> <branch>` + the project setup from `AGENTS.md`)
      before asking for the merge; otherwise `jaxflow merge` refuses `checks-failed`. The short path
-     skips spec and plan, not the worktree.
+     skips spec and plan, not the worktree. For a PR preset this registered worktree is where
+     checks run — distinct from any local staged tree.
    - Checks reuse (one rule, both paths). `jaxflow merge` skips its own checks run only when ALL hold:
      the SHA to be tested is the `verify.head_sha` of the branch's most recent diff review; `--checks`
      equals the verify command that build recorded; the build worktree's `tests.txt` holds one frame
@@ -86,6 +93,16 @@ official code — treat it as the most restricted action in the workflow.
      run. The `merge-approved` audit records `checks: reused|run|resumed`. A fast-forward means the
      approved sha is a strict descendant of the delivery target's pre-merge tip; an
      EQUAL tip is never treated as a fast-forward.
+   - Delivery checks fallback (spec §3). On a PR preset, when reuse does not apply,
+     `jaxflow merge` executes ONLY the supplied `--checks` string. Exact equality with
+     the recorded Verify command is one reuse condition: when the reviewed SHA and valid
+     complete evidence still match the delivery tree, pass the identical Verify string
+     and confirm the recorded evidence also covers any required separate Build. When
+     full coverage is needed — a standalone short path, a post-review fix without
+     another review, missing build proof, a forced recheck or a different staged tree —
+     supply complete checks at merge (`--checks "pnpm verify && pnpm verify:build"` for
+     Jax OS; Verify alone when the project has no Build). Never trade required coverage
+     for reuse; a failed check stops delivery.
    - `single-branch` — the sequence above into the configured `Delivery target`; `Merge method`
      may be `merge` (default) or `squash`. Push that target on pass. `dual-branch` keeps the
      existing merge-only behavior and rejects an explicit `Merge method`.
@@ -125,9 +142,11 @@ official code — treat it as the most restricted action in the workflow.
   the tech lead execute the project preset's promotion procedure. Production promotions
   always use `--merge` and the legacy generated subject, regardless of feature fields.
 - Squash away, rewrite, or amend the reviewed SOURCE commits in a way that changes what was
-  reviewed. Deliver what was approved — the reviewed head, or, under
-  `approve-with-changes`, the reviewed head plus only the listed fix commits. An approved
-  GitHub-side squash/rebase delivery does not modify the source branch.
+  reviewed. Deliver what was approved — the reviewed head; an explicitly owner-approved
+  eligible standalone short-path head; or, under `approve-with-changes`, the reviewed head
+  plus only the listed eligible short-path fix commits mapped exclusively to accepted
+  LOW/MEDIUM findings. Any ineligible fix or accepted HIGH requires a new full review
+  round. An approved GitHub-side squash/rebase delivery does not modify the source branch.
 
 ## AUTHORITY OF INPUTS
 
