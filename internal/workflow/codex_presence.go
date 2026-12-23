@@ -35,7 +35,7 @@ func (p *CodexPresence) Observe(
 	if p.entries == nil {
 		p.entries = make(map[string]*codexPresenceEntry)
 	}
-	if !codexPresenceComplete(snapshot, rows, tmuxOK) {
+	if !tmuxOK || !codexObservationComplete(snapshot, rows) {
 		return p.departedSet()
 	}
 	loaded := make(map[string]struct{}, len(snapshot.LoadedThreadIDs))
@@ -86,8 +86,8 @@ func (p *CodexPresence) departedSet() map[string]bool {
 	return result
 }
 
-func codexPresenceComplete(snapshot *core.CodexSnapshot, rows []core.CodexTerminalObservation, tmuxOK bool) bool {
-	if !tmuxOK || snapshot == nil || !snapshot.Ok || snapshot.Truncated || snapshot.LoadedThreadIDs == nil {
+func codexObservationComplete(snapshot *core.CodexSnapshot, rows []core.CodexTerminalObservation) bool {
+	if snapshot == nil || !snapshot.Ok || snapshot.Truncated || snapshot.LoadedThreadIDs == nil {
 		return false
 	}
 	seen := make(map[string]struct{}, len(snapshot.LoadedThreadIDs))

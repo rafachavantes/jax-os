@@ -1,10 +1,6 @@
 package db
 
-import (
-	"sort"
-
-	"github.com/rafachavantes/jax-os/internal/core"
-)
+import "github.com/rafachavantes/jax-os/internal/core"
 
 // codexBindingGuard validates a verified terminal binding against a complete
 // native Codex snapshot and its unique matching root thread.
@@ -14,8 +10,8 @@ type codexBindingGuard struct {
 	loaded   map[string]struct{}
 }
 
-func newCodexBindingGuard(codex *core.CodexSnapshot, codexSource string, tmuxSourceOK bool) codexBindingGuard {
-	if !tmuxSourceOK || codexSource != "ok" || codex == nil || !codex.Ok || codex.Truncated || codex.LoadedThreadIDs == nil {
+func newCodexBindingGuard(codex *core.CodexSnapshot, codexSource string) codexBindingGuard {
+	if codexSource != "ok" || codex == nil || !codex.Ok || codex.Truncated || codex.LoadedThreadIDs == nil {
 		return codexBindingGuard{}
 	}
 	loaded := make(map[string]struct{}, len(codex.LoadedThreadIDs))
@@ -88,14 +84,8 @@ func preEventCodexSessions(
 			existing[*seat.SessionID] = struct{}{}
 		}
 	}
-	ids := make([]string, 0, len(terminals))
-	for id := range terminals {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
 	result := make([]HubCodexSession, 0)
-	for _, id := range ids {
-		binding := terminals[id]
+	for id, binding := range terminals {
 		if binding.Project != project {
 			continue
 		}
@@ -125,7 +115,6 @@ func preEventCodexSessions(
 			Working: working, Attention: attention, PendingAttention: false, RunInFlight: false,
 			Capsule: nil, LastEventTs: nil, SubagentCount: 0, Terminal: &terminal, PreEvent: true,
 		})
-		existing[id] = struct{}{}
 	}
 	return result
 }
@@ -161,7 +150,6 @@ func applyCodexDepartures(
 		return codexResult, split
 	}
 	remove := make(map[string]bool)
-	retained := make(map[string]bool)
 	for i := range codexResult.Sessions {
 		session := &codexResult.Sessions[i]
 		if !departures[session.ThreadID] || !codexNativeIdle(codex, session.ThreadID) {
@@ -177,7 +165,6 @@ func applyCodexDepartures(
 			}
 		}
 		if hasWork {
-			retained[session.ThreadID] = true
 			session.Capsule = nil
 			session.PendingAttention = false
 			session.Working = false
@@ -185,9 +172,6 @@ func applyCodexDepartures(
 			continue
 		}
 		remove[session.ThreadID] = true
-	}
-	if len(remove) == 0 && len(retained) == 0 {
-		return codexResult, split
 	}
 	if len(remove) > 0 {
 		filtered := make([]HubCodexSession, 0, len(codexResult.Sessions))

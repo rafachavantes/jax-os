@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -220,7 +221,7 @@ func GetHubData(
 			codexSource = "failed"
 		}
 	}
-	guard := newCodexBindingGuard(codex, codexSource, tmuxSourceOK)
+	guard := newCodexBindingGuard(codex, codexSource)
 	terminalsByThread := map[string]core.CodexTerminalBinding{}
 	if tmuxSourceOK {
 		terminalsByThread = terminals
@@ -234,7 +235,6 @@ func GetHubData(
 	var prefs map[string]ProjectPrefs
 	var activity *hubActivityData
 	var loopData *hubLoopData
-	var preEventByProject map[string][]HubCodexSession
 	seatsByProject := make(map[string][]HubSessionSeat)
 	err := withHubSnapshot(ctx, reader, func(s *hubSnapshot) error {
 		var err error
@@ -251,20 +251,11 @@ func GetHubData(
 			return err
 		}
 		seatPanes := make(map[string][]HubPane, len(projects))
-		preEventByProject = make(map[string][]HubCodexSession, len(projects))
 		for _, project := range projects {
 			panes := evidence.panesForProject(project, nil)
 			seatPanes[project] = panes
 			codexResult := evidence.codexResultForProject(project)
-			baseSeats := SessionSeats(panes, codexResult.Sessions)
-			preEvent := preEventCodexSessions(project, statusMtimes, guard, terminalsByThread, codexResult.Sessions, baseSeats)
-			if len(preEvent) > 0 {
-				preEventByProject[project] = preEvent
-				codexResult.Sessions = append(codexResult.Sessions, preEvent...)
-				seatsByProject[project] = SessionSeats(panes, codexResult.Sessions)
-			} else {
-				seatsByProject[project] = baseSeats
-			}
+			seatsByProject[project] = SessionSeats(panes, codexResult.Sessions)
 		}
 		runs, bindings, err = loadHubRunSelection(s, projects, seatsByProject, seatPanes, tmuxSourceOK, codexSource)
 		if err != nil {
@@ -293,9 +284,6 @@ func GetHubData(
 		panes := evidence.panesForProject(project, isAlive)
 		panesByProject[project] = panes
 		codexResult := evidence.codexResultForProject(project)
-		if preEvent := preEventByProject[project]; len(preEvent) > 0 {
-			codexResult.Sessions = append(codexResult.Sessions, preEvent...)
-		}
 		if terminalsByThread != nil {
 			for i := range codexResult.Sessions {
 				binding, ok := terminalsByThread[codexResult.Sessions[i].ThreadID]
@@ -333,6 +321,31 @@ func GetHubData(
 			lastRun = markUnknownRun(lastRun, project, bindings)
 		}
 		split := getSessionSplit(project, seatsByProject[project], panes, nowMs, childLogTail, relToRepos, sessionNames, bindings, runs, activity)
+		// Display-only threads cannot participate in run ownership or activity selection.
+		fresh := preEventCodexSessions(project, statusMtimes, guard, terminalsByThread, codexResult.Sessions, seatsByProject[project])
+		if len(fresh) > 0 {
+			if split == nil {
+				split = &HubSessionSplit{Unlinked: emptyActivity(nowMs)}
+			}
+			for _, seat := range SessionSeats(nil, fresh) {
+				if name, ok := sessionNames[*seat.SessionID]; ok {
+					seat.Name = &name
+				}
+				seat.Activity = emptyActivity(nowMs)
+				split.Seats = append(split.Seats, seat)
+			}
+			codexResult.Sessions = append(codexResult.Sessions, fresh...)
+			sort.Slice(codexResult.Sessions, func(i, j int) bool {
+				return codexResult.Sessions[i].ThreadID < codexResult.Sessions[j].ThreadID
+			})
+			sort.SliceStable(split.Seats, func(i, j int) bool {
+				a, b := split.Seats[i], split.Seats[j]
+				if a.Transport != b.Transport {
+					return a.Transport == "tmux"
+				}
+				return a.Transport == "codex" && *a.SessionID < *b.SessionID
+			})
+		}
 		codexResult, split = applyCodexDepartures(codexResult, split, live.DepartedCodex, guard, codex)
 		entry := HubProject{
 			Panes: panes, CodexSessions: codexResult.Sessions, CodexUntracked: codexResult.Untracked,

@@ -180,7 +180,8 @@ func TestHubCodexCards(t *testing.T) {
 	t.Run("pre-event keeps tmux-first UUID order names and unlinked activity", func(t *testing.T) {
 		h := openTestHandle(t)
 		insertHubEvent(t, h, "p", "turn-started", "codex-userprompt", core.FormatTS(now.Add(-time.Minute)), nil, nil, strPtr(codexCardB), map[string]any{})
-		insertHubEvent(t, h, "p", "run-started", "wrapper", core.FormatTS(now.Add(-30*time.Second)), nil, nil, strPtr("remote-session"), map[string]any{
+		// A wrapper event alone must not let a display-only session claim a run.
+		insertHubEvent(t, h, "p", "run-started", "wrapper", core.FormatTS(now.Add(-30*time.Second)), nil, nil, strPtr(codexCardA), map[string]any{
 			"run_id": "bbbbbbbbbbbb", "kind": "build", "caller": "claude", "role": "builder",
 		})
 		snapshot := codexCardSnapshot([]string{codexCardA, codexCardB}, codexCardThread(codexCardA, "p", "idle"), codexCardThread(codexCardB, "p", "active"))
@@ -190,13 +191,16 @@ func TestHubCodexCards(t *testing.T) {
 			codexCardA: "Fresh", codexCardB: "Existing",
 		})
 		project := data.ByProject["p"]
-		assertCodexCardIDs(t, project, []string{codexCardB, codexCardA}, []string{codexCardA, codexCardB})
+		assertCodexCardIDs(t, project, []string{codexCardA, codexCardB}, []string{codexCardA, codexCardB})
 		byID := make(map[string]HubSessionSeat)
 		for _, seat := range project.Split.Seats {
 			byID[*seat.SessionID] = seat
 		}
 		if byID[codexCardA].Name == nil || *byID[codexCardA].Name != "Fresh" || byID[codexCardB].Name == nil || *byID[codexCardB].Name != "Existing" {
 			t.Fatalf("seat names = %+v", byID)
+		}
+		if !codexCardEmptyActivity(byID[codexCardA].Activity) {
+			t.Fatal("pre-event seat claimed activity")
 		}
 		if len(project.Split.Unlinked.ActiveRuns) != 1 || project.Split.Unlinked.ActiveRuns[0].RunID != "bbbbbbbbbbbb" {
 			t.Fatalf("unlinked activity = %+v", project.Split.Unlinked)
@@ -215,6 +219,11 @@ func TestHubCodexCards(t *testing.T) {
 		assertCodexCardIDs(t, data.ByProject["p"], []string{codexCardB}, []string{codexCardB})
 		again := getCodexCardHub(t, h, LiveSnapshot{DepartedCodex: map[string]bool{codexCardA: true}}, statusMtimes, snapshot, now, terminals, nil)
 		assertCodexCardIDs(t, again.ByProject["p"], []string{codexCardB}, []string{codexCardB})
+		outage, err := GetHubData(testCtx(), h.Reader(), LiveSnapshot{DepartedCodex: map[string]bool{codexCardA: true}}, statusMtimes, snapshot, now.UnixMilli(), false, nil, nil, false, nil, terminals, nil)
+		if err != nil || outage.TmuxSource != "failed" {
+			t.Fatalf("expected tmux warning, got %q, %v", outage.TmuxSource, err)
+		}
+		assertCodexCardIDs(t, outage.ByProject["p"], []string{codexCardB}, []string{codexCardB})
 
 		active := codexCardSnapshot([]string{codexCardA, codexCardB}, codexCardThread(codexCardA, "p", "active"), codexCardThread(codexCardB, "p", "active"))
 		activeData := getCodexCardHub(t, h, LiveSnapshot{DepartedCodex: map[string]bool{codexCardA: true}}, statusMtimes, active, now, terminals, nil)
@@ -308,8 +317,16 @@ func TestHubCodexCards(t *testing.T) {
 		if !seatFound {
 			t.Fatalf("retained seat missing")
 		}
+		outage, err := GetHubData(testCtx(), h.Reader(), departures, statusMtimes, snapshot, now.UnixMilli(), false, nil, nil, false, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCodexCardIDs(t, outage.ByProject["p"], []string{codexCardB}, []string{codexCardB})
+		if q := outage.ByProject["q"].Split; q == nil || len(q.Unlinked.ActiveRuns) != 1 || q.Unlinked.ActiveRuns[0].RunID != "cccccccccccc" {
+			t.Fatal("tmux outage lost the foreign run")
+		}
 
-		_, err := InsertWorkflowEvent(context.Background(), h.Writer(), core.IngressEvent{
+		_, err = InsertWorkflowEvent(context.Background(), h.Writer(), core.IngressEvent{
 			Project: "q", Role: "builder", RunID: strPtr("cccccccccccc"), Type: "run-finished",
 			Source: "deterministic", Emitter: "wrapper", HarnessSession: strPtr(codexCardA),
 			Payload: map[string]any{"contract_status": "ok", "result": "success"},
@@ -321,6 +338,18 @@ func TestHubCodexCards(t *testing.T) {
 		assertCodexCardIDs(t, finished.ByProject["p"], []string{codexCardB}, []string{codexCardB})
 		if finished.ByProject["p"].CodexSessions[0].Capsule == nil {
 			t.Fatalf("peer capsule changed after A completed: %+v", finished.ByProject["p"].CodexSessions[0])
+		}
+
+		insertHubEvent(t, h, "p", "run-started", "wrapper", core.FormatTS(now.Add(2*time.Minute)), nil, nil, strPtr(codexCardA), map[string]any{
+			"run_id": "eeeeeeeeeeee", "kind": "review", "caller": "codex", "role": "reviewer",
+		})
+		local, err := GetHubData(testCtx(), h.Reader(), departures, statusMtimes, snapshot, now.Add(3*time.Minute).UnixMilli(), false, nil, nil, false, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCodexCardIDs(t, local.ByProject["p"], []string{codexCardB, codexCardA}, []string{codexCardA, codexCardB})
+		if a := local.ByProject["p"].CodexSessions[1]; a.Capsule != nil || a.PendingAttention {
+			t.Fatal("tmux outage restored a stale question")
 		}
 	})
 
