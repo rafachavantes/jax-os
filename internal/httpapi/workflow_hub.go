@@ -17,10 +17,13 @@ import (
 )
 
 type hubLiveSources struct {
-	panes       []host.LivePane
-	tmuxOK      bool
-	codex       *core.CodexSnapshot
-	codexAbsent bool
+	panes            []host.LivePane
+	tmuxOK           bool
+	codex            *core.CodexSnapshot
+	codexAbsent      bool
+	observations     []core.CodexTerminalObservation
+	terminalBindings map[string]core.CodexTerminalBinding
+	departedCodex    map[string]bool
 }
 
 func (s *Server) codexEnabled() bool {
@@ -81,7 +84,13 @@ func (s *Server) collectHubLive(ctx context.Context) (hubLiveSources, error) {
 	if err := ctx.Err(); err != nil {
 		return hubLiveSources{}, err
 	}
-	return hubLiveSources{panes: panes, tmuxOK: tmuxOK, codex: codex, codexAbsent: codexAbsent}, nil
+	observations := codexTerminalObservations(panes)
+	bindings := workflow.CodexTerminalBindings(codex, observations)
+	departed := s.codexPresence.Observe(codex, observations, tmuxOK, bindings)
+	return hubLiveSources{
+		panes: panes, tmuxOK: tmuxOK, codex: codex, codexAbsent: codexAbsent,
+		observations: observations, terminalBindings: bindings, departedCodex: departed,
+	}, nil
 }
 
 func codexTerminalObservations(panes []host.LivePane) []core.CodexTerminalObservation {
@@ -205,12 +214,12 @@ func (s *Server) computeHubData(ctx context.Context) (db.HubEnvelopeData, error)
 	for _, project := range scan.Projects {
 		statusMtimes[project.Dir] = project.StatusMtime
 	}
-	terminals := workflow.CodexTerminalBindings(live.codex, codexTerminalObservations(live.panes))
 	liveSnapshot := db.LiveSnapshot{
 		PaneIDs:        make(map[string]struct{}, len(live.panes)),
 		PaneCommands:   make(map[string]string, len(live.panes)),
 		PaneDead:       make(map[string]bool, len(live.panes)),
-		CodexTerminals: codexTerminalObservations(live.panes),
+		CodexTerminals: live.observations,
+		DepartedCodex:  live.departedCodex,
 		AgyStatuses:    s.liveAgyStatuses(live.tmuxOK, live.panes),
 	}
 	var incarnation *string
@@ -230,7 +239,7 @@ func (s *Server) computeHubData(ctx context.Context) (db.HubEnvelopeData, error)
 	return db.GetHubData(
 		ctx, reader, liveSnapshot, statusMtimes, live.codex,
 		s.opts.Now().UnixMilli(), live.tmuxOK, s.childLogTail(root), s.hubRelToRepos(scan),
-		live.codexAbsent, s.sessionNames(ctx), terminals,
+		live.codexAbsent, s.sessionNames(ctx), live.terminalBindings,
 		func(session string, eventID int64) bool {
 			return workflow.IsAnswerWatcherAlive(s.opts.JaxosHome, session, eventID, s.opts.Now())
 		},
