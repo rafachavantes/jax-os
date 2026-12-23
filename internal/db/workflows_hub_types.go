@@ -81,6 +81,7 @@ type HubCodexSession struct {
 	LastEventTs      *string             `json:"lastEventTs"`
 	SubagentCount    int                 `json:"subagentCount"`
 	Terminal         *core.CodexTerminal `json:"terminal,omitempty"`
+	PreEvent         bool                `json:"preEvent,omitempty"`
 }
 
 type HubTimelineEvent struct {

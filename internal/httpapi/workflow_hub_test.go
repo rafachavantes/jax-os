@@ -432,3 +432,198 @@ func TestCodexRawTmuxTitlesAcrossHubTargetAndTakeControl(t *testing.T) {
 		t.Fatalf("unexpected codex take-control response: %v", takeData)
 	}
 }
+
+func TestCodexHubRefresh(t *testing.T) {
+	threadA := "11111111-2222-3333-4444-555555555555"
+	threadB := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	owner := "proj"
+	titleA := "work | proj | " + threadA
+	liveA := fmt.Sprintf("%%1\t10\t20\t789\t0\tcodex\tagent\t%s\n", titleA)
+	accessA := fmt.Sprintf("%%1\t$1\t@1\t10\t20\t0\t1\t1\tagent\tcodex\t%s\n", titleA)
+	liveShell := "%1\t10\t20\t789\t0\tbash\tagent\tshell\n"
+	accessShell := "%1\t$1\t@1\t10\t20\t0\t1\t1\tagent\tbash\tshell\n"
+
+	runner := &codexTmuxRunner{}
+	snapshot := &core.CodexSnapshot{
+		Ok: true, LoadedThreadIDs: []string{threadA},
+		Threads: []core.CodexThread{{ThreadID: threadA, Owner: &owner, Source: "cli", Status: "idle"}},
+	}
+	env := newTestEnv(t, func(opts *Options) {
+		opts.Runner = runner
+		opts.WorkflowCodexEnabled = func() bool { return true }
+		opts.WorkflowCodexPresent = func() bool { return true }
+		opts.WorkflowCodexSnapshot = func(context.Context) (*core.CodexSnapshot, error) { return snapshot, nil }
+		opts.LookupEnv = func(key string) (string, bool) {
+			switch key {
+			case "TTYD_RO_URL":
+				return "http://127.0.0.1:7681", true
+			case "TTYD_RW_URL":
+				return "http://127.0.0.1:7682", true
+			}
+			return "", false
+		}
+	})
+	ensureReposRoot(t, env)
+	writeSettingsFile(t, env.jaxosHome, `{"integrations":{"ttyd":true,"agents":{"codex":true}}}`)
+	writeHTTPFile(t, filepath.Join(env.userHome, "repos", "proj", ".jax-os", "status.md"),
+		"---\nproject: proj\nstage: build\nupdated: 2026-12-03T10:00:00Z\n---\n")
+	refresh := func() map[string]any {
+		env.srv.hubLiveCache.Invalidate("hub")
+		env.srv.hubDataCache.Invalidate("hub")
+		return dataOf(t, env.do(t, "GET", "/api/mission/hub", "", nil))
+	}
+	projectView := func(hubData map[string]any) (map[string]any, bool) {
+		byProject, _ := hubData["byProject"].(map[string]any)
+		project, ok := byProject["proj"].(map[string]any)
+		return project, ok
+	}
+	codexSessionsOf := func(project map[string]any) []any {
+		sessions, _ := project["codexSessions"].([]any)
+		return sessions
+	}
+	seatIDsOf := func(project map[string]any) []string {
+		ids := make([]string, 0)
+		split, _ := project["split"].(map[string]any)
+		if split == nil {
+			return ids
+		}
+		seats, _ := split["seats"].([]any)
+		for _, item := range seats {
+			seat, _ := item.(map[string]any)
+			if id, ok := seat["sessionId"].(string); ok {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	zeroHeartbeat := func(value any) bool {
+		heartbeat, ok := value.([]any)
+		if !ok || len(heartbeat) != 60 {
+			return false
+		}
+		for _, item := range heartbeat {
+			if item != float64(0) {
+				return false
+			}
+		}
+		return true
+	}
+
+	runner.liveLine = liveA
+	runner.accessLine = accessA
+	hubData := refresh()
+	project, ok := projectView(hubData)
+	if !ok {
+		t.Fatalf("verified pre-event project missing: %v", hubData)
+	}
+	sessions := codexSessionsOf(project)
+	if len(sessions) != 1 {
+		t.Fatalf("pre-event sessions = %v", sessions)
+	}
+	first := sessions[0].(map[string]any)
+	terminal, _ := first["terminal"].(map[string]any)
+	if first["threadId"] != threadA || first["preEvent"] != true || terminal == nil || terminal["pane"] != "%1" ||
+		first["lastEventTs"] != nil || first["capsule"] != nil || first["pendingAttention"] != false {
+		t.Fatalf("unexpected pre-event session: %v", first)
+	}
+	if ids := seatIDsOf(project); len(ids) != 1 || ids[0] != threadA {
+		t.Fatalf("pre-event seats = %v", ids)
+	}
+	split, _ := project["split"].(map[string]any)
+	seats, _ := split["seats"].([]any)
+	activity := seats[0].(map[string]any)["activity"].(map[string]any)
+	if !zeroHeartbeat(activity["heartbeat"]) || len(activity["timeline"].([]any)) != 0 || len(activity["activeRuns"].([]any)) != 0 {
+		t.Fatalf("pre-event activity not empty: %v", activity)
+	}
+	if !zeroHeartbeat(project["heartbeat"]) || len(project["timeline"].([]any)) != 0 || project["newestEventTs"] != nil {
+		t.Fatalf("pre-event project history appeared: %v", project)
+	}
+	targetURL := "/api/tmux/target?kind=card&project=proj&harnessSession=" + threadA + "&pane=%251&incarnation=10:20"
+	refused := decodeBody(t, env.do(t, "GET", targetURL, "", nil))
+	if refused["ok"] != false || refused["code"] != "unavailable" {
+		t.Fatalf("pre-event target not refused: %v", refused)
+	}
+
+	snapshot = &core.CodexSnapshot{Ok: false, Error: "down"}
+	failedHub := refresh()
+	if failedProject, ok := projectView(failedHub); ok {
+		if sessions := codexSessionsOf(failedProject); len(sessions) != 0 {
+			t.Fatalf("source failure leaked pre-event rows: %v", sessions)
+		}
+	}
+	snapshot = &core.CodexSnapshot{
+		Ok: true, LoadedThreadIDs: []string{threadA},
+		Threads: []core.CodexThread{{ThreadID: threadA, Owner: &owner, Source: "cli", Status: "idle"}},
+	}
+	recovered := refresh()
+	recoveredProject, ok := projectView(recovered)
+	if !ok || len(codexSessionsOf(recoveredProject)) != 1 {
+		t.Fatalf("pre-event row did not recover: %v", recovered)
+	}
+
+	_, err := db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), core.IngressEvent{
+		Project: "proj", Role: "lead", Type: "turn-started", Source: "deterministic",
+		Emitter: "codex-userprompt", HarnessSession: &threadA, Payload: map[string]any{},
+	}, true, true, env.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterPrompt := refresh()
+	project, ok = projectView(afterPrompt)
+	if !ok {
+		t.Fatalf("project missing after first prompt")
+	}
+	sessions = codexSessionsOf(project)
+	if len(sessions) != 1 || sessions[0].(map[string]any)["threadId"] != threadA || sessions[0].(map[string]any)["preEvent"] == true {
+		t.Fatalf("first prompt sessions = %v", sessions)
+	}
+	if _, hasTerminal := sessions[0].(map[string]any)["terminal"].(map[string]any); !hasTerminal {
+		t.Fatalf("first prompt lost terminal: %v", sessions[0])
+	}
+	targetData := dataOf(t, env.do(t, "GET", targetURL, "", nil))
+	if targetData["runtime"] != "codex" || targetData["sessionName"] != "agent" || targetData["roUrl"] == "" {
+		t.Fatalf("target after first prompt = %v", targetData)
+	}
+
+	_, err = db.InsertWorkflowEvent(context.Background(), env.handle.Writer(), core.IngressEvent{
+		Project: "proj", Role: "lead", Type: "turn-started", Source: "deterministic",
+		Emitter: "codex-userprompt", HarnessSession: &threadB, Payload: map[string]any{},
+	}, true, true, env.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot = &core.CodexSnapshot{
+		Ok: true, LoadedThreadIDs: []string{threadA, threadB},
+		Threads: []core.CodexThread{
+			{ThreadID: threadA, Owner: &owner, Source: "cli", Status: "idle"},
+			{ThreadID: threadB, Owner: &owner, Source: "cli", Status: "active"},
+		},
+	}
+	runner.liveLine = liveShell
+	runner.accessLine = accessShell
+	for attempt := 0; attempt < 2; attempt++ {
+		exited := refresh()
+		project, ok = projectView(exited)
+		if !ok {
+			t.Fatalf("project missing after A exit (attempt %d)", attempt)
+		}
+		sessions = codexSessionsOf(project)
+		if len(sessions) != 1 || sessions[0].(map[string]any)["threadId"] != threadB {
+			t.Fatalf("A not hidden after exit (attempt %d): %v", attempt, sessions)
+		}
+		if ids := seatIDsOf(project); len(ids) != 1 || ids[0] != threadB {
+			t.Fatalf("A seat not hidden after exit (attempt %d): %v", attempt, ids)
+		}
+	}
+	runner.liveLine = ""
+	runner.accessLine = ""
+	removed := refresh()
+	project, ok = projectView(removed)
+	if !ok {
+		t.Fatalf("project missing after pane removal")
+	}
+	sessions = codexSessionsOf(project)
+	if len(sessions) != 1 || sessions[0].(map[string]any)["threadId"] != threadB {
+		t.Fatalf("A still visible after pane removal: %v", sessions)
+	}
+}
