@@ -78,6 +78,7 @@ export function sessionStatusOf(s: HubSessionStatus | null | undefined): Mission
 export function sessionDisplay(scope: Extract<MissionCardScope, { kind: "session" }>): { kind: "name" | "short" | "new"; text: string | null } {
   const name = scope.name?.trim();
   if (name) return { kind: "name", text: name };
+  if (scope.preEvent) return { kind: "new", text: null };
   if (scope.sessionId) return { kind: "short", text: scope.sessionId.slice(0, 8) };
   return { kind: "new", text: null };
 }

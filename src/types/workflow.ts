@@ -48,6 +48,7 @@ export type HubCodexSession = {
   lastEventTs: string | null;
   subagentCount: number;
   terminal?: CodexTerminal;
+  preEvent?: boolean;
 };
 
 export type HubCodexSource = "ok" | "failed" | "truncated" | "absent";

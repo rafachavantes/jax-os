@@ -202,7 +202,7 @@ export function paneAccessSelector(project: string, pane: MissionPane): SessionA
 // stays null because a native answer goes through its own queue.
 export function physicalSessionPanes(session: MissionSession): MissionPane[] {
   if (session.transport === "tmux") return session.panes;
-  if (!session.terminal || session.state === "unknown") return [];
+  if (!session.terminal || session.state === "unknown" || session.preEvent) return [];
   return [{
     pane: session.terminal.pane, tmuxIncarnation: session.terminal.tmuxIncarnation,
     session: session.terminal.session, tmuxSession: session.terminal.session,
@@ -278,5 +278,6 @@ export function toMissionCodexSession(s: HubCodexSession, nowMs: number): Extrac
     capsuleMergeBranch: s.capsule?.mergeBranch, capsuleMergeTarget: s.capsule?.mergeTarget,
     capsuleAnswerable: s.capsule?.answerable ?? true,
     ...(s.terminal ? { terminal: s.terminal } : {}),
+    ...(s.preEvent ? { preEvent: true } : {}),
   };
 }
