@@ -83,6 +83,7 @@ type Server struct {
 	codexOwnerCache       *core.SingleFlightCache[string, string]
 	hubLiveCache          *core.SingleFlightCache[string, hubLiveSources]
 	hubDataCache          *core.SingleFlightCache[string, db.HubEnvelopeData]
+	codexPresence         workflow.CodexPresence
 	worktreesCache        *core.SingleFlightCache[string, map[string]host.WorktreeResult]
 	prsCache              *core.SingleFlightCache[string, map[string]integrations.PrResult]
 	inspectionCoordinator *executions.Coordinator

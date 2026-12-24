@@ -22,6 +22,7 @@ type LiveSnapshot struct {
 	PaneCommands   map[string]string
 	PaneDead       map[string]bool
 	CodexTerminals []core.CodexTerminalObservation
+	DepartedCodex  map[string]bool
 	AgyStatuses    map[string]core.AgyStatusObservation
 }
 
@@ -80,6 +81,7 @@ type HubCodexSession struct {
 	LastEventTs      *string             `json:"lastEventTs"`
 	SubagentCount    int                 `json:"subagentCount"`
 	Terminal         *core.CodexTerminal `json:"terminal,omitempty"`
+	PreEvent         bool                `json:"preEvent,omitempty"`
 }
 
 type HubTimelineEvent struct {

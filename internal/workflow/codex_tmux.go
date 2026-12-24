@@ -104,30 +104,10 @@ func boundedCodexSession(value string) bool {
 // existing physical tmux pane, mirroring src/server/collectors/codex-tmux.ts.
 func CodexTerminalBindings(snapshot *core.CodexSnapshot, rows []core.CodexTerminalObservation) map[string]core.CodexTerminalBinding {
 	result := make(map[string]core.CodexTerminalBinding)
-	if snapshot == nil || !snapshot.Ok || snapshot.Truncated || snapshot.LoadedThreadIDs == nil {
+	if len(rows) == 0 || !codexObservationComplete(snapshot, rows) {
 		return result
 	}
 	ids := snapshot.LoadedThreadIDs
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if !core.UUIDRe.MatchString(id) {
-			return result
-		}
-		if _, dup := seen[id]; dup {
-			return result
-		}
-		seen[id] = struct{}{}
-	}
-	if len(rows) == 0 {
-		return result
-	}
-	incarnations := make(map[string]struct{})
-	for _, row := range rows {
-		incarnations[row.TmuxIncarnation] = struct{}{}
-	}
-	if len(incarnations) != 1 || !core.IncarnationRe.MatchString(rows[0].TmuxIncarnation) {
-		return result
-	}
 	paneCounts := make(map[string]int)
 	for _, row := range rows {
 		paneCounts[row.Pane]++

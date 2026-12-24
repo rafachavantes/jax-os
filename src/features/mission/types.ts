@@ -93,6 +93,7 @@ export type MissionSession =
       // M3b: the PROVEN existing physical terminal, when the server observed one. Absent means no
       // terminal action — never a fabricated pane.
       terminal?: CodexTerminal;
+      preEvent?: boolean;
     };
 
 export type MissionTimelineEntry = {
@@ -221,7 +222,7 @@ export type MissionProjectContext = {
 // (`sessionId` null only for a live pane that recorded none yet), where it runs, and its display
 // name. `unlinked` is the extra card for runs no open session owns.
 export type MissionCardScope =
-  | { kind: "session"; sessionId: string | null; transport: "tmux" | "codex"; runtime: PaneRuntime; name: string | null; tmuxSessions: string[]; panes: string[] }
+  | { kind: "session"; sessionId: string | null; transport: "tmux" | "codex"; runtime: PaneRuntime; name: string | null; tmuxSessions: string[]; panes: string[]; preEvent?: boolean }
   | { kind: "unlinked" };
 
 // The session card's own stage/branch/Now, from its owned runs — never status.md (spec §7.5).

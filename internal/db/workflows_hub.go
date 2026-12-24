@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -220,6 +221,7 @@ func GetHubData(
 			codexSource = "failed"
 		}
 	}
+	guard := newCodexBindingGuard(codex, codexSource)
 	terminalsByThread := map[string]core.CodexTerminalBinding{}
 	if tmuxSourceOK {
 		terminalsByThread = terminals
@@ -240,7 +242,7 @@ func GetHubData(
 		if err != nil {
 			return err
 		}
-		projects, historicalTruncated, err = s.hubMembership(currentByPaneKey, nowMs)
+		projects, historicalTruncated, err = s.hubMembership(currentByPaneKey, nowMs, statusMtimes, guard, terminalsByThread)
 		if err != nil {
 			return err
 		}
@@ -318,18 +320,43 @@ func GetHubData(
 		if lastRun != nil {
 			lastRun = markUnknownRun(lastRun, project, bindings)
 		}
-		byProject[project] = HubProject{
+		split := getSessionSplit(project, seatsByProject[project], panes, nowMs, childLogTail, relToRepos, sessionNames, bindings, runs, activity)
+		// Display-only threads cannot participate in run ownership or activity selection.
+		fresh := preEventCodexSessions(project, statusMtimes, guard, terminalsByThread, codexResult.Sessions, seatsByProject[project])
+		if len(fresh) > 0 {
+			if split == nil {
+				split = &HubSessionSplit{Unlinked: emptyActivity(nowMs)}
+			}
+			for _, seat := range SessionSeats(nil, fresh) {
+				if name, ok := sessionNames[*seat.SessionID]; ok {
+					seat.Name = &name
+				}
+				seat.Activity = emptyActivity(nowMs)
+				split.Seats = append(split.Seats, seat)
+			}
+			codexResult.Sessions = append(codexResult.Sessions, fresh...)
+			sort.Slice(codexResult.Sessions, func(i, j int) bool {
+				return codexResult.Sessions[i].ThreadID < codexResult.Sessions[j].ThreadID
+			})
+			sort.SliceStable(split.Seats, func(i, j int) bool {
+				a, b := split.Seats[i], split.Seats[j]
+				if a.Transport != b.Transport {
+					return a.Transport == "tmux"
+				}
+				return a.Transport == "codex" && *a.SessionID < *b.SessionID
+			})
+		}
+		codexResult, split = applyCodexDepartures(codexResult, split, live.DepartedCodex, guard, codex)
+		entry := HubProject{
 			Panes: panes, CodexSessions: codexResult.Sessions, CodexUntracked: codexResult.Untracked,
 			PendingQuestion: pendingQuestion, FreshnessCount: freshnessCount, NewestEventTs: newest,
 			Timeline: timeline, ActiveRun: activeRun, ActiveRuns: activeRuns, LastRun: lastRun,
 			LoopSummary: loop, Heartbeat: heartbeat, LastAction: lastAction,
 		}
-		split := getSessionSplit(project, seatsByProject[project], panes, nowMs, childLogTail, relToRepos, sessionNames, bindings, runs, activity)
 		if split != nil {
-			entry := byProject[project]
 			entry.Split = split
-			byProject[project] = entry
 		}
+		byProject[project] = entry
 	}
 	tmuxSource := "ok"
 	if !tmuxSourceOK {

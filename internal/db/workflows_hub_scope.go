@@ -136,7 +136,13 @@ func (s *hubSnapshot) currentProjectByPaneKey(live LiveSnapshot) (map[string]str
 	return resolveCurrentProjects(keys, events, registrations), nil
 }
 
-func (s *hubSnapshot) hubMembership(byKey map[string]string, nowMs int64) ([]string, bool, error) {
+func (s *hubSnapshot) hubMembership(
+	byKey map[string]string,
+	nowMs int64,
+	statusMtimes map[string]string,
+	guard codexBindingGuard,
+	terminals map[string]core.CodexTerminalBinding,
+) ([]string, bool, error) {
 	keys := make([]string, 0, len(byKey))
 	for key := range byKey {
 		keys = append(keys, key)
@@ -151,6 +157,28 @@ func (s *hubSnapshot) hubMembership(byKey map[string]string, nowMs int64) ([]str
 		}
 		liveProjects[project] = struct{}{}
 		liveOrder = append(liveOrder, project)
+	}
+	verifiedOwners := make(map[string]struct{})
+	for id, binding := range terminals {
+		if _, scanned := statusMtimes[binding.Project]; !scanned {
+			continue
+		}
+		if _, ok := guard.root(id, binding); !ok {
+			continue
+		}
+		verifiedOwners[binding.Project] = struct{}{}
+	}
+	owners := make([]string, 0, len(verifiedOwners))
+	for owner := range verifiedOwners {
+		owners = append(owners, owner)
+	}
+	sort.Strings(owners)
+	for _, owner := range owners {
+		if _, seen := liveProjects[owner]; seen {
+			continue
+		}
+		liveProjects[owner] = struct{}{}
+		liveOrder = append(liveOrder, owner)
 	}
 	windowStart := core.FormatTS(time.UnixMilli(nowMs - HubWindowMs))
 	type historicalRow struct{ project, newest string }

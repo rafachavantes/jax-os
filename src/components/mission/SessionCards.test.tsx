@@ -24,6 +24,8 @@ import {
 import { pendingUiAction, ProjectCard } from "./ProjectCard";
 import { expandAndScroll, InboxStrip, QuestionRowButtons } from "./InboxStrip";
 import { card, pane } from "./missionRenderFixtures";
+import en from "../../../messages/en-US.json";
+import pt from "../../../messages/pt-BR.json";
 
 const t = (key: string) => key;
 
@@ -230,7 +232,7 @@ describe("Respond opens only the card holding the event (spec §8.4)", () => {
 import { ProjectsColumn } from "./ProjectsColumn";
 import { footerSegments } from "./GroupFrame";
 import { missionOf, mkActivity, mkHubProject, mkPane, mkProject, mkSeat, mkSplit, runSummary, U as FU } from "@/lib/multiSessionFixtures";
-import type { HubActiveRun, HubSessionSplit } from "@/types/workflow";
+import type { HubActiveRun, HubCodexSession, HubSessionSplit } from "@/types/workflow";
 import { AnswerDraftsProvider } from "./AnswerDrafts";
 
 const A = FU("a");
@@ -633,5 +635,59 @@ describe("footerSegments (Task 8 interface)", () => {
     };
     expect(footerSegments({ retainedWorktrees: 2, unownedLastRun: lastRun })).toEqual({ worktrees: 2, lastRun });
     expect(footerSegments({ retainedWorktrees: null, unownedLastRun: null })).toEqual({ worktrees: null, lastRun: null });
+  });
+});
+
+
+describe("Codex session lifecycle", () => {
+  const LIFE_A = "0191f0aa-1111-7000-8000-00000000000a";
+  const LIFE_B = "0191f0aa-2222-7000-8000-00000000000b";
+  const key = `Alpha#session:${LIFE_B}`;
+  const terminal = { pane: "%2", tmuxIncarnation: "1:1", session: "codex" };
+  const codex = (threadId: string, over: Partial<HubCodexSession> = {}): HubCodexSession => ({
+    threadId, status: "idle", activeFlags: [], sourceOk: true, working: false, attention: false,
+    pendingAttention: false, runInFlight: false, capsule: null, lastEventTs: null, subagentCount: 0, ...over,
+  });
+  const lifecycleMission = (over: Partial<HubCodexSession> = {}, name: string | null = null, prefs = {}) => missionOf({
+    Alpha: mkHubProject({
+      codexSessions: [codex(LIFE_B, { terminal, ...over })],
+      split: mkSplit({ seats: [mkSeat({ sessionId: LIFE_B, transport: "codex", panes: [], name })] }),
+    }),
+  }, { prefs });
+
+  it("shows the existing new-session label in both locales and suppresses pre-event terminal links", () => {
+    expect(en.mission.board.newSession).toBe("new session");
+    expect(pt.mission.board.newSession).toBe("nova sessão");
+    const fresh = renderColumn(lifecycleMission({ preEvent: true }), key);
+    const freshSegment = segment(fresh, key);
+    expect(freshSegment).toContain('aria-expanded="true"');
+    expect(freshSegment).toContain("board.newSession");
+    expect(freshSegment).toContain(LIFE_B.slice(0, 8));
+    expect(freshSegment).not.toContain('href="/tmux');
+    expect(freshSegment).not.toContain("expanded.openInTmux");
+    expect(freshSegment).not.toContain("actions.respond");
+
+    const notInheritedExpansion = segment(renderColumn(lifecycleMission({ preEvent: true }), `Alpha#session:${LIFE_A}`), key);
+    expect(notInheritedExpansion).toContain("board.newSession");
+    expect(notInheritedExpansion).not.toContain('aria-expanded="true"');
+
+    const hidden = renderColumn(lifecycleMission({ preEvent: true }, null, {
+      [key]: { pinned: false, hiddenAt: "2026-11-12T11:30:00.000Z" },
+    }));
+    expect(hidden).not.toContain(`data-card-key="${key}"`);
+    expect(hidden).toContain("hiddenBar");
+  });
+
+  it("prefers a real session name and restores normal terminal access after membership", () => {
+    const named = segment(renderColumn(lifecycleMission({ preEvent: true }, "Correção AFK"), key), key);
+    expect(named).toContain("Correção AFK");
+    expect(named).not.toContain("board.newSession");
+
+    const tracked = renderColumn(lifecycleMission({ lastEventTs: "2026-11-12T11:59:00.000Z" }), key);
+    const trackedSegment = segment(tracked, key);
+    expect(trackedSegment).toContain('aria-expanded="true"');
+    expect(trackedSegment).toContain('href="/tmux?kind=card');
+    expect(trackedSegment).toContain("expanded.openInTmux");
+    expect(trackedSegment).not.toContain("board.newSession");
   });
 });

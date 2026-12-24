@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  boardCardKeyFor, boardCards, boardEntries, boardShowsKey, bucketOf, buildTicker, cardKey, hiddenBoardCards, sessionDisplay, stuckBoardCards, type MissionCard,
+  attentionRespondTarget, boardCardKeyFor, boardCards, boardEntries, boardShowsKey, bucketOf, buildTicker, cardKey,
+  hiddenBoardCards, physicalSessionPanes, sessionDisplay, stuckBoardCards, summarizeBuckets, type MissionCard,
 } from "./mission";
 import {
   missionOf, mkActivity, mkHubProject, mkPane, mkProject, mkSeat, mkSplit, runSummary, NOW, U,
 } from "./multiSessionFixtures";
 import { buildMission, type Mission } from "./mission";
-import type { HubActiveRun, HubPane, HubSessionSeat, HubSessionSplit } from "@/types/workflow";
+import type { HubActiveRun, HubCodexSession, HubPane, HubSessionSeat, HubSessionSplit } from "@/types/workflow";
 import type { WorktreeResult } from "@/types/mission";
 
 const A = U("a");
@@ -696,5 +697,202 @@ describe("M2 attention requires a visible board target", () => {
     const m = missionOf({ p: mkHubProject({ panes: [pane("%1", { pendingQuestion: q("%1", 5) })] }) });
     expect(boardEntries(m.model.cards, "idle")).toEqual([]); // the needs-you card is filtered off the board…
     expect(m.model.inbox.map((r) => (r.kind === "question" ? r.eventId : 0))).toEqual([5]); // …but the request stays
+  });
+});
+
+
+describe("Codex session lifecycle", () => {
+  const LIFE_A = "0191f0aa-1111-7000-8000-00000000000a";
+  const LIFE_B = "0191f0aa-2222-7000-8000-00000000000b";
+
+  const codex = (threadId: string, over: Partial<HubCodexSession> = {}): HubCodexSession => ({
+    threadId, status: "idle", activeFlags: [], sourceOk: true, working: false, attention: false,
+    pendingAttention: false, runInFlight: false, capsule: null, lastEventTs: null, subagentCount: 0, ...over,
+  });
+  const terminal = (pane: string) => ({ pane, tmuxIncarnation: "1:1", session: "codex" });
+  const codexSeat = (id: string, over: Partial<HubSessionSeat> = {}) =>
+    mkSeat({ sessionId: id, transport: "codex", panes: [], ...over });
+  const visibleEntryKeys = (m: Mission): string[] =>
+    boardEntries(m.model.cards, null).flatMap((entry) => (entry.kind === "group" ? entry.cards : [entry.card])).map(cardKey);
+  const capsule = (eventId: number) => ({
+    status: "needs_input", minutes: null, declaredAt: new Date(NOW - 1_000).toISOString(), eventId, mergeAsk: null,
+    question: "own question?",
+  });
+
+  it("keeps exact visible keys across A+B, A exit, and A to fresh B to tracked B", () => {
+    const both = missionOf({
+      p: mkHubProject({
+        codexSessions: [
+          codex(LIFE_A, { terminal: terminal("%1"), lastEventTs: "2026-11-12T11:00:00.000Z" }),
+          codex(LIFE_B, { terminal: terminal("%2"), lastEventTs: "2026-11-12T11:01:00.000Z" }),
+        ],
+        split: mkSplit({ seats: [codexSeat(LIFE_A), codexSeat(LIFE_B)] }),
+      }),
+    });
+    expect(visibleEntryKeys(both)).toEqual([`p#session:${LIFE_A}`, `p#session:${LIFE_B}`]);
+
+    const aExited = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, { terminal: terminal("%2"), lastEventTs: "2026-11-12T11:01:00.000Z" })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B)] }),
+      }),
+    }, {
+      prefs: { [`p#session:${LIFE_A}`]: { pinned: false, hiddenAt: "2026-11-12T11:30:00.000Z" } },
+    });
+    expect(visibleEntryKeys(aExited)).toEqual([`p#session:${LIFE_B}`]);
+    const onlyB = cardOf(aExited, `p#session:${LIFE_B}`);
+    expect(cardKey(onlyB)).toBe(`p#session:${LIFE_B}`);
+    expect(cardKey(onlyB)).not.toBe(`p#session:${LIFE_B.slice(0, 8)}`);
+    expect(onlyB.sessions).toHaveLength(1);
+
+    const onlyA = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_A, { terminal: terminal("%1"), lastEventTs: "2026-11-12T11:00:00.000Z" })],
+        split: mkSplit({ seats: [codexSeat(LIFE_A)] }),
+      }),
+    });
+    expect(visibleEntryKeys(onlyA)).toEqual([`p#session:${LIFE_A}`]);
+
+    const oldEvent = {
+      id: 1, ts: "2026-11-12T11:00:00.000Z", type: "turn-stopped", pane: null, role: "lead",
+      emitter: "claude-stop", payload: { capsule_status: "needs_input" },
+    };
+    const freshB = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, { preEvent: true, terminal: terminal("%2") })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B)] }),
+        timeline: [oldEvent],
+        newestEventTs: oldEvent.ts,
+      }),
+    }, {
+      prefs: { [`p#session:${LIFE_A}`]: { pinned: false, hiddenAt: "2026-11-12T11:30:00.000Z" } },
+    });
+    const freshKey = `p#session:${LIFE_B}`;
+    expect(visibleEntryKeys(freshB)).toEqual([freshKey]);
+    expect(boardShowsKey(freshB.model.cards, null, freshKey)).toBe(true);
+    expect(hiddenBoardCards(freshB.model.cards)).toEqual([]);
+    const freshCard = cardOf(freshB, freshKey);
+    expect(freshCard.timeline).toEqual([]);
+    expect(freshCard.heartbeat).toHaveLength(60);
+    expect(freshCard.heartbeat.every((n) => n === 0)).toBe(true);
+    expect(freshCard.pendingQuestions).toEqual([]);
+    expect(freshB.model.inbox).toEqual([]);
+    expect(freshB.model.inboxTotalCount).toBe(0);
+    expect(freshCard.sessions).toHaveLength(1);
+    const freshSession = freshCard.sessions[0];
+    if (freshSession.transport !== "codex") throw new Error("codex session expected");
+    expect(freshSession).toMatchObject({ threadId: LIFE_B, state: "idle", lastEventTs: null, preEvent: true, subagentCount: 0 });
+    expect(physicalSessionPanes(freshSession)).toEqual([]);
+    expect(freshCard.scope).toMatchObject({ kind: "session", sessionId: LIFE_B, transport: "codex", preEvent: true });
+    if (!freshCard.scope || freshCard.scope.kind !== "session") throw new Error("session scope expected");
+    expect(sessionDisplay(freshCard.scope)).toEqual({ kind: "new", text: null });
+    expect(sessionDisplay({ ...freshCard.scope, name: "Correção AFK" })).toEqual({ kind: "name", text: "Correção AFK" });
+
+    const hiddenPrefs = { [`p#session:${LIFE_B}`]: { pinned: false, hiddenAt: "2026-11-12T11:30:00.000Z" } };
+    const hiddenFresh = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, { preEvent: true, terminal: terminal("%2") })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B)] }),
+      }),
+    }, { prefs: hiddenPrefs });
+    expect(visibleEntryKeys(hiddenFresh)).toEqual([]);
+    expect(hiddenFresh.model.cards[0].visibility).toBe("hidden");
+    expect(hiddenBoardCards(hiddenFresh.model.cards).map(cardKey)).toEqual([freshKey]);
+
+    const trackedB = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, {
+          terminal: terminal("%2"), lastEventTs: "2026-11-12T11:59:00.000Z", capsule: capsule(42),
+        })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B, { name: "Tracked Name", activity: mkActivity({ newestEventTs: "2026-11-12T11:59:00.000Z" }) })] }),
+      }),
+    });
+    expect(visibleEntryKeys(trackedB)).toEqual([freshKey]);
+    const trackedCard = cardOf(trackedB, freshKey);
+    expect(cardKey(trackedCard)).toBe(freshKey);
+    expect(trackedCard.headline).toBe("needs-you");
+    const trackedSession = trackedCard.sessions[0];
+    if (trackedSession.transport !== "codex") throw new Error("codex session expected");
+    expect(trackedSession.preEvent).toBeUndefined();
+    expect(physicalSessionPanes(trackedSession)).toHaveLength(1);
+    if (!trackedCard.scope || trackedCard.scope.kind !== "session") throw new Error("session scope expected");
+    expect(sessionDisplay(trackedCard.scope)).toEqual({ kind: "name", text: "Tracked Name" });
+    expect(trackedB.model.inbox).toEqual([expect.objectContaining({
+      kind: "attention", dir: "p", name: "p", status: "needs_input", transport: "codex", threadId: LIFE_B, capsuleEventId: 42,
+    })]);
+    expect(boardCardKeyFor(trackedB.model.cards[0], 42)).toBe(freshKey);
+    expect(attentionRespondTarget(trackedB.model.cards[0], 42)).toBe(freshKey);
+  });
+
+  it("keeps session counts and Waiting for You across pinned, hidden, remote, unavailable and foreign active runs", () => {
+    const pinnedRemote = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, { capsule: capsule(51), attention: true })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B)] }),
+      }),
+    }, { prefs: { p: { pinned: true, hiddenAt: null } } });
+    expect(visibleEntryKeys(pinnedRemote)).toEqual([`p#session:${LIFE_B}`]);
+    expect(pinnedRemote.model.cards[0].headline).toBe("needs-you");
+    expect(summarizeBuckets(pinnedRemote.readiness, boardCards(pinnedRemote.model.cards)).counts)
+      .toEqual({ "needs-you": 1, stuck: 0, working: 0, idle: 0 });
+    expect(pinnedRemote.model.inbox).toContainEqual(expect.objectContaining({
+      kind: "attention", transport: "codex", threadId: LIFE_B, capsuleEventId: 51,
+    }));
+
+    const hiddenKey = `p#session:${LIFE_B}`;
+    const manuallyHidden = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, { terminal: terminal("%2"), capsule: capsule(52), attention: true })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B)] }),
+      }),
+    }, { prefs: { [hiddenKey]: { pinned: false, hiddenAt: "2026-11-12T11:30:00.000Z" } } });
+    expect(visibleEntryKeys(manuallyHidden)).toEqual([]);
+    expect(summarizeBuckets(manuallyHidden.readiness, boardCards(manuallyHidden.model.cards)).counts)
+      .toEqual({ "needs-you": 0, stuck: 0, working: 0, idle: 0 });
+    expect(manuallyHidden.model.inbox).toEqual([]);
+
+    const remoteOnly = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, { capsule: capsule(53), attention: true })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B)] }),
+      }),
+    });
+    expect(visibleEntryKeys(remoteOnly)).toEqual([]);
+    expect(remoteOnly.model.cards[0].visibility).toBe("autoHidden");
+    expect(summarizeBuckets(remoteOnly.readiness, boardCards(remoteOnly.model.cards)).counts)
+      .toEqual({ "needs-you": 0, stuck: 0, working: 0, idle: 0 });
+    expect(remoteOnly.model.inbox).toEqual([]);
+
+    const unavailable = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B, { sourceOk: false, status: "unknown", terminal: terminal("%2") })],
+        split: mkSplit({ seats: [codexSeat(LIFE_B)] }),
+      }),
+    }, { codexSource: "failed" });
+    expect(visibleEntryKeys(unavailable)).toEqual([]);
+    expect(summarizeBuckets(unavailable.readiness, boardCards(unavailable.model.cards)).counts)
+      .toEqual({ "needs-you": 0, stuck: 0, working: 0, idle: 0 });
+    expect(unavailable.model.inbox).toEqual([]);
+
+    const foreignRun = activeRun("r1");
+    const foreignSummary = runSummary("r1", { destinationProject: "q" });
+    const activeRunMission = missionOf({
+      p: mkHubProject({
+        codexSessions: [codex(LIFE_B)],
+        split: mkSplit({
+          seats: [codexSeat(LIFE_B, { activity: mkActivity({ activeRun: { ...foreignRun, destinationProject: "q" }, activeRuns: [foreignSummary] }) })],
+        }),
+        activeRun: undefined,
+        activeRuns: [],
+      }),
+    });
+    expect(visibleEntryKeys(activeRunMission)).toEqual([`p#session:${LIFE_B}`]);
+    const activeCard = activeRunMission.model.cards[0];
+    expect(activeCard.visibility).toBe("visible");
+    expect(activeCard.headline).toBe("waiting");
+    expect(activeCard.activeRun?.destinationProject).toBe("q");
+    expect(summarizeBuckets(activeRunMission.readiness, boardCards(activeRunMission.model.cards)).counts)
+      .toEqual({ "needs-you": 0, stuck: 0, working: 1, idle: 0 });
+    expect(activeRunMission.model.inbox).toEqual([]);
   });
 });

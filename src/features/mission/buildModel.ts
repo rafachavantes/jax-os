@@ -81,7 +81,10 @@ function buildBaseModel(
     const hasOpenTmux = liveSessions(sessions).some(
       (s) => s.transport === "tmux" || Boolean(s.terminal),
     );
-    const hasActiveRun = (hp?.activeRuns?.length ?? 0) > 0;
+    const hasSeatActiveRun = (hp?.split?.seats ?? []).some(
+      (seat) => seat.activity.activeRun !== null || seat.activity.activeRuns.length > 0,
+    );
+    const hasActiveRun = (hp?.activeRuns?.length ?? 0) > 0 || hasSeatActiveRun;
     const shouldShow = hubReady && (hasOpenTmux || hasActiveRun);
     // Order pinned > archived > hidden > shouldShow > autoHidden.
     const visibility: MissionCard["visibility"] = prefs.pinned

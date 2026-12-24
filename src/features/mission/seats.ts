@@ -60,6 +60,7 @@ export function buildSeatCard(
       kind: "session", sessionId: seat.sessionId, transport: seat.transport, runtime, name: seat.name,
       tmuxSessions: [...new Set(matched.flatMap(({ source }) => (source.session ? [source.session] : [])))],
       panes: matched.map(({ source }) => source.pane),
+      ...(codex.some((c) => c.preEvent) ? { preEvent: true } : {}),
     },
     sessionStatus: status,
     group: undefined,
